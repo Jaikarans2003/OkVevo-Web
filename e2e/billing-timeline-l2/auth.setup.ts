@@ -17,7 +17,6 @@ import {
   authedJson,
   failApi,
   initAdmin,
-  platformAdminToken,
   rotatePassword,
   signInWithPassword,
 } from './l2-firebase'
@@ -121,11 +120,11 @@ test('provision roles and sign in', async ({ browser }) => {
   const origin = assertLocalOrigin(L2_ENV.baseUrl)
   const admin = await initAdmin()
 
+  // Fresh local-only admin for approve. Never create/rotate/read l2-admin@okvevo.com.
   const localPassword = await rotatePassword(admin, LOCAL_ADMIN, 'L2 Local Admin')
-  await signInWithPassword(LOCAL_ADMIN, localPassword)
-
-  const adminToken = await platformAdminToken(admin)
-  if (!adminToken) throw new Error('platform admin token missing')
+  const localAdmin = await signInWithPassword(LOCAL_ADMIN, localPassword)
+  const adminToken = localAdmin.idToken
+  if (!adminToken) throw new Error('local admin token missing')
 
   const passwords = new Map<RoleName, string>()
   const tokens = new Map<RoleName, string>()

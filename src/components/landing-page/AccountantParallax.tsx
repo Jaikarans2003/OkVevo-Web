@@ -206,7 +206,7 @@ export default function AccountantParallax() {
 
     return (
         <section ref={sectionRef} className="accountant-parallax bg-[var(--bg)]" aria-label="Then, she’s an accountant">
-            <p className="text-[0.75rem] font-medium tracking-[0.06em] text-[var(--muted)] uppercase">Her profession</p>
+            <p className="text-[0.75rem] font-medium tracking-[0.06em] text-[var(--ok-muted)] uppercase">Her profession</p>
             <h2 className="nia-display nia-h2 mx-auto mt-3 max-w-[14em]">Then, she’s an accountant.</h2>
             <p className="mx-auto mt-3 max-w-[34rem] text-[1.0625rem] leading-normal">
                 The grunt work your firm does every month — done before you open the file.

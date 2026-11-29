@@ -1,46 +1,11 @@
 /* Account pages (login, billing, profile) printed on the landing's stock: same tokens, cards and drawn art
    (okvevo-landing.css), laid out as a page head with its drawing, then printed panels. */
 .ok-landing.portal{min-height:100dvh;display:flex;flex-direction:column}
-/* sidebar dashboard: OkVevo tokens on shadcn sidebar (not default purple) */
+/* sidebar dashboard: shell + portals share :root / .dark triplets */
 .ok-landing.portal.dashboard-shell{
-  --sidebar-background:38 33% 97%;
-  --sidebar-foreground:0 0% 16%;
-  --sidebar-primary:24 100% 56%;
-  --sidebar-primary-foreground:0 0% 16%;
-  --sidebar-accent:30 24% 88%;
-  --sidebar-accent-foreground:0 0% 16%;
-  --sidebar-border:30 8% 82%;
-  --sidebar-ring:24 100% 56%;
-  /* shadcn tokens (HSL triplets) scoped to the dashboard: same paper/ink/orange
-     as the portal. Small text (table headers, text-xs, sidebar group label via
-     --muted) must clear 4.5:1 on --background. 34 6% 41% / #6f6962 does.
-     Landing --muted stays #7d776f outside this shell. */
-  --background:40 14% 95%;
-  --foreground:0 0% 16%;
-  --card:36 45% 96%;
-  --card-foreground:0 0% 16%;
-  --popover:36 45% 96%;
-  --popover-foreground:0 0% 16%;
-  --primary:24 100% 56%;
-  --primary-foreground:0 0% 16%;
-  --secondary:38 25% 93%;
-  --secondary-foreground:0 0% 16%;
-  --muted:#6f6962;
-  --muted-foreground:34 6% 41%;
-  --accent:30 24% 88%;
-  --accent-foreground:0 0% 16%;
-  --destructive:0 62% 42%;
-  --destructive-foreground:38 33% 97%;
-  --border:30 8% 82%;
-  --input:30 8% 82%;
-  --ring:24 100% 56%;
-  --radius:12px;
   flex-direction:row;
   min-height:100dvh;
 }
-/* The main column is a nested .ok-landing, which resets --muted to the
-   marketing hex. Keep the darker dashboard value on that column too. */
-.ok-landing.portal.dashboard-shell .ok-landing{--muted:#6f6962}
 /* account switcher trigger: a printed field, sidebar height */
 .portal .dashboard-switcher{height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;font-size:14px;cursor:pointer}
 /* module page head: title left, updated label + refresh right */
@@ -48,14 +13,14 @@
 .portal .dashboard-module-head h1{font-size:clamp(2rem,3.4vw,2.8rem)}
 .portal .dashboard-module-meta{display:flex;align-items:center;gap:14px}
 .portal .dashboard-module-meta .btn{height:38px;font-size:13px;margin:0}
-.portal .dashboard-main{flex:1;padding:48px 0 72px;animation:pt-in .5s cubic-bezier(.2,.7,.2,1) backwards}
+.portal .dashboard-main{flex:1;padding:24px 0 48px;animation:pt-in .5s cubic-bezier(.2,.7,.2,1) backwards}
 .portal .pt-main{flex:1;padding:112px 0 72px;animation:pt-in .5s cubic-bezier(.2,.7,.2,1) backwards}
 .portal .pt-main:has(> .pt-auth){padding:0;display:grid}
 @keyframes pt-in{from{opacity:0}}
 
 /* top bar: a printed pill, logo home on the left, account links on the right */
 .portal .pt-bar{position:fixed;inset:16px 16px auto;z-index:100;display:flex;justify-content:center;pointer-events:none}
-.portal .pt-bar-in{pointer-events:auto;width:100%;max-width:760px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 6px 10px;border:var(--line);border-radius:999px;background:var(--grain),var(--card);box-shadow:4px 4px 0 var(--ink)}
+.portal .pt-bar-in{pointer-events:auto;width:100%;max-width:760px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 6px 10px;border:var(--line);border-radius:999px;background:var(--grain),var(--ok-card);box-shadow:4px 4px 0 var(--ink)}
 .portal .pt-logo img{display:block;width:44px;height:44px}
 .portal .pt-bar nav{display:flex;align-items:center;gap:4px}
 .portal .pt-link{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 14px;border-radius:999px;border:0;background:none;color:var(--ink-2);font:500 14px/1 var(--f-body);text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
@@ -72,7 +37,7 @@
 .portal .pt-stack{display:grid;gap:28px;margin-top:40px}
 
 /* notes: a strip of coloured paper with an ink edge (errors, confirmations, scheduled changes) */
-.portal .pt-note{display:flex;align-items:flex-start;gap:12px;padding:16px 20px;border:var(--line);border-radius:14px;background:color-mix(in srgb,var(--spot,var(--orange)) 16%,var(--card));box-shadow:4px 4px 0 var(--spot,var(--orange));color:var(--ink);font-size:15.5px}
+.portal .pt-note{display:flex;align-items:flex-start;gap:12px;padding:16px 20px;border:var(--line);border-radius:14px;background:color-mix(in srgb,var(--spot,var(--orange)) 16%,var(--ok-card));box-shadow:4px 4px 0 var(--spot,var(--orange));color:var(--ink);font-size:15.5px}
 .portal .pt-note svg{flex:none;margin-top:2px;color:var(--spot,var(--orange))}
 .portal .pt-note h3{font-size:22px;margin-bottom:4px}
 .portal .pt-note p{color:var(--ink-2)}
@@ -83,15 +48,15 @@
 
 /* printed cards: .prin from the landing, tuned for data */
 .portal .pt-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
-.portal .pt-label{font-size:12px;letter-spacing:.12em;text-transform:uppercase;font-weight:600;color:var(--muted)}
+.portal .pt-label{font-size:12px;letter-spacing:.12em;text-transform:uppercase;font-weight:600;color:var(--ok-muted)}
 .portal .pt-big{font:italic 400 clamp(2.2rem,3.6vw,3rem)/1 var(--f-head);letter-spacing:-0.03em;text-transform:capitalize}
 .portal .pt-price{font-size:20px;font-weight:600;color:var(--orange-deep)}
-.portal .pt-price small{font-size:14px;font-weight:400;color:var(--muted)}
-.portal .pt-fine{font-size:13.5px;color:var(--muted)}
+.portal .pt-price small{font-size:14px;font-weight:400;color:var(--ok-muted)}
+.portal .pt-fine{font-size:13.5px;color:var(--ok-muted)}
 .portal .prin .btn{justify-self:start;margin-top:6px}
 
 /* meters: a jar-gauge per credit bucket */
-.portal .pt-meter{display:grid;gap:14px;padding:24px 26px;border:var(--line);border-radius:var(--r);background:var(--card);box-shadow:6px 6px 0 var(--spot)}
+.portal .pt-meter{display:grid;gap:14px;padding:24px 26px;border:var(--line);border-radius:var(--r);background:var(--ok-card);box-shadow:6px 6px 0 var(--spot)}
 .portal .pt-meter-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .portal .pt-meter-top b{font:italic 400 40px/1 var(--f-head);letter-spacing:-0.03em}
 .portal .pt-track{height:22px;border:var(--line);border-radius:999px;overflow:hidden;background:var(--grain),var(--paper)}
@@ -100,7 +65,7 @@
 @keyframes pt-grow{from{transform:scaleX(0)}}
 
 .portal .pt-row{display:flex;flex-wrap:wrap;justify-content:center;gap:14px}
-.portal .btn--danger{background:color-mix(in srgb,var(--rust) 22%,var(--card));color:var(--ink)}
+.portal .btn--danger{background:color-mix(in srgb,var(--rust) 22%,var(--ok-card));color:var(--ink)}
 .portal .btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:3px 3px 0 var(--ink)}
 .portal .btn svg{margin-right:8px}
 
@@ -114,7 +79,7 @@
 /* inputs: printed fields on card stock */
 .portal .pt-field{display:grid;gap:8px}
 .portal .pt-field label{font-size:12px;letter-spacing:.1em;text-transform:uppercase;font-weight:600;color:var(--ink-2)}
-.portal .pt-input{width:100%;height:52px;padding:0 18px;border:var(--line);border-radius:14px;background:var(--card);color:#2a2a2a;font:500 16px/1 var(--f-body);box-shadow:inset 0 2px 0 rgba(42,42,42,.06);transition:box-shadow .15s}
+.portal .pt-input{width:100%;height:52px;padding:0 18px;border:var(--line);border-radius:14px;background:var(--ok-card);color:#2a2a2a;font:500 16px/1 var(--f-body);box-shadow:inset 0 2px 0 rgba(42,42,42,.06);transition:box-shadow .15s}
 .portal textarea.pt-input{height:auto;min-height:120px;padding:14px 18px;line-height:1.5;resize:vertical}
 .portal .pt-input:focus{outline:none;box-shadow:0 0 0 3px var(--orange)}
 .portal .pt-input-icon{position:relative}
@@ -124,21 +89,21 @@
 .portal .pt-topup-form{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
 .portal .pt-topup-form .pt-field{flex:1 1 180px}
 .portal .pt-topup-form .btn{height:52px}
-.portal .pt-topup .pt-fine{margin-top:8px;color:var(--muted)}
+.portal .pt-topup .pt-fine{margin-top:8px;color:var(--ok-muted)}
 
 /* transactions: a ledger page with ruled rows */
-.portal .pt-ledger{padding:36px 40px;border:var(--line);border-radius:28px;background:var(--grain),linear-gradient(90deg,transparent 0 30px,rgba(255,111,32,.5) 30px 31.5px,transparent 0),var(--card);box-shadow:8px 8px 0 var(--ink)}
+.portal .pt-ledger{padding:36px 40px;border:var(--line);border-radius:28px;background:var(--grain),linear-gradient(90deg,transparent 0 30px,rgba(255,111,32,.5) 30px 31.5px,transparent 0),var(--ok-card);box-shadow:8px 8px 0 var(--ink)}
 .portal .pt-ledger h2{font-size:clamp(1.8rem,2.6vw,2.3rem);margin-bottom:18px}
 .portal .pt-ledger li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:16px;padding:14px 0;border-top:1px solid var(--rule)}
 .portal .pt-ledger li:last-child{border-bottom:1px solid var(--rule)}
-.portal .pt-ledger .ic{width:34px;height:34px;border-radius:50%;border:var(--line);display:grid;place-items:center;background:color-mix(in srgb,var(--spot) 22%,var(--card));color:var(--ink)}
+.portal .pt-ledger .ic{width:34px;height:34px;border-radius:50%;border:var(--line);display:grid;place-items:center;background:color-mix(in srgb,var(--spot) 22%,var(--ok-card));color:var(--ink)}
 .portal .pt-ledger .what{font-weight:600;text-transform:capitalize;overflow-wrap:anywhere}
-.portal .pt-ledger .when{font-size:13px;color:var(--muted)}
+.portal .pt-ledger .when{font-size:13px;color:var(--ok-muted)}
 .portal .pt-ledger .amt{font:italic 400 26px/1 var(--f-head);color:var(--spot)}
 
 /* modals: a printed card over a dimmed page */
 .portal .pt-modal-back{position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:16px;background:rgba(42,42,42,.55);backdrop-filter:blur(3px)}
-.portal .pt-modal{position:relative;width:100%;max-width:560px;max-height:90dvh;overflow:auto;padding:36px;border:var(--line);border-radius:28px;background:var(--grain),var(--card);box-shadow:8px 8px 0 var(--orange);color:var(--ink)}
+.portal .pt-modal{position:relative;width:100%;max-width:560px;max-height:90dvh;overflow:auto;padding:36px;border:var(--line);border-radius:28px;background:var(--grain),var(--ok-card);box-shadow:8px 8px 0 var(--orange);color:var(--ink)}
 .portal .pt-modal--wide{max-width:760px}
 .portal .pt-modal h2{font-size:34px;margin-bottom:10px;padding-right:44px}
 .portal .pt-modal > p{color:var(--ink-2);margin-bottom:22px}
@@ -149,7 +114,7 @@
 .portal .pt-tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .portal .pt-tier{display:grid;gap:10px;align-content:start;padding:18px;border:var(--line);border-radius:16px;background:var(--paper);box-shadow:4px 4px 0 var(--spot)}
 .portal .pt-tier h3{font-size:24px}
-.portal .pt-pick{width:100%;padding:10px 12px;border:var(--line);border-radius:12px;background:var(--card);color:var(--ink);font:600 13px/1.2 var(--f-body);letter-spacing:.06em;text-transform:uppercase;cursor:pointer;transition:background .15s}
+.portal .pt-pick{width:100%;padding:10px 12px;border:var(--line);border-radius:12px;background:var(--ok-card);color:var(--ink);font:600 13px/1.2 var(--f-body);letter-spacing:.06em;text-transform:uppercase;cursor:pointer;transition:background .15s}
 .portal .pt-pick:hover:not(:disabled){background:var(--orange)}
 .portal .pt-pick:disabled{opacity:.5;cursor:not-allowed}
 .portal .pt-pick span{display:block;margin-top:4px;font-size:11.5px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--ink-2)}
@@ -161,29 +126,29 @@
 .portal .pt-auth-art .drawn{max-width:520px;margin-inline:auto}
 .portal .pt-auth-art .hand{font-size:clamp(1.6rem,2.4vw,2.2rem);text-align:center;line-height:1.15}
 .portal .pt-auth-art .hand span{color:var(--orange-deep)}
-.portal .pt-card{display:grid;grid-template-columns:minmax(0,440px);justify-content:center;gap:18px;align-content:center;padding:112px clamp(24px,5vw,72px) 56px;background:var(--grain),var(--card)}
+.portal .pt-card{display:grid;grid-template-columns:minmax(0,440px);justify-content:center;gap:18px;align-content:center;padding:112px clamp(24px,5vw,72px) 56px;background:var(--grain),var(--ok-card)}
 .portal .pt-card h1,.portal .pt-card h2{font-size:clamp(2.3rem,3.6vw,3rem)}
 .portal .pt-card .sub{color:var(--ink-2);margin-top:-6px}
 .portal .pt-card form{display:grid;gap:14px}
 .portal .pt-card .btn{width:100%;height:54px;font-size:16px}
-.portal .pt-or{display:flex;align-items:center;gap:14px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.portal .pt-or{display:flex;align-items:center;gap:14px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--ok-muted)}
 .portal .pt-or::before,.portal .pt-or::after{content:"";flex:1;height:1.5px;background:var(--rule)}
 .portal .pt-textbtn{border:0;background:none;padding:0;color:var(--orange-deep);font:600 14.5px/1.4 var(--f-body);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .portal .pt-textbtn:disabled{opacity:.5}
 .portal .pt-forgot{justify-self:end;margin-top:-4px}
 .portal .pt-switch{text-align:center;color:var(--ink-2);font-size:15px}
 .portal .pt-status{display:grid;justify-items:center;text-align:center;gap:14px;padding:12px 0}
-.portal .pt-status .pt-badge{width:72px;height:72px;border-radius:50%;border:var(--line);display:grid;place-items:center;background:color-mix(in srgb,var(--spot,var(--orange)) 25%,var(--card));box-shadow:4px 4px 0 var(--spot,var(--orange))}
+.portal .pt-status .pt-badge{width:72px;height:72px;border-radius:50%;border:var(--line);display:grid;place-items:center;background:color-mix(in srgb,var(--spot,var(--orange)) 25%,var(--ok-card));box-shadow:4px 4px 0 var(--spot,var(--orange))}
 
 /* profile: facts as printed cards */
 .portal .pt-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:22px}
-.portal .pt-fact{display:grid;gap:10px;align-content:start;padding:24px;border:var(--line);border-radius:var(--r);background:var(--card);box-shadow:6px 6px 0 var(--spot)}
-.portal .pt-fact .ic{width:42px;height:42px;border-radius:50%;border:var(--line);display:grid;place-items:center;background:color-mix(in srgb,var(--spot) 22%,var(--card))}
+.portal .pt-fact{display:grid;gap:10px;align-content:start;padding:24px;border:var(--line);border-radius:var(--r);background:var(--ok-card);box-shadow:6px 6px 0 var(--spot)}
+.portal .pt-fact .ic{width:42px;height:42px;border-radius:50%;border:var(--line);display:grid;place-items:center;background:color-mix(in srgb,var(--spot) 22%,var(--ok-card))}
 .portal .pt-fact b{font:italic 400 28px/1.05 var(--f-head);letter-spacing:-0.02em;overflow-wrap:anywhere}
 .portal a.pt-fact{text-decoration:none;transition:translate .12s,box-shadow .12s}
 .portal a.pt-fact:hover{translate:-2px -2px;box-shadow:8px 8px 0 var(--spot)}
 .portal .pt-bio{margin-top:14px;font-size:16px;color:var(--ink-2);max-width:48ch;font-style:italic}
-.portal .pt-edit{max-width:640px;display:grid;gap:18px;padding:36px;border:var(--line);border-radius:28px;background:var(--grain),var(--card);box-shadow:8px 8px 0 var(--orange)}
+.portal .pt-edit{max-width:640px;display:grid;gap:18px;padding:36px;border:var(--line);border-radius:28px;background:var(--grain),var(--ok-card);box-shadow:8px 8px 0 var(--orange)}
 .portal .pt-edit h2{font-size:clamp(2rem,3vw,2.6rem)}
 .portal .pt-edit .pt-row{justify-content:flex-start}
 

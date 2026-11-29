@@ -10,12 +10,12 @@ import { useState } from 'react'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import ModulePage from '@/components/portal/ModulePage'
 import { useAuthedQuery } from '@/hooks/useAuthedQuery'
 
-import { useOrgContext } from '../org/dashboard-hooks'
-import type { OrgOverview } from '../org/dashboard-types'
+import UsageLedger from '../UsageLedger'
+import { useOrgContext, useOrgInfiniteQuery } from '../org/dashboard-hooks'
+import type { LedgerItem, OrgOverview, Paged } from '../org/dashboard-types'
 import { fmtInt, fmtPct } from '../org/dashboard-utils'
 import { CHART_COLORS, ChartCard, EmptyState, ErrorNote, KpiCard, KpiGrid, PctBar } from '../org/dashboard-parts'
 import CreateOrgDialog from './CreateOrgDialog'
@@ -23,6 +23,12 @@ import CreateOrgDialog from './CreateOrgDialog'
 export default function SuperOrgOverviewModule() {
   const ctx = useOrgContext()
   const [createOpen, setCreateOpen] = useState(false)
+  const ledger = useOrgInfiniteQuery<Paged<LedgerItem>>({
+    queryKey: ['overview', 'ledger'],
+    path: (cursor) =>
+      `/api/billing/transactions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+    enabled: !!ctx,
+  })
   const overview = useAuthedQuery<OrgOverview>({
     queryKey: ['overview'],
     path: `/api/orgs/${ctx?.publicId ?? ''}/overview`,
@@ -57,38 +63,6 @@ export default function SuperOrgOverviewModule() {
             />
           ) : (
             <div className="grid gap-6 lg:grid-cols-2">
-              {data.top5Orgs ? (
-                <ChartCard title="Top 5 organisations" caption="By credits used this period">
-                  <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="h-[240px] w-full">
-                    <BarChart data={data.top5Orgs.map((o) => ({ name: o.name, credits: o.credits }))} layout="vertical"
-                      margin={{ left: 8, right: 16, top: 8 }}>
-                      <CartesianGrid horizontal={false} />
-                      <XAxis type="number" tickLine={false} axisLine={false} />
-                      <YAxis type="category" dataKey="name" tickLine={false} axisLine={false} width={130}
-                        tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)} />
-                      <ChartTooltip content={<ChartTooltipContent />} />
-                      <Bar dataKey="credits" fill="var(--color-credits)" radius={[0, 4, 4, 0]} />
-                    </BarChart>
-                  </ChartContainer>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Organisation</TableHead>
-                        <TableHead className="text-right">Credits</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.top5Orgs.map((o) => (
-                        <TableRow key={o.publicId}>
-                          <TableCell className="max-w-[260px] truncate">{o.name}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(o.credits)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </ChartCard>
-              ) : null}
-
               {data.sentVsUsedByMonth ? (
                 <ChartCard title="Credits sent vs used" caption="Per month, last 6 months (UTC)">
                   <ChartContainer
@@ -96,7 +70,7 @@ export default function SuperOrgOverviewModule() {
                       sent: { label: 'Sent', color: CHART_COLORS[0] },
                       used: { label: 'Used', color: CHART_COLORS[1] },
                     }}
-                    className="h-[240px] w-full"
+                    className="aspect-auto h-[250px] w-full"
                   >
                     <BarChart data={data.sentVsUsedByMonth} margin={{ left: 8, right: 8, top: 8 }}>
                       <CartesianGrid vertical={false} />
@@ -107,30 +81,12 @@ export default function SuperOrgOverviewModule() {
                       <Bar dataKey="used" fill="var(--color-used)" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ChartContainer>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Month</TableHead>
-                        <TableHead className="text-right">Sent</TableHead>
-                        <TableHead className="text-right">Used</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.sentVsUsedByMonth.map((m) => (
-                        <TableRow key={m.month}>
-                          <TableCell>{m.month}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(m.sent)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(m.used)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
                 </ChartCard>
               ) : null}
 
               {data.usageTrend ? (
                 <ChartCard title="Usage across organisations" caption="Credits per day, last 30 days (UTC)">
-                  <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="h-[240px] w-full">
+                  <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="aspect-auto h-[250px] w-full">
                     <BarChart data={data.usageTrend} margin={{ left: 8, right: 8, top: 8 }}>
                       <CartesianGrid vertical={false} />
                       <XAxis dataKey="day" tickLine={false} axisLine={false} tickFormatter={(v: string) => v.slice(5)} />
@@ -139,26 +95,16 @@ export default function SuperOrgOverviewModule() {
                       <Bar dataKey="credits" fill="var(--color-credits)" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ChartContainer>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Day</TableHead>
-                        <TableHead className="text-right">Credits</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.usageTrend.map((d) => (
-                        <TableRow key={d.day}>
-                          <TableCell>{d.day}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(d.credits)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
                 </ChartCard>
               ) : null}
             </div>
           )}
+          <UsageLedger
+            query={ledger}
+            variant="super"
+            previewLimit={5}
+            viewAllHref={`/dashboard/o/${ctx.publicId}/usage`}
+          />
         </div>
       ) : null}
     </ModulePage>

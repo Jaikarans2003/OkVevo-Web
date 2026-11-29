@@ -64,9 +64,13 @@ test.describe('signed-in dashboard', () => {
     test('personal tabs, billing tabs, and axe', async ({ page }) => {
       await visit(page, '/dashboard/personal', 'Overview')
       await visit(page, '/dashboard/personal/usage', 'Usage')
-      for (const tab of ['transactions', 'usage', 'credits', 'payments']) {
+      for (const tab of ['usage', 'credits', 'payments']) {
         await visit(page, `/dashboard/personal/billing/${tab}`, 'Billing')
       }
+      await page.goto('/dashboard/personal/billing/transactions')
+      await hideLoader(page)
+      await page.waitForURL(/\/dashboard\/personal\/usage/)
+      await expect(page.getByRole('heading', { name: 'Usage' })).toBeVisible()
       await visit(page, '/dashboard/personal/organisations', 'Organisations')
       await visit(page, '/dashboard/personal/account-type', 'Account type')
       await page.goto('/dashboard/profile')
@@ -105,9 +109,13 @@ test.describe('signed-in dashboard', () => {
       await visit(page, `${base}/usage`, 'Usage')
       await page.getByRole('tab', { name: 'Jobs' }).click()
       await runAxe(page, `${base}/usage#jobs`)
-      for (const tab of ['transactions', 'credits', 'payments']) {
+      for (const tab of ['credits', 'payments']) {
         await visit(page, `${base}/billing/${tab}`, 'Billing')
       }
+      await page.goto(`${base}/billing/transactions`)
+      await hideLoader(page)
+      await page.waitForURL(new RegExp(`${base}/usage`))
+      await expect(page.getByRole('heading', { name: 'Usage' })).toBeVisible()
       await visit(page, `${base}/settings`, 'Settings')
       for (const tab of ['Super-organisation', 'Activity', 'Danger zone']) {
         await page.getByRole('tab', { name: tab }).click()
@@ -158,6 +166,40 @@ test.describe('signed-in dashboard', () => {
       await page.goto('/dashboard')
       await expect(page).toHaveURL(new RegExp(`/dashboard/o/${id}/?$`))
     })
+
+    test('overlay surfaces have opaque backgrounds', async ({ page }) => {
+      const id = readManifest().orgOwner.orgPublicId
+      const opaque = (locator: ReturnType<typeof page.locator>) =>
+        expect(locator).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+
+      await page.goto(`/dashboard/o/${id}/members`)
+      await hideLoader(page)
+
+      await page.getByRole('button', { name: 'Open user menu' }).click()
+      const menu = page.getByRole('menu')
+      await expect(menu).toBeVisible()
+      await opaque(menu)
+      await page.keyboard.press('Escape')
+
+      await page.getByLabel('Member filters').getByRole('combobox').first().click()
+      const listbox = page.getByRole('listbox')
+      await expect(listbox).toBeVisible()
+      await opaque(listbox)
+      await page.keyboard.press('Escape')
+
+      await page.getByRole('button', { name: /Actions for/ }).first().click()
+      await page.getByRole('menuitem', { name: 'View details' }).click()
+      const sheet = page.getByRole('dialog').filter({ has: page.getByText(/Credits by model|Recent activity|Role/) })
+      await expect(sheet).toBeVisible()
+      await opaque(sheet)
+      await page.keyboard.press('Escape')
+
+      await page.getByRole('button', { name: /Actions for/ }).first().click()
+      await page.getByRole('menuitem', { name: 'Remove from organisation' }).click()
+      const alert = page.getByRole('alertdialog')
+      await expect(alert).toBeVisible()
+      await opaque(alert)
+    })
   })
 
   test.describe('super owner', () => {
@@ -175,9 +217,13 @@ test.describe('signed-in dashboard', () => {
       await visit(page, `${base}/usage`, 'Usage')
       await page.getByRole('tab', { name: 'Jobs' }).click()
       await runAxe(page, `${base}/usage#jobs`)
-      for (const tab of ['transactions', 'credits', 'payments']) {
+      for (const tab of ['credits', 'payments']) {
         await visit(page, `${base}/billing/${tab}`, 'Billing')
       }
+      await page.goto(`${base}/billing/transactions`)
+      await hideLoader(page)
+      await page.waitForURL(new RegExp(`${base}/usage`))
+      await expect(page.getByRole('heading', { name: 'Usage' })).toBeVisible()
       await visit(page, `${base}/settings`, 'Settings')
       for (const tab of ['Join code', 'Activity']) {
         await page.getByRole('tab', { name: tab }).click()

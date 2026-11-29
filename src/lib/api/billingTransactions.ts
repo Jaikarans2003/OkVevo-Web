@@ -17,6 +17,8 @@ export type LedgerItem = {
   modelLabel: string
   jobType: string
   createdAt: string
+  /** Org name for transfer counterparties; null when missing or non-org. */
+  counterpartyName: string | null
 }
 
 export type LedgerPage = {
@@ -57,20 +59,28 @@ export async function listBillingTransactions(
 
   const rows = decoded
     ? await sql`
-        select id, type, amount, bucket, absorbed, reason, request_id, requested_model, provider, model, created_at
-        from credit_transactions
-        where billing_account_id = ${billingAccountId}
-          ${userId ? sql`and user_id = ${userId}` : sql``}
-          and (created_at, id) < (${decoded.createdAt}, ${decoded.id})
-        order by created_at desc, id desc
+        select t.id, t.type, t.amount, t.bucket, t.absorbed, t.reason, t.request_id,
+               t.requested_model, t.provider, t.model, t.created_at,
+               o.name as counterparty_name
+        from credit_transactions t
+        left join billing_accounts cb on cb.id = t.counterparty_billing_account_id
+        left join organizations o on o.id = cb.owner_org_id
+        where t.billing_account_id = ${billingAccountId}
+          ${userId ? sql`and t.user_id = ${userId}` : sql``}
+          and (t.created_at, t.id) < (${decoded.createdAt}, ${decoded.id})
+        order by t.created_at desc, t.id desc
         limit ${PAGE_SIZE + 1}
       `
     : await sql`
-        select id, type, amount, bucket, absorbed, reason, request_id, requested_model, provider, model, created_at
-        from credit_transactions
-        where billing_account_id = ${billingAccountId}
-        ${userId ? sql`and user_id = ${userId}` : sql``}
-        order by created_at desc, id desc
+        select t.id, t.type, t.amount, t.bucket, t.absorbed, t.reason, t.request_id,
+               t.requested_model, t.provider, t.model, t.created_at,
+               o.name as counterparty_name
+        from credit_transactions t
+        left join billing_accounts cb on cb.id = t.counterparty_billing_account_id
+        left join organizations o on o.id = cb.owner_org_id
+        where t.billing_account_id = ${billingAccountId}
+        ${userId ? sql`and t.user_id = ${userId}` : sql``}
+        order by t.created_at desc, t.id desc
         limit ${PAGE_SIZE + 1}
       `
 
@@ -83,6 +93,7 @@ export async function listBillingTransactions(
       model: (row.model as string | null) ?? null,
       provider: (row.provider as string | null) ?? null,
     })
+    const counterparty = (row.counterparty_name as string | null) ?? null
     return {
       id: String(row.id),
       type: String(row.type),
@@ -94,6 +105,7 @@ export async function listBillingTransactions(
       modelLabel: shown.label,
       jobType: shown.jobType,
       createdAt: createdAt.toISOString(),
+      counterpartyName: counterparty?.trim() || null,
     }
   })
 

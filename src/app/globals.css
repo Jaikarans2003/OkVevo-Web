@@ -28,6 +28,77 @@
 
     --shadow-premium: 0 20px 80px rgba(43, 43, 43, 0.08);
     --shadow-glass: 0 8px 32px 0 rgba(43, 43, 43, 0.06);
+
+    /* shadcn HSL channel triplets — portals on body share these with the shell */
+    --background: 40 21% 95%;
+    --foreground: 0 0% 17%;
+    --card: 36 56% 97%;
+    --card-foreground: 0 0% 17%;
+    --popover: 36 56% 97%;
+    --popover-foreground: 0 0% 17%;
+    --primary: 21 100% 56%;
+    --primary-foreground: 0 0% 17%;
+    --secondary: 38 25% 93%;
+    --secondary-foreground: 0 0% 17%;
+    --muted: 30 14% 90%;
+    --muted-foreground: 34 6% 41%;
+    --accent: 30 24% 88%;
+    --accent-foreground: 0 0% 17%;
+    --destructive: 0 62% 42%;
+    --destructive-foreground: 36 56% 97%;
+    --border: 30 8% 82%;
+    --input: 30 8% 82%;
+    --ring: 21 100% 56%;
+    --radius: 1rem;
+    /* chart-1 darker than brand orange: 2.64:1 on paper */
+    --chart-1: 21 100% 48.6%;
+    --chart-2: 173 34% 32%;
+    --chart-3: 9 56% 42%;
+    --chart-4: 43 64% 42%;
+    --chart-5: 89 19% 36%;
+    --sidebar-background: 38 33% 97%;
+    --sidebar-foreground: 0 0% 17%;
+    --sidebar-primary: 21 100% 56%;
+    --sidebar-primary-foreground: 0 0% 17%;
+    --sidebar-accent: 30 24% 88%;
+    --sidebar-accent-foreground: 0 0% 17%;
+    --sidebar-border: 30 8% 82%;
+    --sidebar-ring: 21 100% 56%;
+  }
+
+  .dark {
+    --background: 0 0% 17%;
+    --foreground: 28 19% 87%;
+    --card: 0 0% 20%;
+    --card-foreground: 28 19% 87%;
+    --popover: 0 0% 22%;
+    --popover-foreground: 28 19% 87%;
+    --primary: 21 100% 56%;
+    --primary-foreground: 0 0% 17%;
+    --secondary: 0 0% 24%;
+    --secondary-foreground: 28 19% 87%;
+    --muted: 0 0% 24%;
+    --muted-foreground: 28 12% 70%;
+    --accent: 0 0% 26%;
+    --accent-foreground: 28 19% 87%;
+    --destructive: 0 62% 42%;
+    --destructive-foreground: 28 19% 87%;
+    --border: 0 0% 28%;
+    --input: 0 0% 28%;
+    --ring: 21 100% 56%;
+    --chart-1: 21 100% 56%;
+    --chart-2: 173 34% 37%;
+    --chart-3: 9 56% 50%;
+    --chart-4: 43 64% 50%;
+    --chart-5: 89 19% 40%;
+    --sidebar-background: 0 0% 15%;
+    --sidebar-foreground: 28 19% 87%;
+    --sidebar-primary: 21 100% 56%;
+    --sidebar-primary-foreground: 0 0% 17%;
+    --sidebar-accent: 0 0% 24%;
+    --sidebar-accent-foreground: 28 19% 87%;
+    --sidebar-border: 0 0% 28%;
+    --sidebar-ring: 21 100% 56%;
   }
 
   html {

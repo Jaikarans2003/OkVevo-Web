@@ -24,8 +24,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { accountKey, useAccount } from '@/lib/orgs/accountContext'
 import { formatPctLabel } from '@/types/credits'
 
+import UsageLedger from '../UsageLedger'
 import { deltaLabel, fmtDate, fmtInt, JOB_TYPE_OPTIONS, viewerTz } from './format'
-import { useSummaryQuery, useUsageQuery } from './queries'
+import { useSummaryQuery, useTransactionsQuery, useUsageQuery } from './queries'
 
 const JOB_TYPE_COLORS: Record<string, string> = {
   Chat: 'hsl(var(--chart-1))',
@@ -119,7 +120,7 @@ function CreditsChart({ usage }: { usage: ReturnType<typeof useUsageQuery> }) {
           Couldn’t load usage. {usage.error.message}
         </p>
       ) : shaped && shaped.rows.length > 0 ? (
-        <ChartContainer config={shaped.config} className="h-64 w-full">
+        <ChartContainer config={shaped.config} className="aspect-auto h-[250px] w-full">
           <BarChart data={shaped.rows} accessibilityLayer>
             <CartesianGrid vertical={false} />
             <XAxis
@@ -172,6 +173,7 @@ export default function PersonalOverview() {
     { tz, bucket: 'day', groupBy: 'job_type', model: null, jobType: null },
     { refetchInterval: 60_000 }
   )
+  const ledger = useTransactionsQuery([...base, 'ledger'])
 
   const data = summary.data
   const noUsage = usage.data ? usage.data.series.length === 0 : false
@@ -233,6 +235,12 @@ export default function PersonalOverview() {
                 </div>
               </div>
               <CreditsChart usage={usage} />
+              <UsageLedger
+                query={ledger}
+                variant="personal"
+                previewLimit={5}
+                viewAllHref="/dashboard/personal/usage"
+              />
             </>
           )}
         </div>

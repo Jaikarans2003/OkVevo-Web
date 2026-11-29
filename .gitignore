@@ -4,6 +4,7 @@ graphify-out/
 .graphify_*.json
 
 # Local dev / reference (not shipped)
+.local/
 .cursor/
 .downloads/
 .verification/

@@ -12,14 +12,14 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 
 import { Badge } from '@/components/ui/badge'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import ModulePage from '@/components/portal/ModulePage'
 import { useAuthedQuery, useSummary } from '@/hooks/useAuthedQuery'
 
-import type { OrgMemberSelfRow, OrgOverview, OrgWalletPct } from './dashboard-types'
+import UsageLedger from '../UsageLedger'
+import type { LedgerItem, OrgMemberSelfRow, OrgOverview, OrgWalletPct, Paged } from './dashboard-types'
 import { fmtInt, fmtPct } from './dashboard-utils'
 import { CHART_COLORS, ChartCard, DeltaLabel, EmptyState, ErrorNote, KpiCard, KpiGrid, PctBar } from './dashboard-parts'
-import { useOrgContext } from './dashboard-hooks'
+import { useOrgContext, useOrgInfiniteQuery } from './dashboard-hooks'
 
 export default function OrgOverviewModule() {
   const ctx = useOrgContext()
@@ -28,6 +28,11 @@ export default function OrgOverviewModule() {
 }
 
 function OwnerOverview({ publicId }: { publicId: string }) {
+  const ledger = useOrgInfiniteQuery<Paged<LedgerItem>>({
+    queryKey: ['overview', 'ledger'],
+    path: (cursor) =>
+      `/api/billing/transactions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+  })
   const overview = useAuthedQuery<OrgOverview>({
     queryKey: ['overview'],
     path: `/api/orgs/${publicId}/overview`,
@@ -77,75 +82,27 @@ function OwnerOverview({ publicId }: { publicId: string }) {
             ) : null}
           </KpiGrid>
 
-          {!overview.data.usageLast30Days && !overview.data.top10Members ? (
-            <EmptyState title="No usage in the last 30 days" />
+          {overview.data.usageLast30Days ? (
+            <ChartCard title="Credits, last 30 days" caption="(UTC)">
+              <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="aspect-auto h-[250px] w-full">
+                <BarChart data={overview.data.usageLast30Days} margin={{ left: 8, right: 8, top: 8 }}>
+                  <CartesianGrid vertical={false} />
+                  <XAxis dataKey="day" tickLine={false} axisLine={false} tickFormatter={(v: string) => v.slice(5)} />
+                  <YAxis tickLine={false} axisLine={false} width={48} />
+                  <ChartTooltip content={<ChartTooltipContent />} />
+                  <Bar dataKey="credits" fill="var(--color-credits)" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ChartContainer>
+            </ChartCard>
           ) : (
-            <div className="grid gap-6 lg:grid-cols-2">
-              {overview.data.usageLast30Days ? (
-                <ChartCard title="Credits, last 30 days" caption="(UTC)">
-                  <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="h-[240px] w-full">
-                    <BarChart data={overview.data.usageLast30Days} margin={{ left: 8, right: 8, top: 8 }}>
-                      <CartesianGrid vertical={false} />
-                      <XAxis dataKey="day" tickLine={false} axisLine={false} tickFormatter={(v: string) => v.slice(5)} />
-                      <YAxis tickLine={false} axisLine={false} width={48} />
-                      <ChartTooltip content={<ChartTooltipContent />} />
-                      <Bar dataKey="credits" fill="var(--color-credits)" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ChartContainer>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Day</TableHead>
-                        <TableHead className="text-right">Credits</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {overview.data.usageLast30Days.map((d) => (
-                        <TableRow key={d.day}>
-                          <TableCell>{d.day}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(d.credits)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </ChartCard>
-              ) : null}
-              {overview.data.top10Members ? (
-                <ChartCard title="Top members" caption="By credits this period">
-                  <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="h-[240px] w-full">
-                    <BarChart
-                      data={overview.data.top10Members.map((m) => ({ name: m.label, credits: m.credits }))}
-                      layout="vertical"
-                      margin={{ left: 8, right: 16, top: 8 }}
-                    >
-                      <CartesianGrid horizontal={false} />
-                      <XAxis type="number" tickLine={false} axisLine={false} />
-                      <YAxis type="category" dataKey="name" tickLine={false} axisLine={false} width={130}
-                        tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)} />
-                      <ChartTooltip content={<ChartTooltipContent />} />
-                      <Bar dataKey="credits" fill="var(--color-credits)" radius={[0, 4, 4, 0]} />
-                    </BarChart>
-                  </ChartContainer>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Member</TableHead>
-                        <TableHead className="text-right">Credits</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {overview.data.top10Members.map((m) => (
-                        <TableRow key={m.userId}>
-                          <TableCell className="max-w-[260px] truncate">{m.label}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(m.credits)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </ChartCard>
-              ) : null}
-            </div>
+            <EmptyState title="No usage in the last 30 days" />
           )}
+          <UsageLedger
+            query={ledger}
+            variant="org"
+            previewLimit={5}
+            viewAllHref={`/dashboard/o/${publicId}/usage`}
+          />
         </div>
       ) : null}
     </ModulePage>
@@ -153,6 +110,11 @@ function OwnerOverview({ publicId }: { publicId: string }) {
 }
 
 function MemberOverview({ publicId }: { publicId: string }) {
+  const ledger = useOrgInfiniteQuery<Paged<LedgerItem>>({
+    queryKey: ['overview', 'ledger'],
+    path: (cursor) =>
+      `/api/billing/transactions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+  })
   const summary = useSummary()
   const ctx = useOrgContext()
   const self: OrgMemberSelfRow | undefined = (ctx?.detail.members as OrgMemberSelfRow[] | undefined)?.[0]
@@ -183,6 +145,12 @@ function MemberOverview({ publicId }: { publicId: string }) {
               />
             ) : null}
           </KpiGrid>
+          <UsageLedger
+            query={ledger}
+            variant="member"
+            previewLimit={5}
+            viewAllHref={`/dashboard/o/${publicId}/my-usage`}
+          />
         </div>
       ) : null}
     </ModulePage>

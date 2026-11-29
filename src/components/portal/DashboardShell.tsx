@@ -48,7 +48,7 @@ import {
     resolveActiveOrg,
     writeActiveOrgPublicId,
 } from '@/lib/orgs/activeOrg';
-import type { AccountRef } from '@/lib/orgs/accountContext';
+import { accountBasePath, type AccountRef } from '@/lib/orgs/accountContext';
 import { dashboardMenu, navItemHref } from '@/components/portal/nav';
 import '@/components/landing-page/okvevo-landing.css';
 import './portal.css';
@@ -157,14 +157,11 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                 <Sidebar collapsible="icon" className="border-[var(--ink)]/15">
                     <SidebarHeader className="gap-3 border-b border-[var(--rule)] p-3">
                         <Link
-                            href="/"
-                            aria-label="OkVevo home"
+                            href={displayAccount ? accountBasePath(displayAccount) : '/dashboard'}
+                            aria-label="OkVevo"
                             className="flex items-center gap-2 px-1"
                         >
-                            <img src={LOGO} alt="" width={36} height={36} />
-                            <span className="font-[family-name:var(--f-head)] text-lg italic group-data-[collapsible=icon]:hidden">
-                                OkVevo
-                            </span>
+                            <img src={LOGO} alt="OkVevo" width={36} height={36} />
                         </Link>
                         <div className="group-data-[collapsible=icon]:hidden">
                             {me ? <AccountSwitcher me={me} account={displayAccount} /> : null}
@@ -173,7 +170,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
                     <SidebarContent>
                         <SidebarGroup>
-                            <SidebarGroupLabel className="text-[var(--muted)]">
+                            <SidebarGroupLabel className="text-muted-foreground">
                                 Account
                             </SidebarGroupLabel>
                             <SidebarGroupContent>
@@ -262,12 +259,12 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                     <SidebarRail />
                 </Sidebar>
 
-                <SidebarInset className="ok-landing bg-[var(--paper)]">
-                    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--rule)] bg-[var(--grain),var(--card)] px-4">
+                <SidebarInset className="ok-landing bg-background">
+                    <header className="flex h-[68px] shrink-0 items-center gap-3 border-b border-border bg-card px-6">
                         <SidebarTrigger aria-label="Toggle navigation menu" />
                         <DashboardBreadcrumb account={displayAccount} accountName={accountName} />
                     </header>
-                    <main id="main" className="pt-main dashboard-main">
+                    <main id="main" className="dashboard-main px-6">
                         {children}
                     </main>
                 </SidebarInset>

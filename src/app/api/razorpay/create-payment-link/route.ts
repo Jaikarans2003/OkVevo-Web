@@ -46,7 +46,6 @@ export async function POST(request: NextRequest) {
 
     const uid = user.uid;
     const customerEmail = user.email;
-    const customerName = user.name;
 
     let body: { amountUsd?: unknown };
     try {
@@ -86,7 +85,7 @@ export async function POST(request: NextRequest) {
             accept_partial: false,
             description: 'OkVevo credits top-up',
             customer: {
-                name: customerName,
+                name: 'OkVevo credit top-up',
                 email: customerEmail || `${uid}@users.okvevo.com`,
             },
             notes: {

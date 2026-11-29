@@ -1,13 +1,13 @@
 'use client'
 
 /**
- * Org wallet › Billing: Transactions · Credits · Payments tabs (owner-only
- * exact credits, enforced by the API). Child (prepaid) orgs see the
- * "Funded by {super-org}" note instead of purchase affordances.
- * Deep links /billing/{credits,payments,transactions} preselect the tab.
+ * Org wallet › Billing: Credits · Payments tabs (owner-only exact credits,
+ * enforced by the API). Child (prepaid) orgs see the "Funded by {super-org}"
+ * note instead of purchase affordances. Deep links /billing/{credits,payments}
+ * preselect the tab; /billing/transactions redirects to Usage.
  */
-import { useParams } from 'next/navigation'
-import { useState } from 'react'
+import { useParams, useRouter } from 'next/navigation'
+import { useEffect, useState } from 'react'
 
 import AccountBillingActions from '@/components/billing/AccountBillingActions'
 import { Button } from '@/components/ui/button'
@@ -18,21 +18,28 @@ import ModulePage from '@/components/portal/ModulePage'
 import { useAuthedQuery, useOrgDetail, useSummary } from '@/hooks/useAuthedQuery'
 
 import { useOrgContext, useOrgInfiniteQuery } from './dashboard-hooks'
-import type { CreditsHealth, LedgerItem, Paged, PaymentsPage } from './dashboard-types'
-import { errorText, fmtDate, fmtDateTime, fmtInt, fmtPct } from './dashboard-utils'
+import type { CreditsHealth, Paged, PaymentsPage } from './dashboard-types'
+import { errorText, fmtDate, fmtInt, fmtPct } from './dashboard-utils'
 import { EmptyState, ErrorNote, KpiCard, PctBar } from './dashboard-parts'
 
-const TABS = ['transactions', 'credits', 'payments'] as const
+const TABS = ['credits', 'payments'] as const
 type BillingTab = (typeof TABS)[number]
 
 export default function OrgBillingModule() {
   const ctx = useOrgContext()
+  const router = useRouter()
   const detail = useOrgDetail(ctx?.publicId ?? null)
   const params = useParams<{ slug?: string[] }>()
   const slug = params.slug?.[0]
-  const initial: BillingTab = (TABS as readonly string[]).includes(slug ?? '') ? (slug as BillingTab) : 'transactions'
+  const initial: BillingTab = (TABS as readonly string[]).includes(slug ?? '') ? (slug as BillingTab) : 'credits'
   const [tab, setTab] = useState<BillingTab>(initial)
   const summary = useSummary()
+
+  useEffect(() => {
+    if (slug === 'transactions' && ctx?.publicId) {
+      router.replace(`/dashboard/o/${ctx.publicId}/usage${window.location.search}`)
+    }
+  }, [slug, ctx?.publicId, router])
 
   if (!ctx) return null
   const fundedBy = summary.data?.fundedBy ?? null
@@ -49,13 +56,9 @@ export default function OrgBillingModule() {
         ) : null}
         <Tabs value={tab} onValueChange={(v) => setTab(v as BillingTab)}>
           <TabsList>
-            <TabsTrigger value="transactions">Transactions</TabsTrigger>
             <TabsTrigger value="credits">Credits</TabsTrigger>
             <TabsTrigger value="payments">Payments</TabsTrigger>
           </TabsList>
-          <TabsContent value="transactions" className="pt-6">
-            <TransactionsTab />
-          </TabsContent>
           <TabsContent value="credits" className="pt-6">
             <CreditsTab />
           </TabsContent>
@@ -65,61 +68,6 @@ export default function OrgBillingModule() {
         </Tabs>
       </div>
     </ModulePage>
-  )
-}
-
-function TransactionsTab() {
-  const txns = useOrgInfiniteQuery<Paged<LedgerItem>>({
-    queryKey: ['transactions'],
-    path: (cursor) => `/api/billing/transactions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
-  })
-
-  if (txns.isError) return <ErrorNote error={txns.error} />
-  const rows = txns.data?.pages.flatMap((p) => p.items) ?? []
-  if (txns.isPending) {
-    return <div className="h-72 animate-pulse rounded-xl bg-muted" role="status" aria-busy="true" aria-label="Loading transactions" />
-  }
-  if (rows.length === 0) return <EmptyState title="No transactions yet" />
-
-  const signed = (row: LedgerItem): number =>
-    row.type === 'debit' || row.type === 'transfer_out' ? -row.amount : row.amount
-
-  return (
-    <div className="grid gap-4">
-      <div className="rounded-md border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Time</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Bucket</TableHead>
-              <TableHead>Model</TableHead>
-              <TableHead className="text-right">Credits</TableHead>
-              <TableHead>Reason</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.id}>
-                <TableCell className="whitespace-nowrap">{fmtDateTime(row.createdAt)}</TableCell>
-                <TableCell>{row.type.replace(/_/g, ' ')}</TableCell>
-                <TableCell>{row.bucket ? row.bucket.replace(/_/g, ' ') : '—'}</TableCell>
-                <TableCell className="max-w-[200px] truncate">{row.modelLabel || '—'}</TableCell>
-                <TableCell className="text-right tabular-nums">{fmtInt(signed(row))}</TableCell>
-                <TableCell className="max-w-[200px] truncate">{row.reason ? row.reason.replace(/_/g, ' ') : '—'}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-      {txns.hasNextPage ? (
-        <div>
-          <Button variant="outline" onClick={() => txns.fetchNextPage()} disabled={txns.isFetchingNextPage}>
-            {txns.isFetchingNextPage ? 'Loading…' : 'Load more'}
-          </Button>
-        </div>
-      ) : null}
-    </div>
   )
 }
 

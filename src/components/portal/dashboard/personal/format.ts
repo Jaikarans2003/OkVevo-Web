@@ -43,15 +43,54 @@ export function humanize(code: string): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : code
 }
 
-/** credit_transactions.type → customer label. */
+/** credit_transactions.type → customer label (display only). */
 export const TX_TYPE_LABELS: Record<string, string> = {
-  grant: 'Credit',
-  debit: 'Debit',
+  debit: 'Usage',
   refund: 'Refund',
-  expire: 'Expired',
   transfer_in: 'Transfer in',
   transfer_out: 'Transfer out',
+  expire: 'Expired',
   debt_recovery: 'Debt recovery',
+  grant: 'Credit',
+}
+
+/** Reasons that surface as Plan credits on the usage ledger. */
+const PLAN_CREDIT_REASONS = new Set([
+  'subscription.activated',
+  'subscription.charged',
+  'cron.allocation_refresh',
+  'upgrade.individual_to_org',
+])
+
+/** Reasons / buckets that surface as Credit top-up. */
+const TOP_UP_REASONS = new Set(['nia_add_credits', 'top_up'])
+
+/** Display label for one ledger row (type + reason + bucket). */
+export function ledgerTypeLabel(tx: {
+  type: string
+  reason?: string | null
+  bucket?: string | null
+}): string {
+  const reason = (tx.reason ?? '').trim()
+  if (TOP_UP_REASONS.has(reason) || (tx.type === 'grant' && tx.bucket === 'top_up')) {
+    return 'Credit top-up'
+  }
+  if (PLAN_CREDIT_REASONS.has(reason) || (tx.type === 'grant' && tx.bucket === 'allocation')) {
+    return 'Plan credits'
+  }
+  return TX_TYPE_LABELS[tx.type] ?? (reason ? humanize(reason) : humanize(tx.type))
+}
+
+/** From / To cell: only transfer counterparties on org / super-org ledgers. */
+export function ledgerCounterparty(
+  tx: { type: string; counterpartyName?: string | null },
+  variant: 'personal' | 'org' | 'super' | 'member' = 'personal'
+): string {
+  const name = tx.counterpartyName?.trim()
+  if (!name) return '—'
+  if (variant === 'super' && tx.type === 'transfer_out') return `To: ${name}`
+  if (variant === 'org' && tx.type === 'transfer_in') return `From: ${name}`
+  return '—'
 }
 
 /** credit_transactions.bucket → wallet label (matches the summary cards). */
