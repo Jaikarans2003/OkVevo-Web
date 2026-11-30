@@ -280,7 +280,7 @@ export default function OrganisationsModule() {
             {canManage ? <CreateOrgDialog publicId={ctx.publicId} open={createOpen} onOpenChange={setCreateOpen} /> : null}
             <button
               type="button"
-              className="inline-flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm hover:bg-accent"
+              className="inline-flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm text-foreground hover:bg-accent"
               onClick={() => {
                 setCsvError(null)
                 const range = rangeForPreset('30d')

@@ -115,7 +115,7 @@ export default function TransactionsTable({
   }
   if (items.length === 0) {
     return (
-      <div className="pt-empty rounded-xl border bg-card shadow">
+      <div className="pt-empty rounded-xl border bg-card text-card-foreground shadow">
         <p className="text-lg font-semibold">No transactions yet</p>
         <p className="pt-fine">Credits you buy and spend will show up here.</p>
       </div>

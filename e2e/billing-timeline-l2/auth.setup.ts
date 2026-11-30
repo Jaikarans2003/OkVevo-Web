@@ -35,11 +35,14 @@ import {
 const EMAIL = {
   individual: 'l2-individual@okvevo-l2-test.invalid',
   orgOwner: 'l2-org-owner@okvevo-l2-test.invalid',
+  /** Second member on the standalone org so overlay-guard can open Actions (not self). */
+  orgPeer: 'l2-org-peer@okvevo-l2-test.invalid',
   superOwner: 'l2-super-owner@okvevo-l2-test.invalid',
   childMember: 'l2-child-d@okvevo-l2-test.invalid',
 } as const
 
 type Me = {
+  user: { id: string }
   memberships: {
     orgPublicId: string
     name: string
@@ -96,6 +99,12 @@ async function signInUi(page: Page, email: string, password: string) {
 }
 
 async function saveSession(page: Page, role: RoleName) {
+  // L2 axe + FOUC expect light; keep system dark from flipping the suite.
+  await page.evaluate(() => {
+    localStorage.setItem('theme', 'light')
+    document.documentElement.classList.remove('dark')
+    document.documentElement.classList.add('light')
+  })
   const rows = await dumpFirebaseIdb(page)
   fs.mkdirSync(AUTH_DIR, { recursive: true })
   fs.writeFileSync(idbPath(role), JSON.stringify(rows), { mode: 0o600 })
@@ -173,6 +182,27 @@ test('provision roles and sign in', async ({ browser }) => {
     }
   }
   if (!orgPublicId) throw new Error('org owner has no organisation')
+
+  // Peer member on the standalone org (Actions menu is hidden for self).
+  const orgJoin = await api<{ code?: string }>(
+    'orgOwner',
+    `/api/orgs/${orgPublicId}/join-codes`,
+    undefined,
+    orgPublicId
+  )
+  if (orgJoin.status !== 200 || !orgJoin.json.code) failApi('org join code', orgJoin.status, orgJoin.json)
+  if (EMAIL.orgPeer === PLATFORM_ADMIN) throw new Error('refusing to rotate l2-admin@okvevo.com')
+  const peerPassword = await rotatePassword(admin, EMAIL.orgPeer, 'L2 Org Peer')
+  const peerSigned = await signInWithPassword(EMAIL.orgPeer, peerPassword)
+  const peerMe = await authedJson<Me>(origin, peerSigned.idToken!, '/api/me')
+  if (peerMe.status !== 200) failApi('GET /api/me orgPeer', peerMe.status, peerMe.json)
+  if (peerMe.json.hidePersonal) throw new Error('org peer was upgraded')
+  if (!peerMe.json.memberships.some((m) => m.orgPublicId === orgPublicId)) {
+    const joined = await authedJson(origin, peerSigned.idToken!, '/api/orgs/join', {
+      body: { code: orgJoin.json.code },
+    })
+    if (joined.status !== 200) failApi('org peer join', joined.status, joined.json)
+  }
 
   let superMe = await loadMe('superOwner')
   const existingSuper = superMe.memberships.find((m) => m.kind === 'super_org' && m.role === 'owner')
@@ -252,11 +282,27 @@ test('provision roles and sign in', async ({ browser }) => {
   )
   if (childCode.status !== 200 || !childCode.json.code) failApi('child join code', childCode.status, childCode.json)
 
-  const member = await loadMe('childMember')
+  let member = await loadMe('childMember')
   if (member.hidePersonal) throw new Error('child member was upgraded')
   if (!member.memberships.some((m) => m.orgPublicId === childPublicId)) {
     const joined = await api('childMember', '/api/orgs/join', { code: childCode.json.code })
     if (joined.status !== 200) failApi('child member join', joined.status, joined.json)
+    member = await loadMe('childMember')
+  }
+  // Prior runs may have promoted this user (scenario 6). Always restore member.
+  const childSeat = member.memberships.find((m) => m.orgPublicId === childPublicId)
+  if (childSeat && childSeat.role !== 'member') {
+    const demoteRes = await fetch(`${origin}/api/orgs/${childPublicId}/members/${member.user.id}`, {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${tokens.get('superOwner')!}`,
+        'content-type': 'application/json',
+        'x-okvevo-org': childPublicId,
+      },
+      body: JSON.stringify({ role: 'member' }),
+    })
+    const demoteJson = (await demoteRes.json().catch(() => ({}))) as unknown
+    if (demoteRes.status !== 200) failApi('demote child member', demoteRes.status, demoteJson)
   }
 
   const superCode = await api<{ code?: string }>(

@@ -28,5 +28,5 @@ export default function UsageView({
       `/api/billing/transactions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
   })
 
-  return <UsageLedger query={query} variant={VARIANT_MAP[variant]} title="Usage" />
+  return <UsageLedger query={query} variant={VARIANT_MAP[variant]} />
 }

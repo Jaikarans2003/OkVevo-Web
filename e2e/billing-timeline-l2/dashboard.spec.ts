@@ -70,7 +70,7 @@ test.describe('signed-in dashboard', () => {
       await page.goto('/dashboard/personal/billing/transactions')
       await hideLoader(page)
       await page.waitForURL(/\/dashboard\/personal\/usage/)
-      await expect(page.getByRole('heading', { name: 'Usage' })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1, name: 'Usage' })).toBeVisible()
       await visit(page, '/dashboard/personal/organisations', 'Organisations')
       await visit(page, '/dashboard/personal/account-type', 'Account type')
       await page.goto('/dashboard/profile')
@@ -115,7 +115,7 @@ test.describe('signed-in dashboard', () => {
       await page.goto(`${base}/billing/transactions`)
       await hideLoader(page)
       await page.waitForURL(new RegExp(`${base}/usage`))
-      await expect(page.getByRole('heading', { name: 'Usage' })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1, name: 'Usage' })).toBeVisible()
       await visit(page, `${base}/settings`, 'Settings')
       for (const tab of ['Super-organisation', 'Activity', 'Danger zone']) {
         await page.getByRole('tab', { name: tab }).click()
@@ -187,18 +187,22 @@ test.describe('signed-in dashboard', () => {
       await opaque(listbox)
       await page.keyboard.press('Escape')
 
-      await page.getByRole('button', { name: /Actions for/ }).first().click()
+      // Actions is hidden for self; peer member is seeded in auth.setup.
+      const peerActions = page.getByRole('button', { name: /Actions for L2 Org Peer/ })
+      await expect(peerActions).toBeVisible()
+      await peerActions.click()
       await page.getByRole('menuitem', { name: 'View details' }).click()
       const sheet = page.getByRole('dialog').filter({ has: page.getByText(/Credits by model|Recent activity|Role/) })
       await expect(sheet).toBeVisible()
       await opaque(sheet)
       await page.keyboard.press('Escape')
 
-      await page.getByRole('button', { name: /Actions for/ }).first().click()
+      await peerActions.click()
       await page.getByRole('menuitem', { name: 'Remove from organisation' }).click()
       const alert = page.getByRole('alertdialog')
       await expect(alert).toBeVisible()
       await opaque(alert)
+      await page.keyboard.press('Escape')
     })
   })
 
@@ -223,7 +227,7 @@ test.describe('signed-in dashboard', () => {
       await page.goto(`${base}/billing/transactions`)
       await hideLoader(page)
       await page.waitForURL(new RegExp(`${base}/usage`))
-      await expect(page.getByRole('heading', { name: 'Usage' })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1, name: 'Usage' })).toBeVisible()
       await visit(page, `${base}/settings`, 'Settings')
       for (const tab of ['Join code', 'Activity']) {
         await page.getByRole('tab', { name: tab }).click()

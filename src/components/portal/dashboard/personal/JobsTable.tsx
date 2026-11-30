@@ -214,7 +214,7 @@ export default function JobsTable({ state }: { state: JobsExploreState }) {
           Couldn’t load jobs. {query.error.message}
         </p>
       ) : items.length === 0 ? (
-        <div className="pt-empty rounded-xl border bg-card shadow">
+        <div className="pt-empty rounded-xl border bg-card text-card-foreground shadow">
           <p className="text-lg font-semibold">No jobs yet</p>
           <p className="pt-fine">Jobs appear here as the desktop app runs them.</p>
           <a className="btn btn--go" href="/okvevo-download">

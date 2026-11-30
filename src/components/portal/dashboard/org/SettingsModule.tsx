@@ -316,7 +316,7 @@ function SuperOrgTab() {
                       </label>
                       <textarea
                         id="apply-message"
-                        className="min-h-[100px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+                        className="min-h-[100px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm text-foreground"
                         value={applyMessage}
                         onChange={(e) => setApplyMessage(e.target.value)}
                       />
@@ -367,7 +367,7 @@ function DangerTab() {
           </p>
         </CardHeader>
         <CardContent>
-          <Button variant="outline" className="text-destructive" onClick={() => setOpen(true)}>
+          <Button variant="destructive" onClick={() => setOpen(true)}>
             Leave organisation
           </Button>
           <AlertDialog open={open} onOpenChange={setOpen}>

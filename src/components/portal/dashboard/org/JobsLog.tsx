@@ -238,7 +238,7 @@ export default function JobsLog({
         </div>
         <button
           type="button"
-          className="inline-flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm hover:bg-accent"
+          className="inline-flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm text-foreground hover:bg-accent"
           onClick={() => {
             setCsvError(null)
             downloadCsv(user!, jobsPath(publicId, filters, null, true), null, 'jobs.csv').catch((e) =>

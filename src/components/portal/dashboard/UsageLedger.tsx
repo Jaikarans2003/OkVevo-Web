@@ -51,7 +51,6 @@ export default function UsageLedger({
   variant = 'personal',
   viewAllHref,
   previewLimit,
-  title = 'Usage',
 }: {
   query: LedgerQuery
   variant?: LedgerVariant
@@ -59,7 +58,6 @@ export default function UsageLedger({
   viewAllHref?: string
   /** When set (e.g. 5 on Overview), show only the first N loaded rows. */
   previewLimit?: number
-  title?: string
 }) {
   const [pageSize, setPageSize] = useState<(typeof PAGE_SIZES)[number]>(10)
   const [page, setPage] = useState(0)
@@ -108,7 +106,8 @@ export default function UsageLedger({
   return (
     <div className="rounded-2xl border bg-card text-card-foreground shadow">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4">
-        <h2 className="text-lg font-semibold">{isPreview ? 'Recent activity' : title}</h2>
+        {/* Full Usage pages already have ModulePage h1; only preview needs a card title. */}
+        {isPreview ? <h2 className="text-lg font-semibold">Recent activity</h2> : <span className="sr-only">Usage rows</span>}
         <div className="flex flex-wrap items-center gap-3">
           {viewAllHref ? (
             <Link href={viewAllHref} className="text-sm font-medium text-primary underline-offset-4 hover:underline">

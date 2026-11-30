@@ -193,7 +193,7 @@ export default function PersonalOverview() {
       ) : data ? (
         <div className="grid gap-6">
           {choosePlan ? (
-            <div className="pt-empty rounded-xl border bg-card shadow">
+            <div className="pt-empty rounded-xl border bg-card text-card-foreground shadow">
               <p className="text-lg font-semibold">You’re on the free account</p>
               <p className="pt-fine">Choose a plan to start creating with OkVevo.</p>
               <Link className="btn btn--go" href="/pricing">

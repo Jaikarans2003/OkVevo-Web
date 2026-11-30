@@ -34,7 +34,7 @@ export default function PersonalUsage() {
           <TabsTrigger value="jobs">Jobs</TabsTrigger>
         </TabsList>
         <TabsContent value="usage" className="pt-6">
-          <UsageLedger query={ledger} variant="personal" title="Usage" />
+          <UsageLedger query={ledger} variant="personal" />
         </TabsContent>
         <TabsContent value="jobs" className="pt-6">
           <JobsTable state={jobs} />
