@@ -18,7 +18,7 @@ export default function PinnedStory() {
                         <a className="nia-btn" href="#pricing">Get early access</a>
                         <a className="nia-btn nia-btn-ghost" href="#how">See her work</a>
                     </div>
-                    <p className="hero-hint mt-10 text-xs tracking-[0.06em] text-[var(--muted)] uppercase">Scroll</p>
+                    <p className="hero-hint mt-10 text-xs tracking-[0.06em] text-[var(--ok-muted)] uppercase">Scroll</p>
                 </div>
                 <div className="hero-mock">
                     <div className="hero-glow" aria-hidden />

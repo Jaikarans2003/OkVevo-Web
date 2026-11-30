@@ -39,6 +39,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import ModulePage from '@/components/portal/ModulePage'
@@ -401,24 +402,16 @@ function MemberSheet({
 
   return (
     <Sheet open={!!member} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
+      <SheetContent className="flex w-full flex-col sm:max-w-lg">
         {member ? (
           <>
             <SheetHeader>
-              <SheetTitle>{member.name ?? member.email ?? member.userId}</SheetTitle>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Badge variant={member.role === 'owner' ? 'default' : 'secondary'}>{member.role}</Badge>
-                <Badge variant="outline">{member.status}</Badge>
-              </div>
-              {member.email && member.name ? <p className="text-sm text-muted-foreground">{member.email}</p> : null}
+              <SheetTitle>{member.name ?? member.email ?? '—'}</SheetTitle>
+              <Badge variant="outline" className="w-fit">{member.status}</Badge>
             </SheetHeader>
 
-            <div className="mt-6 grid gap-6">
-              <div className="grid grid-cols-2 gap-3">
-                <KpiCard label="Credits used this period" value={fmtInt(member.creditsUsed)} />
-                <KpiCard label="Last active" value={<span className="text-base">{fmtDateTime(member.lastActive)}</span>} />
-              </div>
-
+            <ScrollArea className="mt-6 flex-1 pr-3">
+            <div className="grid gap-6 pb-6">
               {canManage && !isSelf ? (
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="grid gap-1">
@@ -453,7 +446,7 @@ function MemberSheet({
                     <p className="text-sm text-muted-foreground">No usage in the last 30 days.</p>
                   ) : (
                     <>
-                      <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="h-[200px] w-full">
+                      <ChartContainer config={{ credits: { label: 'Credits', color: CHART_COLORS[0] } }} className="aspect-auto h-[250px] w-full">
                         <BarChart data={byModel} layout="vertical" margin={{ left: 8, right: 16, top: 8 }}>
                           <CartesianGrid horizontal={false} />
                           <XAxis type="number" tickLine={false} axisLine={false} />
@@ -517,6 +510,7 @@ function MemberSheet({
                 ) : null}
               </section>
             </div>
+            </ScrollArea>
           </>
         ) : null}
       </SheetContent>

@@ -12,14 +12,13 @@ import { cn } from '@/lib/utils'
 
 import { fmtInt } from './dashboard-utils'
 
-/** Chart palette: OkVevo orange + shell neutrals only (no other accent). */
+/** Chart palette: shadcn --chart-N triplets (same as personal overview). */
 export const CHART_COLORS = [
-  'hsl(24 100% 56%)',
-  'hsl(0 0% 16%)',
-  'hsl(30 24% 55%)',
-  'hsl(34 6% 46%)',
-  'hsl(30 8% 70%)',
-  'hsl(38 25% 82%)',
+  'hsl(var(--chart-1))',
+  'hsl(var(--chart-2))',
+  'hsl(var(--chart-3))',
+  'hsl(var(--chart-4))',
+  'hsl(var(--chart-5))',
 ]
 
 export function KpiCard({
@@ -34,12 +33,12 @@ export function KpiCard({
   icon?: LucideIcon
 }) {
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+    <Card className="min-h-[112px] rounded-2xl">
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 p-6 pb-2">
         <CardTitle className="text-sm font-medium text-muted-foreground">{label}</CardTitle>
         {Icon ? <Icon className="h-4 w-4 text-muted-foreground" aria-hidden /> : null}
       </CardHeader>
-      <CardContent>
+      <CardContent className="px-6 pb-6 pt-0">
         <div className="text-2xl font-semibold tabular-nums">{value}</div>
         {sub ? <div className="mt-1 text-xs text-muted-foreground">{sub}</div> : null}
       </CardContent>

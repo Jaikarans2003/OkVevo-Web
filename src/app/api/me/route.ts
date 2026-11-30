@@ -47,7 +47,14 @@ export async function PATCH(req: NextRequest) {
     if (typeof body.displayName !== 'string') {
       return NextResponse.json({ error: 'invalid_displayName' }, { status: 400 })
     }
-    patch.displayName = body.displayName
+    const trimmed = body.displayName.trim()
+    if (!trimmed) {
+      return NextResponse.json({ error: 'invalid_displayName' }, { status: 400 })
+    }
+    if (trimmed.length > 80) {
+      return NextResponse.json({ error: 'invalid_displayName' }, { status: 400 })
+    }
+    patch.displayName = trimmed
   }
   if ('phoneNumber' in body) {
     if (typeof body.phoneNumber !== 'string') {

@@ -178,6 +178,7 @@ export type LedgerItem = {
   modelLabel: string
   jobType: string
   createdAt: string
+  counterpartyName: string | null
 }
 
 /* GET /api/orgs/:publicId/join-codes */

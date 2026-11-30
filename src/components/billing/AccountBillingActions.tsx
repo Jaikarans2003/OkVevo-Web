@@ -17,18 +17,11 @@ import {
     CheckCircle,
     DollarSign,
     Loader2,
-    TrendingDown,
-    TrendingUp,
     X,
     Zap,
 } from 'lucide-react';
 import { usePortalAuth } from '@/components/portal/PortalAuth';
-import {
-    getCreditHistory,
-    subscribeUserBilling,
-    type BillingSnapshot,
-    type CreditTransaction,
-} from '@/services/CreditsService';
+import { subscribeUserBilling, type BillingSnapshot } from '@/services/CreditsService';
 import {
     formatPlanPrice,
     getPlanDetailsByPeriod,
@@ -68,7 +61,6 @@ export default function AccountBillingActions() {
     const { user, ready } = usePortalAuth();
 
     const [billing, setBilling] = useState<BillingSnapshot | null>(null);
-    const [creditHistory, setCreditHistory] = useState<CreditTransaction[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
@@ -102,10 +94,6 @@ export default function AccountBillingActions() {
             },
             org
         );
-
-        getCreditHistory(user, 10, org)
-            .then(setCreditHistory)
-            .catch(() => setError('Failed to load billing details. Please try again.'));
 
         return () => unsubBilling();
     }, [user, accountKind, org]);
@@ -486,41 +474,6 @@ export default function AccountBillingActions() {
                     </div>
                 </section>
 
-                {creditHistory.length > 0 && (
-                    <section className="pt-ledger">
-                        <h2>Recent Transactions</h2>
-                        <ul>
-                            {creditHistory.map((transaction) => {
-                                const isDebit = transaction.type === 'debit';
-                                const Icon = isDebit ? TrendingDown : TrendingUp;
-                                const label = [transaction.type, transaction.modelLabel]
-                                    .filter(Boolean)
-                                    .join(' · ');
-                                return (
-                                    <li key={transaction.id} style={spot(isDebit ? 'rust' : 'olive')}>
-                                        <span className="ic"><Icon size={16} aria-hidden /></span>
-                                        <div>
-                                            <p className="what">{label}</p>
-                                            <p className="when">
-                                                {transaction.createdAt?.toLocaleDateString('en-IN', {
-                                                    day: 'numeric',
-                                                    month: 'short',
-                                                    year: 'numeric',
-                                                    hour: '2-digit',
-                                                    minute: '2-digit',
-                                                }) || 'N/A'}
-                                            </p>
-                                        </div>
-                                        <p className="amt">
-                                            {isDebit ? '−' : '+'}
-                                            {transaction.amount.toLocaleString()}
-                                        </p>
-                                    </li>
-                                );
-                            })}
-                        </ul>
-                    </section>
-                )}
             </div>
 
             <AnimatePresence>

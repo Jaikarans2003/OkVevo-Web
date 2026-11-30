@@ -93,7 +93,7 @@ export default function PersonalOrganisations() {
           />
 
           {memberships.length === 0 ? (
-            <div className="pt-empty rounded-xl border bg-card shadow">
+            <div className="pt-empty rounded-xl border bg-card text-card-foreground shadow">
               <p className="text-lg font-semibold">You’re not in an organisation</p>
               <p className="pt-fine">
                 When you join or create one, it shows up here and in the account switcher.

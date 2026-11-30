@@ -167,12 +167,12 @@ export default function SeeNia() {
         <section ref={rootRef} id="how" aria-label="How it works" className="bg-[var(--bg)] px-4 py-20 md:py-0">
             <div className="mx-auto grid max-w-[1120px] items-center gap-8 md:min-h-dvh md:grid-cols-[minmax(0,0.72fr)_minmax(360px,1fr)] md:py-16">
                 <div>
-                    <p className="text-xs font-medium tracking-[0.16em] text-[var(--muted)] uppercase">How it works</p>
+                    <p className="text-xs font-medium tracking-[0.16em] text-[var(--ok-muted)] uppercase">How it works</p>
                     <h2 className="nia-display nia-h2 mt-3">This is Nia.</h2>
                     <ol className="mt-8 hidden space-y-6 md:block">
                         {STEPS.map((item, index) => (
                             <li key={item.kicker} className={index === step ? '' : 'opacity-40'}>
-                                <p className="text-sm text-[var(--muted)]">{index + 1} · {item.kicker}</p>
+                                <p className="text-sm text-[var(--ok-muted)]">{index + 1} · {item.kicker}</p>
                                 <p className="mt-1 max-w-[34ch] text-[17px]">{item.body}</p>
                             </li>
                         ))}
@@ -186,7 +186,7 @@ export default function SeeNia() {
                 <ol className="space-y-8 md:hidden">
                     {STEPS.map((item, index) => (
                         <li key={item.kicker} data-step={index} className="min-h-[32vh]">
-                            <p className="text-sm text-[var(--muted)]">{index + 1} · {item.kicker}</p>
+                            <p className="text-sm text-[var(--ok-muted)]">{index + 1} · {item.kicker}</p>
                             <p className="mt-2 text-[17px]">{item.body}</p>
                         </li>
                     ))}

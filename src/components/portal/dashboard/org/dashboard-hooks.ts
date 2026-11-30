@@ -4,7 +4,11 @@
  * Org dashboard hooks: the URL account's org context (role/kind/canManage)
  * and a keyset-paged infinite variant of the shell's useAuthedQuery.
  */
-import { useInfiniteQuery, type UseInfiniteQueryResult } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  type InfiniteData,
+  type UseInfiniteQueryResult,
+} from '@tanstack/react-query'
 
 import { authedJson } from '@/lib/api/browser'
 import { usePortalAuth } from '@/components/portal/PortalAuth'
@@ -52,11 +56,11 @@ export function useOrgInfiniteQuery<T extends Page>(opts: {
   path: (cursor: string | null) => string
   enabled?: boolean
   refetchInterval?: number
-}): UseInfiniteQueryResult<{ pages: T[]; pageParams: unknown[] }, Error> {
+}): UseInfiniteQueryResult<InfiniteData<T, string | null>, Error> {
   const { user } = usePortalAuth()
   const account = useAccount()
   const org = account?.account === 'org' ? account.publicId : null
-  return useInfiniteQuery<T, Error, { pages: T[]; pageParams: unknown[] }>({
+  return useInfiniteQuery<T, Error, InfiniteData<T, string | null>, readonly unknown[], string | null>({
     queryKey: [...opts.queryKey, accountKey(account)],
     enabled: !!user && (opts.enabled ?? true),
     initialPageParam: null,

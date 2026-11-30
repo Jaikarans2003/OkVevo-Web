@@ -18,6 +18,7 @@ export type MeMembership = {
   kind: 'org' | 'super_org'
   role: 'owner' | 'member'
   parent: string | null
+  parentName: string | null
 }
 
 export type MePayload = {
@@ -97,7 +98,7 @@ export async function getMePayload(
   const hidePersonal = upgradedOrgPublicId != null
 
   const memRows = await sql`
-    select o.public_id, o.name, o.kind, m.role, p.public_id as parent_public_id
+    select o.public_id, o.name, o.kind, m.role, p.public_id as parent_public_id, p.name as parent_name
     from memberships m
     join organizations o on o.id = m.org_id
     left join organizations p on p.id = o.parent_id
@@ -110,6 +111,7 @@ export async function getMePayload(
     kind: row.kind as 'org' | 'super_org',
     role: row.role as 'owner' | 'member',
     parent: (row.parent_public_id as string | null) ?? null,
+    parentName: (row.parent_name as string | null) ?? null,
   }))
 
   return {
@@ -132,7 +134,8 @@ export async function patchMe(uid: string, input: PatchMeInput): Promise<MeUser>
   await ensureUserAndBilling(sql, uid)
   const patch: Record<string, string | null> = {}
   if (input.displayName !== undefined) {
-    patch.display_name = input.displayName.trim() || null
+    const trimmed = input.displayName.trim()
+    if (trimmed) patch.display_name = trimmed
   }
   if (input.phoneNumber !== undefined) {
     patch.phone_number = input.phoneNumber.trim() || null

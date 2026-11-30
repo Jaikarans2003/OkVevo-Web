@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { auth } from '@/config/firebase';
 import { onAuthStateChanged, User, updateEmail } from 'firebase/auth';
 import type { UserProfile } from '@/services/userService';
-import { Loader2, Check, AlertCircle, Edit3, Activity, Phone, Crown, Building2, Users } from 'lucide-react';
+import { Loader2, Check, AlertCircle, Edit3, Activity, Phone, Crown, Building2, Users, User as UserIcon } from 'lucide-react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import DashboardContentSkeleton from '@/components/portal/DashboardContentSkeleton';
@@ -13,13 +13,6 @@ import DrawnArt from '@/components/landing-page/DrawnArt';
 import { authedJson } from '@/lib/api/browser';
 import type { MePayload } from '@/lib/api/me';
 import type { BillingSummary } from '@/lib/api/billingSummary';
-import {
-    readActiveOrgPublicId,
-    resolveActiveOrg,
-    showCreateOrganisationUnder,
-    showJoinWithCode,
-    writeActiveOrgPublicId,
-} from '@/lib/orgs/activeOrg';
 
 export default function ProfilePage() {
     const router = useRouter();
@@ -31,15 +24,9 @@ export default function ProfilePage() {
     const [saving, setSaving] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
     const [status, setStatus] = useState<{ type: 'success' | 'error' | null, message: string }>({ type: null, message: '' });
-    const [orgName, setOrgName] = useState('');
-    const [orgNameConfirm, setOrgNameConfirm] = useState('');
-    const [childOrgName, setChildOrgName] = useState('');
-    const [childOwnerEmail, setChildOwnerEmail] = useState('');
-    const [joinCode, setJoinCode] = useState('');
-    const [applyMessage, setApplyMessage] = useState('');
-    const [orgBusy, setOrgBusy] = useState(false);
 
     const [formData, setFormData] = useState({
+        displayName: '',
         email: '',
         phoneNumber: '',
         bio: ''
@@ -67,6 +54,7 @@ export default function ProfilePage() {
                     setProfile(profileData);
                     setBilling(summary);
                     setFormData({
+                        displayName: mePayload.user.displayName || currentUser.displayName || '',
                         email: profileData.email,
                         phoneNumber: profileData.phoneNumber || '',
                         bio: profileData.bio || '',
@@ -108,11 +96,25 @@ export default function ProfilePage() {
             await authedJson(user, '/api/me', {
                 method: 'PATCH',
                 body: JSON.stringify({
+                    displayName: formData.displayName,
                     phoneNumber: formData.phoneNumber,
                     bio: formData.bio,
                 }),
             });
 
+            setMe((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          user: {
+                              ...prev.user,
+                              displayName: formData.displayName.trim() || prev.user.displayName,
+                              phoneNumber: formData.phoneNumber || null,
+                              bio: formData.bio || null,
+                          },
+                      }
+                    : null
+            );
             setProfile(prev => prev ? { ...prev, email: formData.email, phoneNumber: formData.phoneNumber, bio: formData.bio } : null);
             setStatus({ type: 'success', message: 'Saved.' });
             
@@ -138,14 +140,41 @@ export default function ProfilePage() {
     const accountKind = billing?.accountKind || 'individual';
     const typeInfo =
         accountKind === 'super_org'
-            ? { label: 'Super-organisation', icon: Crown, ink: 'orange', detail: 'Parent organisation' }
+            ? { label: 'Super-organisation', icon: Crown, ink: 'orange', detail: 'Parent organisation account' }
             : accountKind === 'org'
               ? { label: 'Organisation', icon: Building2, ink: 'slate', detail: 'Organisation account' }
               : { label: 'Individual', icon: Users, ink: 'ochre', detail: 'Personal account' };
 
-    const facts = [
+    const displayName = formData.displayName || me?.user.displayName || user.displayName || '—';
+    const upgradedMembership =
+        me?.upgradedOrgPublicId != null
+            ? me.memberships.find((m) => m.orgPublicId === me.upgradedOrgPublicId)
+            : null;
+
+    const facts: {
+        label: string;
+        value: string;
+        icon: typeof UserIcon;
+        ink: string;
+        detail: string;
+        href?: string;
+    }[] = [
         {
-            label: 'Subscription Plan',
+            label: 'Name',
+            value: displayName,
+            icon: UserIcon,
+            ink: 'slate',
+            detail: 'How you appear in OkVevo',
+        },
+        {
+            label: 'Email',
+            value: formData.email,
+            icon: Users,
+            ink: 'ochre',
+            detail: 'Sign-in and receipts',
+        },
+        {
+            label: 'Plan',
             value: billing?.planName || billing?.plan || 'No active plan',
             icon: Activity,
             ink: 'teal',
@@ -154,32 +183,59 @@ export default function ProfilePage() {
                 : 'Manage it in billing',
             href: '/dashboard/billing',
         },
-        { label: 'Account Type', value: typeInfo.label, icon: typeInfo.icon, ink: typeInfo.ink, detail: typeInfo.detail },
+        { label: 'Account type', value: typeInfo.label, icon: typeInfo.icon, ink: typeInfo.ink, detail: typeInfo.detail },
         { label: 'Phone', value: formData.phoneNumber || 'Not added', icon: Phone, ink: 'olive', detail: 'Primary contact' },
     ];
-    const closeEdit = () => { setIsEditing(false); setStatus({ type: null, message: '' }); };
 
-    const runOrgAction = async (fn: () => Promise<void>) => {
-        if (!user) return;
-        setOrgBusy(true);
-        setStatus({ type: null, message: '' });
-        try {
-            await fn();
-            const refreshed = await authedJson<MePayload>(user, '/api/me');
-            setMe(refreshed);
-            setStatus({ type: 'success', message: 'Done.' });
-        } catch (e: unknown) {
-            setStatus({ type: 'error', message: e instanceof Error ? e.message : 'Request failed' });
-        } finally {
-            setOrgBusy(false);
+    if (upgradedMembership) {
+        const orgLabel = upgradedMembership.kind === 'super_org' ? 'Super-organisation' : 'Organisation';
+        facts.push({
+            label: orgLabel,
+            value: upgradedMembership.name,
+            icon: upgradedMembership.kind === 'super_org' ? Crown : Building2,
+            ink: upgradedMembership.kind === 'super_org' ? 'orange' : 'teal',
+            detail: `Role: ${upgradedMembership.role}`,
+        });
+        if (upgradedMembership.parentName) {
+            facts.push({
+                label: 'Super-organisation',
+                value: upgradedMembership.parentName,
+                icon: Crown,
+                ink: 'orange',
+                detail: 'Parent organisation',
+            });
         }
-    };
+    } else if (accountKind === 'org' || accountKind === 'super_org') {
+        const activeMembership = me?.memberships.find(
+            (m) => m.kind === (accountKind === 'super_org' ? 'super_org' : 'org')
+        );
+        if (activeMembership) {
+            facts.push({
+                label: accountKind === 'super_org' ? 'Super-organisation' : 'Organisation',
+                value: activeMembership.name,
+                icon: accountKind === 'super_org' ? Crown : Building2,
+                ink: accountKind === 'super_org' ? 'orange' : 'teal',
+                detail: `Role: ${activeMembership.role}`,
+            });
+            if (activeMembership.parentName) {
+                facts.push({
+                    label: 'Super-organisation',
+                    value: activeMembership.parentName,
+                    icon: Crown,
+                    ink: 'orange',
+                    detail: 'Parent organisation',
+                });
+            }
+        }
+    }
+
+    const closeEdit = () => { setIsEditing(false); setStatus({ type: null, message: '' }); };
 
     return (
         <>
             <section className="wrap pt-head">
                 <div>
-                    <h1>{user.displayName || 'Your profile'}<span>.</span></h1>
+                    <h1>{displayName === '—' ? 'Your profile' : displayName}<span>.</span></h1>
                     <p className="sub">{formData.email}</p>
                     {profile?.bio && !isEditing ? <p className="pt-bio">{profile.bio}</p> : null}
                     {!isEditing && (
@@ -218,13 +274,13 @@ export default function ProfilePage() {
                                 const style = { '--spot': `var(--${fact.ink})` } as CSSProperties;
                                 return (
                                     <motion.li
-                                        key={fact.label}
+                                        key={`${fact.label}-${fact.value}`}
                                         initial={{ y: 14 }}
                                         animate={{ y: 0 }}
                                         transition={{ delay: 0.1 + i * 0.08, duration: 0.5 }}
                                         style={{ display: 'grid' }}
                                     >
-                                        {'href' in fact && fact.href ? (
+                                        {fact.href ? (
                                             <Link href={fact.href} className="pt-fact" style={style}>{inner}</Link>
                                         ) : (
                                             <div className="pt-fact" style={style}>{inner}</div>
@@ -244,6 +300,19 @@ export default function ProfilePage() {
                             className="pt-edit"
                         >
                             <h2>Edit profile</h2>
+                            <div className="pt-field">
+                                <label htmlFor="profile-name">Name</label>
+                                <input
+                                    id="profile-name"
+                                    type="text"
+                                    required
+                                    maxLength={80}
+                                    value={formData.displayName}
+                                    onChange={e => setFormData({ ...formData, displayName: e.target.value })}
+                                    className="pt-input"
+                                    placeholder="Your name"
+                                />
+                            </div>
                             <div className="pt-field">
                                 <label htmlFor="profile-email">Email</label>
                                 <input
@@ -301,226 +370,6 @@ export default function ProfilePage() {
                         </motion.form>
                     )}
                 </AnimatePresence>
-
-                {!isEditing && me ? (
-                    <section className="pt-stack" style={{ marginTop: 28 }}>
-                        <h2>Organisation</h2>
-                        {(() => {
-                            const activeOrgPublicId = resolveActiveOrg({
-                                stored: readActiveOrgPublicId(),
-                                hidePersonal: me.hidePersonal,
-                                upgradedOrgPublicId: me.upgradedOrgPublicId,
-                                memberships: me.memberships,
-                            });
-                            const createUnder = showCreateOrganisationUnder({
-                                activeOrgPublicId,
-                                upgradedOrgPublicId: me.upgradedOrgPublicId,
-                                memberships: me.memberships,
-                            });
-                            if (!createUnder.show) return null;
-                            return (
-                                <div className="pt-fact" style={{ '--spot': 'var(--teal)' } as CSSProperties}>
-                                    <p className="pt-label">
-                                        Create organisation under {createUnder.name}
-                                    </p>
-                                    <p className="pt-fine">
-                                        Creates a prepaid child organisation. The owner receives a pending invite.
-                                    </p>
-                                    <div className="pt-field" style={{ marginTop: 12 }}>
-                                        <label htmlFor="child-org-name">Organisation name</label>
-                                        <input
-                                            id="child-org-name"
-                                            className="pt-input"
-                                            value={childOrgName}
-                                            onChange={(e) => setChildOrgName(e.target.value)}
-                                            placeholder="Acme Studio"
-                                        />
-                                    </div>
-                                    <div className="pt-field">
-                                        <label htmlFor="child-owner-email">Owner email</label>
-                                        <input
-                                            id="child-owner-email"
-                                            className="pt-input"
-                                            type="email"
-                                            value={childOwnerEmail}
-                                            onChange={(e) => setChildOwnerEmail(e.target.value)}
-                                            placeholder="owner@example.com"
-                                        />
-                                    </div>
-                                    <button
-                                        type="button"
-                                        className="btn btn--go"
-                                        disabled={orgBusy || !childOrgName.trim() || !childOwnerEmail.trim()}
-                                        onClick={() =>
-                                            runOrgAction(async () => {
-                                                await authedJson(user!, '/api/orgs', {
-                                                    method: 'POST',
-                                                    body: JSON.stringify({
-                                                        name: childOrgName.trim(),
-                                                        parent: createUnder.parentPublicId,
-                                                        ownerEmail: childOwnerEmail.trim(),
-                                                    }),
-                                                });
-                                                setChildOrgName('');
-                                                setChildOwnerEmail('');
-                                            })
-                                        }
-                                    >
-                                        Create organisation
-                                    </button>
-                                </div>
-                            );
-                        })()}
-                        {!me.hidePersonal ? (
-                            <div className="pt-fact" style={{ '--spot': 'var(--slate)' } as CSSProperties}>
-                                <p className="pt-label">Upgrade to organisation</p>
-                                <p className="pt-fine">This can&apos;t be undone. Your plan and credits stay on the same wallet.</p>
-                                <div className="pt-field" style={{ marginTop: 12 }}>
-                                    <label htmlFor="org-name">Organisation name</label>
-                                    <input
-                                        id="org-name"
-                                        className="pt-input"
-                                        value={orgName}
-                                        onChange={(e) => setOrgName(e.target.value)}
-                                        placeholder="Acme Studio"
-                                    />
-                                </div>
-                                <div className="pt-field">
-                                    <label htmlFor="org-name-confirm">Type the name to confirm</label>
-                                    <input
-                                        id="org-name-confirm"
-                                        className="pt-input"
-                                        value={orgNameConfirm}
-                                        onChange={(e) => setOrgNameConfirm(e.target.value)}
-                                    />
-                                </div>
-                                <button
-                                    type="button"
-                                    className="btn btn--go"
-                                    disabled={orgBusy || !orgName.trim() || orgName.trim() !== orgNameConfirm.trim()}
-                                    onClick={() =>
-                                        runOrgAction(async () => {
-                                            const upgraded = await authedJson<{
-                                                success?: boolean;
-                                                orgPublicId?: string;
-                                            }>(user!, '/api/me/upgrade', {
-                                                method: 'POST',
-                                                body: JSON.stringify({ name: orgName.trim() }),
-                                            });
-                                            setOrgName('');
-                                            setOrgNameConfirm('');
-                                            if (upgraded.orgPublicId) {
-                                                writeActiveOrgPublicId(upgraded.orgPublicId);
-                                                router.push('/dashboard');
-                                            }
-                                        })
-                                    }
-                                >
-                                    Upgrade
-                                </button>
-                            </div>
-                        ) : null}
-
-                        {showJoinWithCode(me.hidePersonal) ? (
-                            <div className="pt-fact" style={{ '--spot': 'var(--olive)' } as CSSProperties}>
-                                <p className="pt-label">Join with a code</p>
-                                <p className="pt-fine">Keeps your personal account. Switch accounts from the header.</p>
-                                <div className="pt-field" style={{ marginTop: 12 }}>
-                                    <label htmlFor="join-code">Join code</label>
-                                    <input
-                                        id="join-code"
-                                        className="pt-input"
-                                        value={joinCode}
-                                        onChange={(e) => setJoinCode(e.target.value)}
-                                    />
-                                </div>
-                                <button
-                                    type="button"
-                                    className="btn"
-                                    disabled={orgBusy || !joinCode.trim()}
-                                    onClick={() =>
-                                        runOrgAction(async () => {
-                                            await authedJson(user!, '/api/orgs/join', {
-                                                method: 'POST',
-                                                body: JSON.stringify({ code: joinCode.trim() }),
-                                            });
-                                            setJoinCode('');
-                                        })
-                                    }
-                                >
-                                    Join
-                                </button>
-                            </div>
-                        ) : null}
-
-                        <div className="pt-fact" style={{ '--spot': 'var(--orange)' } as CSSProperties}>
-                            <p className="pt-label">Apply for super-organisation</p>
-                            <p className="pt-fine">
-                                {me.hidePersonal
-                                    ? 'Applies to the organisation you own.'
-                                    : 'Applies to your personal account (or upgrade first).'}
-                            </p>
-                            <div className="pt-field" style={{ marginTop: 12 }}>
-                                <label htmlFor="apply-msg">Why you need it</label>
-                                <textarea
-                                    id="apply-msg"
-                                    className="pt-input"
-                                    value={applyMessage}
-                                    onChange={(e) => setApplyMessage(e.target.value)}
-                                    placeholder="Tell us about your team"
-                                />
-                            </div>
-                            <button
-                                type="button"
-                                className="btn"
-                                disabled={orgBusy || !applyMessage.trim()}
-                                onClick={() =>
-                                    runOrgAction(async () => {
-                                        const subject =
-                                            me.hidePersonal && me.upgradedOrgPublicId
-                                                ? me.upgradedOrgPublicId
-                                                : undefined;
-                                        await authedJson(user!, '/api/contact', {
-                                            method: 'POST',
-                                            body: JSON.stringify({
-                                                category: 'super_org_application',
-                                                email: formData.email,
-                                                message: applyMessage.trim(),
-                                                ...(subject ? { subjectOrgPublicId: subject } : {}),
-                                            }),
-                                        });
-                                        setApplyMessage('');
-                                    })
-                                }
-                            >
-                                Submit application
-                            </button>
-                        </div>
-
-                        {me.memberships.length > 0 ? (
-                            <ul className="pt-facts">
-                                {me.memberships.map((m) => (
-                                    <li key={m.orgPublicId}>
-                                        <div className="pt-fact" style={{ '--spot': 'var(--teal)' } as CSSProperties}>
-                                            <p className="pt-label">{m.kind === 'super_org' ? 'Super-org' : 'Organisation'}</p>
-                                            <b>{m.name}</b>
-                                            <p className="pt-fine">Role: {m.role}</p>
-                                        </div>
-                                    </li>
-                                ))}
-                            </ul>
-                        ) : null}
-
-                        {status.message && !isEditing ? (
-                            <p
-                                className={`pt-note ${status.type === 'success' ? 'pt-note--good' : 'pt-note--bad'}`}
-                                role={status.type === 'success' ? 'status' : 'alert'}
-                            >
-                                {status.message}
-                            </p>
-                        ) : null}
-                    </section>
-                ) : null}
             </div>
         </>
     );

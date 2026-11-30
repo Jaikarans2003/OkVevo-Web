@@ -73,7 +73,13 @@ assert.match(billingPage, /Your credits · additional/, 'billing shows additiona
 assert.match(billingPage, /Change Plan/, 'billing can change plan');
 assert.match(billingPage, /Cancel Subscription/, 'billing can cancel');
 assert.match(billingPage, /Add Credits/, 'billing can add credits');
-assert.match(billingPage, /Recent Transactions/, 'billing shows recent transactions');
+assert.doesNotMatch(billingPage, /Recent Transactions/, 'transactions list removed from billing actions');
+const usageLedger = src('components/portal/dashboard/UsageLedger.tsx');
+assert.match(usageLedger, /TableHead>Date</, 'usage ledger shows Date column');
+assert.match(usageLedger, /TableHead>Type</, 'usage ledger shows Type column');
+assert.match(usageLedger, /TableHead>Model</, 'usage ledger shows Model column');
+assert.match(usageLedger, /From \/ To/, 'usage ledger shows From / To column');
+assert.match(usageLedger, /TableHead className="text-right">Credits</, 'usage ledger shows Credits column');
 assert.match(billingPage, /changeSubscriptionPlan/, 'plan change uses changeSubscriptionPlan');
 assert.doesNotMatch(billingPage, /getUserSubscription/, 'billing reads users\/{uid} snapshot only');
 assert.doesNotMatch(billingPage, /Recent Payment/, 'legacy Recent Payment card removed');

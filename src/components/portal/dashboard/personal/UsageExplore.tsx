@@ -369,7 +369,7 @@ export default function UsageExplore({ state }: { state: UsageExploreState }) {
               </div>
             </div>
           ) : (
-            <div className="pt-empty rounded-xl border bg-card shadow">
+            <div className="pt-empty rounded-xl border bg-card text-card-foreground shadow">
               <p className="text-lg font-semibold">No usage in this range</p>
               <p className="pt-fine">Try a different model, job type or bucket.</p>
             </div>

@@ -28,10 +28,15 @@ export default function BillingDeepLinkRedirect() {
             memberships: me.data.memberships,
         });
         const base = resolved ? `/dashboard/o/${resolved}` : '/dashboard/personal';
-        const slug = params.slug?.length ? `/${params.slug.join('/')}` : '';
+        const slugParts = params.slug ?? [];
         // window.location.search keeps the query string; avoids a
         // useSearchParams Suspense requirement on this client-only page.
         const search = window.location.search;
+        if (slugParts[0] === 'transactions') {
+            router.replace(`${base}/usage${search}`);
+            return;
+        }
+        const slug = slugParts.length ? `/${slugParts.join('/')}` : '';
         router.replace(`${base}/billing${slug}${search}`);
     }, [ready, user, me.data, params.slug, router]);
 

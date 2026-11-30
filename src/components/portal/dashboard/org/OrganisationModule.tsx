@@ -99,7 +99,7 @@ export default function OrganisationModule() {
             </p>
           </CardHeader>
           <CardContent>
-            <Button variant="outline" className="text-destructive" onClick={() => setOpen(true)}>
+            <Button variant="destructive" onClick={() => setOpen(true)}>
               Leave organisation
             </Button>
             <AlertDialog open={open} onOpenChange={setOpen}>

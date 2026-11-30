@@ -1,9 +1,7 @@
 'use client'
 
 /**
- * Personal Usage module: tabs Usage (explore: filters, KPIs, bars, CSV) and
- * Jobs (the jobs log). Refresh invalidates every query under the module's
- * usage base key; the header tracks the active tab's query.
+ * Personal Usage module: tabs Usage (ledger) and Jobs (the jobs log).
  */
 import { useState } from 'react'
 
@@ -12,13 +10,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { queryKeys } from '@/hooks/useAuthedQuery'
 import { useAccount } from '@/lib/orgs/accountContext'
 
+import UsageLedger from '../UsageLedger'
 import JobsTable, { useJobsExplore } from './JobsTable'
-import UsageExplore, { useUsageExplore } from './UsageExplore'
+import { useTransactionsQuery } from './queries'
 
 export default function PersonalUsage() {
   const account = useAccount()
   const base = queryKeys.usage(account)
-  const explore = useUsageExplore([...base, 'explore'])
+  const ledger = useTransactionsQuery([...base, 'ledger'])
   const jobs = useJobsExplore([...base, 'jobs'])
   const [tab, setTab] = useState<'usage' | 'jobs'>('usage')
 
@@ -27,7 +26,7 @@ export default function PersonalUsage() {
       title="Usage"
       placeholder="Usage module lands in the next wave."
       queryKey={base}
-      query={tab === 'usage' ? explore.query : jobs.query}
+      query={tab === 'usage' ? ledger : jobs.query}
     >
       <Tabs value={tab} onValueChange={(v) => setTab(v as 'usage' | 'jobs')}>
         <TabsList>
@@ -35,7 +34,7 @@ export default function PersonalUsage() {
           <TabsTrigger value="jobs">Jobs</TabsTrigger>
         </TabsList>
         <TabsContent value="usage" className="pt-6">
-          <UsageExplore state={explore} />
+          <UsageLedger query={ledger} variant="personal" />
         </TabsContent>
         <TabsContent value="jobs" className="pt-6">
           <JobsTable state={jobs} />

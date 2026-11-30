@@ -102,7 +102,7 @@ export default function PaymentsTable({
       ) : null}
 
       {items.length === 0 ? (
-        <div className="pt-empty rounded-xl border bg-card shadow">
+        <div className="pt-empty rounded-xl border bg-card text-card-foreground shadow">
           <p className="text-lg font-semibold">No payments yet</p>
           <p className="pt-fine">Plans and top-ups you pay for will show up here.</p>
           <a className="btn btn--go" href="/pricing">
