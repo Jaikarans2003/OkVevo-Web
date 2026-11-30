@@ -191,7 +191,7 @@ test('provision roles and sign in', async ({ browser }) => {
     orgPublicId
   )
   if (orgJoin.status !== 200 || !orgJoin.json.code) failApi('org join code', orgJoin.status, orgJoin.json)
-  if (EMAIL.orgPeer === PLATFORM_ADMIN) throw new Error('refusing to rotate l2-admin@okvevo.com')
+  // rotatePassword refuses PLATFORM_ADMIN; do not compare EMAIL.orgPeer literals (TS2367).
   const peerPassword = await rotatePassword(admin, EMAIL.orgPeer, 'L2 Org Peer')
   const peerSigned = await signInWithPassword(EMAIL.orgPeer, peerPassword)
   const peerMe = await authedJson<Me>(origin, peerSigned.idToken!, '/api/me')
