@@ -23,6 +23,7 @@ const CHECK_FILE = /\.(ledgercheck|selfcheck|emulator|test|spec)\.tsx?$/
 const EXPECTED_BILLABLE = [
   'src/app/api/gateway/chat/completions/route.ts',
   'src/app/api/gateway/fal/queue/[...path]/route.ts',
+  'src/app/api/gateway/media/queue/[...path]/route.ts',
   'src/app/api/gateway/tavily/[action]/route.ts',
 ]
 
@@ -235,7 +236,7 @@ function closure(start: string): Set<string> {
   return seen
 }
 
-// --- 2. Exactly three billable routes --------------------------------------
+// --- 2. Exactly four billable routes ---------------------------------------
 const consumersBySymbol = new Map<string, Map<string, Set<string>>>()
 for (const [symbol, defFile] of Object.entries(RESERVE_ENTRY_DEFS)) {
   const m = new Map<string, Set<string>>()
@@ -279,7 +280,7 @@ billable.sort()
 assert.deepEqual(
   billable,
   EXPECTED_BILLABLE,
-  `billable route set drifted; expected exactly chat/completions, tavily/[action], fal/queue/[...path]; got: ${billable.join(', ')}`
+  `billable route set drifted; expected exactly chat/completions, fal/queue/[...path], media/queue/[...path], tavily/[action]; got: ${billable.join(', ')}`
 )
 
 // --- 3. applyReserve is internal to the gateway reserve module --------------

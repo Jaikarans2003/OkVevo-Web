@@ -9,13 +9,13 @@
     "mcp_id": "soul-standard",
     "rest_model_path": "higgsfield-ai/soul/standard",
     "kind": "model",
-    "verified_at": null
+    "verified_at": "2026-12-16T12:00:00.000Z"
   },
   {
     "mcp_id": "soul-cinema",
     "rest_model_path": "higgsfield-ai/soul/cinema",
     "kind": "model",
-    "verified_at": null
+    "verified_at": "2026-12-16T12:00:00.000Z"
   },
   {
     "mcp_id": "cinema-studio-4",

@@ -174,7 +174,8 @@ env:
       - RUNTIME
 
   - variable: ADMIN_EMAILS
-    value: prod.okvevo@gmail.com
+    # Human ops + CI-only Layer 2 approve (never a human login in CI).
+    value: prod.okvevo@gmail.com,l2-admin@okvevo.com
     availability:
       - RUNTIME
 
@@ -196,6 +197,12 @@ env:
 
   - variable: HF_API_KEY_SECRET
     secret: HF_API_KEY_SECRET
+    availability:
+      - RUNTIME
+
+  # Standard Webhooks signing secret (whsec_…) from Higgsfield Console → Settings.
+  - variable: HF_WEBHOOK_SECRET
+    secret: HF_WEBHOOK_SECRET
     availability:
       - RUNTIME
 
