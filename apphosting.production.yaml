@@ -191,6 +191,16 @@ env:
     availability:
       - RUNTIME
 
+  - variable: HF_API_KEY_ID
+    secret: HF_API_KEY_ID
+    availability:
+      - RUNTIME
+
+  - variable: HF_API_KEY_SECRET
+    secret: HF_API_KEY_SECRET
+    availability:
+      - RUNTIME
+
   - variable: TAVILY_API_KEY
     secret: TAVILY_API_KEY
     availability:
