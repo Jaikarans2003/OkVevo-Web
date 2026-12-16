@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto'
 import { creditsFromUsd, MARGIN } from '@/lib/gateway/pricing'
 import { sql } from '@/lib/db/client'
 
+import { HOLD_MULTIPLIER } from './constants'
+
 export type MediaCredits = number | { low: number; high: number }
 
 export type MediaCatalogModel = {
@@ -30,8 +32,6 @@ type Row = {
   released_at: Date | null
   pricing: { unit?: string; unit_price?: number } | null
 }
-
-const HOLD_MULTIPLIER = 3
 
 function creditsForRow(row: Row): MediaCredits {
   const unitPrice = Number(row.pricing?.unit_price ?? 0)
