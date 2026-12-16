@@ -18,29 +18,51 @@ export function higgsfieldConfigured(): boolean {
 
 export type HiggsfieldEstimate = { usd: number }
 
+export type HiggsfieldEstimateResult =
+  | { ok: true; usd: number }
+  | { ok: false; status: number; reason: string }
+
+/** Live estimate in USD. Never returns credential material. */
+export async function estimateHiggsfieldDetailed(
+  restModelPath: string,
+  body: Record<string, unknown> = { prompt: 'estimate' }
+): Promise<HiggsfieldEstimateResult> {
+  const auth = higgsfieldAuthHeader()
+  if (!auth) return { ok: false, status: 0, reason: 'unconfigured' }
+  const path = restModelPath.replace(/^\//, '')
+  let res: Response
+  try {
+    res = await fetch(`${HF_BASE}/estimate/${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: auth,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+      cache: 'no-store',
+    })
+  } catch {
+    return { ok: false, status: 0, reason: 'network' }
+  }
+  if (!res.ok) {
+    return { ok: false, status: res.status, reason: 'http' }
+  }
+  const json = (await res.json().catch(() => null)) as { usd?: string | number } | null
+  const usd = Number(json?.usd)
+  if (!(usd > 0) || !Number.isFinite(usd)) {
+    return { ok: false, status: res.status, reason: 'bad_usd' }
+  }
+  return { ok: true, usd }
+}
+
 /** Live estimate in USD. null when unconfigured or vendor error. */
 export async function estimateHiggsfield(
   restModelPath: string,
   body: Record<string, unknown> = { prompt: 'estimate' }
 ): Promise<HiggsfieldEstimate | null> {
-  const auth = higgsfieldAuthHeader()
-  if (!auth) return null
-  const path = restModelPath.replace(/^\//, '')
-  const res = await fetch(`${HF_BASE}/estimate/${path}`, {
-    method: 'POST',
-    headers: {
-      Authorization: auth,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000),
-    cache: 'no-store',
-  })
-  if (!res.ok) return null
-  const json = (await res.json().catch(() => null)) as { usd?: string | number } | null
-  const usd = Number(json?.usd)
-  if (!(usd > 0) || !Number.isFinite(usd)) return null
-  return { usd }
+  const r = await estimateHiggsfieldDetailed(restModelPath, body)
+  return r.ok ? { usd: r.usd } : null
 }
 
 export async function submitHiggsfield(

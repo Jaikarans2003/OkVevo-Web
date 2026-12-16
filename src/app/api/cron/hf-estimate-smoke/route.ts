@@ -6,7 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { env } from '@/config/env'
-import { estimateHiggsfield, higgsfieldConfigured } from '@/lib/media/higgsfieldClient'
+import { estimateHiggsfieldDetailed, higgsfieldConfigured } from '@/lib/media/higgsfieldClient'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -28,11 +28,26 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const estimated = await estimateHiggsfield('higgsfield-ai/soul/v2/standard', {
+  const estimated = await estimateHiggsfieldDetailed('higgsfield-ai/soul/v2/standard', {
     prompt: 'OkVevo estimate smoke',
   })
-  if (!estimated) {
-    return NextResponse.json({ ok: false, error: 'estimate_failed' }, { status: 502 })
+  if (!estimated.ok) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'estimate_failed',
+        reason: estimated.reason,
+        vendorStatus: estimated.status,
+        path: 'higgsfield-ai/soul/v2/standard',
+        keyIdLen: (process.env.HF_API_KEY_ID ?? '').trim().length,
+        keySecretLen: (process.env.HF_API_KEY_SECRET ?? '').trim().length,
+      },
+      { status: 502 }
+    )
   }
-  return NextResponse.json({ ok: true, usd: estimated.usd, path: 'higgsfield-ai/soul/v2/standard' })
+  return NextResponse.json({
+    ok: true,
+    usd: estimated.usd,
+    path: 'higgsfield-ai/soul/v2/standard',
+  })
 }
