@@ -6,7 +6,7 @@
  * capture job has run; otherwise the rate-card estimate is shown.
  */
 
-import { realizedMargin } from '@/lib/fal/rateCard';
+import { realizedMargin } from '@/lib/fal/priceGate';
 
 export type RollupJobRow = {
   uid: string;

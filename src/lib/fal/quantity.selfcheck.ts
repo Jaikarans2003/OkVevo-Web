@@ -4,7 +4,6 @@
  */
 import assert from 'node:assert/strict';
 
-import { isMeterableEndpoint } from './allowlist.ts';
 import { adjustedUsd, quantity } from './quantity.ts';
 import { parseFalQueuePath } from './queuePath.ts';
 
@@ -58,9 +57,6 @@ const seedance = quantity({
 assert.equal(seedance, Math.floor((720 * 1280 * 169) / 1024) / 1000);
 const wallClockTokens = Math.floor((720 * 1280 * (Math.round(276 * 24) + 1)) / 1024) / 1000;
 assert.notEqual(seedance, wallClockTokens);
-
-assert.equal(isMeterableEndpoint('fal-ai/gpt-image-1.5'), false);
-assert.equal(isMeterableEndpoint('fal-ai/flux-2/klein/9b'), true);
 
 let threw = false;
 try {

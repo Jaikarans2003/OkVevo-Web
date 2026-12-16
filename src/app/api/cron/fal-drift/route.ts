@@ -1,17 +1,8 @@
 /**
  * Cloud Scheduler every 12h → POST Authorization: Bearer CRON_SECRET.
- * Price drift (generation credential) and abandoned submitted holds.
- * Deterministic billing mode: the existing Fal key gets 403 on usage and
- * billing-events, so realized margin is estimated from the rate card —
- * see docs/adr/ADR-001-drama-full-parity.md. The estimate API
- * (historical_api_price) is the drift tripwire.
- *
- * Card-update runbook:
- * 1. Edit src/lib/fal/rateCard.ts.
- * 2. npm run check:all.
- * 3. npx tsx scripts/fal-price-drift.ts — confirm the alert cleared.
- * 4. Deploy via staging → production.
- * 5. Record the change in hermes-agent/docs/fork-deltas/portal-gateway-billing.md.
+ * Schema drift vs pinned OpenAPI + abandoned submitted holds + daily rollup.
+ * Live Fal pricing is the meter SoT (no hand rate card). Cost drift vs Fal
+ * usage API lives in /api/cron/media-reconcile (Part B).
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -21,11 +12,10 @@ import { sql } from '@/lib/db/client';
 import { gatewayJobRowToData } from '@/lib/db/wallet';
 import { auth } from '@/lib/firebase-admin';
 import { buildRollup, type RollupJobRow } from '@/lib/admin/rollup';
-import { estimateHistoricalCost, falQueueGet, getEndpointPricing } from '@/lib/fal/client';
+import { estimateHistoricalCost, falQueueGet } from '@/lib/fal/client';
 import { sweepStuckDispatching, sweepSubmittedJob } from '@/lib/fal/handleQueue';
 import { falSchemaUrl, PINNED_SCHEMAS, schemaDrift } from '@/lib/fal/falSchema';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
-import { RATE_CARD_IDS, priceDrift, rateCardEntry } from '@/lib/fal/rateCard';
 import { findLedgerMismatches } from '@/lib/billing/ledgerInvariant';
 import { alertLogLine, sendOpsAlert, utcDay, type AlertSeverity } from '@/lib/ops/alert';
 import { alertStore, setOpsAlert } from '@/lib/ops/alertStore';
@@ -56,32 +46,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   const nowMs = Date.now();
-  const liveByEndpoint: Record<string, number | null> = {};
-  for (const id of RATE_CARD_IDS) {
-    if (rateCardEntry(id)?.source === 'card') {
-      liveByEndpoint[id] = null;
-      continue;
-    }
-    const row = await getEndpointPricing(id);
-    liveByEndpoint[id] = row?.unitPrice ?? null;
-  }
-  const lines = priceDrift({ nowMs, liveByEndpoint });
-  for (const line of lines) {
-    if (line.level === 'ok') continue;
-    await alertOnce(
-      line.level === 'HIGH' ? 'HIGH' : 'INFO',
-      'price-drift',
-      line.endpoint,
-      `${line.level} fal price drift ${line.endpoint}: ${line.note}`,
-      nowMs
-    );
-  }
 
   // Input-schema drift: pinned (src/lib/fal/schemas) vs live Fal OpenAPI.
   // A required-field or enum change breaks request bodies → HIGH (email).
   // Re-pin: npx tsx scripts/pin-fal-schemas.ts, then mirror to hermes-agent.
   const schemaLines: { endpoint: string; level: string; note: string }[] = [];
-  for (const id of RATE_CARD_IDS) {
+  for (const id of Object.keys(PINNED_SCHEMAS)) {
     let found;
     try {
       const res = await fetch(falSchemaUrl(id), { signal: AbortSignal.timeout(15_000) });
@@ -210,7 +180,8 @@ export async function POST(request: NextRequest) {
 
   await setOpsAlert(sql, 'falDrift-heartbeat', {
     checkedAt: new Date().toISOString(),
-    drift: lines.length,
+    drift: 0,
+    schemaDrift: schemaLines.length,
     sweep,
     ledgerMismatches: ledgerMismatches.length,
   });
@@ -324,7 +295,7 @@ export async function POST(request: NextRequest) {
     ...rollup,
     topUsers,
     priceHealth: [
-      ...lines.map((l) => ({ endpoint: l.endpoint, level: l.level, note: l.note })),
+      ...schemaLines.map((l) => ({ endpoint: l.endpoint, level: l.level, note: l.note })),
       ...historical,
     ],
   };
@@ -335,7 +306,7 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    drift: lines,
+    drift: [],
     schemaDrift: schemaLines,
     sweep,
     ledgerMismatches: ledgerMismatches.length,

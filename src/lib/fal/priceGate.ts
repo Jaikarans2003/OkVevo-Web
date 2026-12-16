@@ -40,3 +40,11 @@ export type PriceSnapshot = {
   fetchedAt: string
   rawUsd: number
 }
+
+/** Notional margin from credits charged (1000 credits = $1) vs Fal USD. */
+export function realizedMargin(falBilledUsd: number, creditsCharged: number): number | null {
+  if (!(creditsCharged > 0) || !Number.isFinite(falBilledUsd)) return null
+  const notionalRevenue = creditsCharged / 1000
+  if (!(notionalRevenue > 0)) return null
+  return 1 - falBilledUsd / notionalRevenue
+}

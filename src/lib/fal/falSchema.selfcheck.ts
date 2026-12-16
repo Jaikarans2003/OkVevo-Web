@@ -6,13 +6,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { falBodyErrors, PINNED_SCHEMAS, schemaDrift } from './falSchema.ts';
-import { RATE_CARD_IDS } from './rateCard.ts';
 
 const U = 'https://v3b.fal.media/files/x.png';
 
-for (const id of RATE_CARD_IDS) {
+for (const id of Object.keys(PINNED_SCHEMAS)) {
   const pinned = PINNED_SCHEMAS[id];
-  assert.ok(pinned, `rate-card id ${id} has no pinned schema`);
+  assert.ok(pinned, `pinned schema missing for ${id}`);
   assert.equal(pinned.endpoint_id, id);
   assert.ok(!Number.isNaN(Date.parse(pinned.fetched_at)), `${id} fetched_at`);
 }
@@ -45,8 +44,8 @@ const valid: Record<string, Record<string, unknown>> = {
   'fal-ai/minimax/speech-02-hd': { text: 'Hello, 2 worlds.', voice_setting: { voice_id: 'Wise_Woman' }, language_boost: 'Hindi', output_format: 'url' },
   'fal-ai/minimax/voice-clone': { audio_url: U, text: 'preview', model: 'speech-02-hd' },
 };
-for (const id of RATE_CARD_IDS) {
-  assert.ok(valid[id], `no valid sample for ${id}`);
+for (const id of Object.keys(valid)) {
+  assert.ok(PINNED_SCHEMAS[id], `valid sample ${id} has no pinned schema`);
   assert.deepEqual(falBodyErrors(id, valid[id]), [], `${id} sample must validate`);
 }
 

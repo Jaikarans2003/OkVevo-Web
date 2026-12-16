@@ -18,7 +18,7 @@ const submitEnd = queueSrc.indexOf('async function handleStatus');
 assert.ok(submitStart >= 0 && submitEnd > submitStart, 'handleSubmit not found');
 const submitBody = queueSrc.slice(submitStart, submitEnd);
 
-const meterableIdx = submitBody.indexOf('!isMeterableEndpoint(endpoint)');
+const meterableIdx = submitBody.indexOf('isMeterableEndpoint(endpoint)');
 const reserveIdx = submitBody.indexOf('reserveFalRun(');
 const unpricedIdx = submitBody.indexOf('unpriced Fal request');
 const capIdx = submitBody.indexOf('MAX_JOB_CREDITS');

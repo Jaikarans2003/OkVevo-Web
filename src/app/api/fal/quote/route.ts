@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/firebase-admin'
 import { randomUUID } from 'node:crypto'
 
-import { isMeterableEndpoint } from '@/lib/fal/allowlist'
+import { isMeterableEndpoint } from '@/lib/media/meterable'
 import { getEndpointPricing } from '@/lib/fal/client'
 import { meterRawUsd } from '@/lib/fal/handleQueue'
 import { MediaResolveError, resolveMediaArgs } from '@/lib/fal/mediaResolve'
@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
   }
   const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : ''
   if (!endpoint) return jsonError(400, 'missing endpoint')
-  if (!isMeterableEndpoint(endpoint)) {
+  if (!(await isMeterableEndpoint(endpoint))) {
     return jsonError(400, `Fal endpoint is not meterable on the OkVevo gateway: ${endpoint}`)
   }
   const args =

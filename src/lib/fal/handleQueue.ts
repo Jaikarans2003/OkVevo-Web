@@ -11,7 +11,7 @@ import {
 } from '@/lib/db/wallet';
 import { isEntitled } from '@/lib/billing/entitlement';
 import { auth } from '@/lib/firebase-admin';
-import { isMeterableEndpoint } from '@/lib/fal/allowlist';
+import { isMeterableEndpoint } from '@/lib/media/meterable';
 import {
   classifyFalSubmitError,
   estimateUnitPriceCost,
@@ -663,7 +663,7 @@ async function handleSubmit(
     endCustomerRef: string | null;
   }
 ): Promise<Response> {
-  if (!isMeterableEndpoint(endpoint)) {
+  if (!(await isMeterableEndpoint(endpoint))) {
     return jsonError(400, `Fal endpoint is not meterable on the OkVevo gateway: ${endpoint}`);
   }
   if (!falServerKey()) {

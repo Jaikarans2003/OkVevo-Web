@@ -1,15 +1,8 @@
 /**
- * Meterable Fal endpoints for OkVevo proxy. Exact ids only.
- *
- * Relationship to media-catalog.json: every catalog row with shipped:true
- * must be present here (mediaCatalog.selfcheck.ts enforces). This set is a
- * superset — code-default models that are not in Karan's catalog (Klein,
- * Pixverse, Veo, LTX 2.3, Kling v3 4K, …) stay meterable for as long as the
- * tools ship them as defaults. SeedVR upscale is metered here but is an
- * upscale= pass, not a catalog generate mode.
+ * Seed list for media-catalog-sync until Fal paginated discovery lands.
+ * Live GET /models/pricing decides available; this is not a price list.
  */
-
-export const METERABLE_ENDPOINTS = new Set<string>([
+export const BOOTSTRAP_FAL_ENDPOINTS: readonly string[] = [
   'fal-ai/nano-banana-pro',
   'fal-ai/nano-banana-pro/edit',
   'fal-ai/nano-banana-2',
@@ -77,8 +70,4 @@ export const METERABLE_ENDPOINTS = new Set<string>([
   'minimax/music-3',
   'fal-ai/minimax/speech-02-hd',
   'fal-ai/minimax/voice-clone',
-]);
-
-export function isMeterableEndpoint(endpoint: string): boolean {
-  return METERABLE_ENDPOINTS.has(endpoint.trim());
-}
+]

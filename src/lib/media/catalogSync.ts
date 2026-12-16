@@ -17,6 +17,7 @@ import {
   releaseMediaSyncLease,
   saveMediaSyncCheckpoint,
 } from './syncLease'
+import { BOOTSTRAP_FAL_ENDPOINTS } from './bootstrapFalEndpoints'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
@@ -47,26 +48,8 @@ function loadHiggsfieldMap(): HiggsfieldMapEntry[] {
   }
 }
 
-/** Bootstrap endpoint list until Fal paginated discovery lands. */
 function bootstrapFalEndpoints(): string[] {
-  // Temporary seed: former METERABLE_ENDPOINTS — sync writes live prices;
-  // allowlist.ts is deleted once callers use media_model_routes.
-  try {
-    // Dynamic import path avoided — keep a minimal seed of image/video defaults.
-    return [
-      'fal-ai/flux-2/klein/9b',
-      'fal-ai/flux-2/klein/9b/edit',
-      'fal-ai/pixverse/v6/text-to-video',
-      'fal-ai/pixverse/v6/image-to-video',
-      'openai/gpt-image-2',
-      'openai/gpt-image-2/edit',
-      'fal-ai/nano-banana-pro',
-      'fal-ai/veo3.1',
-      'fal-ai/veo3.1/image-to-video',
-    ]
-  } catch {
-    return []
-  }
+  return [...BOOTSTRAP_FAL_ENDPOINTS]
 }
 
 function inferType(endpoint: string): 'image' | 'video' {

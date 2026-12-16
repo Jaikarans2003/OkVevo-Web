@@ -2,9 +2,6 @@
  * Two concurrent claims → exactly one winner (Decision 6).
  * Run: npm run test:ledger (needs local supabase).
  */
-process.env.OKVEVO_ENV ??= 'local'
-process.env.NODE_ENV ??= 'development'
-
 import assert from 'node:assert/strict'
 
 import { sql } from '@/lib/db/client'
@@ -12,7 +9,9 @@ import {
   claimMediaSyncLease,
   MEDIA_SYNC_LEASE_ID,
   releaseMediaSyncLease,
-} from './syncLease.ts'
+} from './syncLease'
+
+process.env.OKVEVO_ENV ??= 'local'
 
 await releaseMediaSyncLease()
 
