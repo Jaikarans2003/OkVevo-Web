@@ -5,15 +5,21 @@
  */
 const HF_BASE = 'https://api.higgsfield.ai'
 
-export function higgsfieldAuthHeader(): string | null {
-  const id = (process.env.HF_API_KEY_ID ?? '').trim()
-  const secret = (process.env.HF_API_KEY_SECRET ?? '').trim()
+function higgsfieldCreds(): { id: string; secret: string } | null {
+  const id = (process.env.HF_API_KEY_ID ?? '').trim().replace(/^["']|["']$/g, '')
+  const secret = (process.env.HF_API_KEY_SECRET ?? '').trim().replace(/^["']|["']$/g, '')
   if (!id || !secret) return null
-  return `Key ${id}:${secret}`
+  return { id, secret }
+}
+
+export function higgsfieldAuthHeader(): string | null {
+  const c = higgsfieldCreds()
+  if (!c) return null
+  return `Key ${c.id}:${c.secret}`
 }
 
 export function higgsfieldConfigured(): boolean {
-  return Boolean(higgsfieldAuthHeader())
+  return Boolean(higgsfieldCreds())
 }
 
 export type HiggsfieldEstimate = { usd: number }
@@ -27,26 +33,40 @@ export async function estimateHiggsfieldDetailed(
   restModelPath: string,
   body: Record<string, unknown> = { prompt: 'estimate' }
 ): Promise<HiggsfieldEstimateResult> {
-  const auth = higgsfieldAuthHeader()
-  if (!auth) return { ok: false, status: 0, reason: 'unconfigured' }
+  const creds = higgsfieldCreds()
+  if (!creds) return { ok: false, status: 0, reason: 'unconfigured' }
   const path = restModelPath.replace(/^\//, '')
-  let res: Response
+  const attempts: Array<Record<string, string>> = [
+    {
+      Authorization: `Key ${creds.id}:${creds.secret}`,
+      'Content-Type': 'application/json',
+    },
+    // Legacy headers (docs still accept these).
+    {
+      'hf-api-key': creds.id,
+      'hf-secret': creds.secret,
+      'Content-Type': 'application/json',
+    },
+  ]
+  let res: Response | null = null
+  let lastStatus = 0
   try {
-    res = await fetch(`${HF_BASE}/estimate/${path}`, {
-      method: 'POST',
-      headers: {
-        Authorization: auth,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20_000),
-      cache: 'no-store',
-    })
+    for (const headers of attempts) {
+      res = await fetch(`${HF_BASE}/estimate/${path}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+        cache: 'no-store',
+      })
+      lastStatus = res.status
+      if (res.ok || res.status !== 401) break
+    }
   } catch {
     return { ok: false, status: 0, reason: 'network' }
   }
-  if (!res.ok) {
-    return { ok: false, status: res.status, reason: 'http' }
+  if (!res || !res.ok) {
+    return { ok: false, status: lastStatus, reason: 'http' }
   }
   const json = (await res.json().catch(() => null)) as { usd?: string | number } | null
   const usd = Number(json?.usd)
