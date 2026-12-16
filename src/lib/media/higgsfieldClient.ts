@@ -125,7 +125,12 @@ export async function submitHiggsfield(
     return null
   }
   const path = restModelPath.replace(/^\//, '')
-  const res = await fetch(`${HF_BASE}/${path}`, {
+  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? '').trim().replace(/\/$/, '')
+  const webhook =
+    siteUrl.length > 0
+      ? `?hf_webhook=${encodeURIComponent(`${siteUrl}/api/webhooks/higgsfield`)}`
+      : ''
+  const res = await fetch(`${HF_BASE}/${path}${webhook}`, {
     method: 'POST',
     headers: {
       Authorization: auth,

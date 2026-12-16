@@ -3,6 +3,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifyFalWebhook } from '@/lib/fal/verifyWebhook';
 import { settleFalJob } from '@/lib/fal/handleQueue';
 import { readGatewayJob } from '@/lib/gateway/debit';
+import {
+  claimMediaJobFinalizing,
+  findMediaJobByVendorRequestId,
+  insertMediaSettlement,
+  markMediaJobTerminal,
+} from '@/lib/media/jobs';
 
 export const runtime = 'nodejs';
 
@@ -47,15 +53,36 @@ export async function POST(req: NextRequest) {
   }
 
   const falStatus = (event.status ?? '').toUpperCase();
-  if (falStatus === 'OK') {
+  const ok = falStatus === 'OK';
+  const failed = falStatus === 'ERROR';
+  if (ok) {
     await settleFalJob({
       requestId,
       ok: true,
       payload: event.payload,
       metrics: event.metrics,
     });
-  } else if (falStatus === 'ERROR') {
+  } else if (failed) {
     await settleFalJob({ requestId, ok: false });
+  }
+
+  if (ok || failed) {
+    const mediaJob = await findMediaJobByVendorRequestId('fal', requestId);
+    if (mediaJob?.state === 'running') {
+      const won = await claimMediaJobFinalizing(mediaJob.id);
+      if (won) {
+        const credits = ok
+          ? (mediaJob.held_credits ?? mediaJob.approved_credits ?? 0)
+          : 0;
+        await insertMediaSettlement({
+          runId: mediaJob.run_id,
+          jobId: mediaJob.id,
+          credits,
+          kind: ok ? 'webhook' : 'webhook_fail',
+        });
+        await markMediaJobTerminal(mediaJob.id, ok ? 'completed' : 'failed', credits);
+      }
+    }
   }
 
   return NextResponse.json({ ok: true });

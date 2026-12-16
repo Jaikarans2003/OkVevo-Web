@@ -20,6 +20,76 @@ export type MediaJobRow = {
   vendor_request_id: string | null
 }
 
+/** Resolve canonical model_id from a Fal vendor endpoint id (null if not in registry). */
+export async function resolveModelIdForVendor(
+  vendor: 'fal' | 'higgsfield',
+  vendorModelId: string
+): Promise<string | null> {
+  const rows = await sql<{ model_id: string }[]>`
+    select model_id
+    from public.media_model_routes
+    where vendor = ${vendor}
+      and vendor_model_id = ${vendorModelId}
+    limit 1
+  `
+  return rows[0]?.model_id ?? null
+}
+
+/**
+ * Stamp a running media_jobs row after vendor accept.
+ * No-op (returns false) when model_id is unknown or the run_id already exists.
+ */
+export async function insertMediaJobRunning(opts: {
+  id: string
+  runId: string
+  userId: string
+  billingAccountId: string
+  modelId: string
+  vendor: 'fal' | 'higgsfield'
+  vendorRequestId: string
+  approvedCredits?: number | null
+  heldCredits?: number | null
+  payload?: Record<string, unknown> | null
+}): Promise<boolean> {
+  const inserted = await sql`
+    insert into public.media_jobs (
+      id, run_id, user_id, billing_account_id, model_id, state,
+      approved_credits, held_credits, vendor, vendor_request_id, payload
+    ) values (
+      ${opts.id},
+      ${opts.runId},
+      ${opts.userId},
+      ${opts.billingAccountId}::uuid,
+      ${opts.modelId},
+      'running',
+      ${opts.approvedCredits ?? null},
+      ${opts.heldCredits ?? null},
+      ${opts.vendor},
+      ${opts.vendorRequestId},
+      ${opts.payload ? JSON.stringify(opts.payload) : null}::jsonb
+    )
+    on conflict (run_id) do nothing
+    returning id
+  `
+  return inserted.length > 0
+}
+
+/** Lookup open/any media job by vendor request id (webhook path). */
+export async function findMediaJobByVendorRequestId(
+  vendor: 'fal' | 'higgsfield',
+  vendorRequestId: string
+): Promise<MediaJobRow | null> {
+  const rows = await sql<MediaJobRow[]>`
+    select
+      id, run_id, user_id, billing_account_id, model_id, state,
+      approved_credits, held_credits, settled_credits, vendor, vendor_request_id
+    from public.media_jobs
+    where vendor = ${vendor} and vendor_request_id = ${vendorRequestId}
+    limit 1
+  `
+  return rows[0] ?? null
+}
+
 /** CAS: running → finalizing. Returns the row only for the caller that won. */
 export async function claimMediaJobFinalizing(jobId: string): Promise<MediaJobRow | null> {
   const rows = await sql<MediaJobRow[]>`

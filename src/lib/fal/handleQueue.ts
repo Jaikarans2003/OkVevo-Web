@@ -13,6 +13,10 @@ import { isEntitled } from '@/lib/billing/entitlement';
 import { auth } from '@/lib/firebase-admin';
 import { isMeterableEndpoint } from '@/lib/media/meterable';
 import {
+  insertMediaJobRunning,
+  resolveModelIdForVendor,
+} from '@/lib/media/jobs';
+import {
   classifyFalSubmitError,
   estimateUnitPriceCost,
   falQueueCancel,
@@ -278,7 +282,46 @@ export async function settleFalJob(opts: {
     );
   }
   if (opts.payload !== undefined) {
-    await patchGatewayJob(requestId, { payload: opts.payload });
+    let payload: unknown = opts.payload;
+    try {
+      const { copyVendorOutputToStorage, extractOutputUrls } = await import(
+        '@/lib/media/outputStorage'
+      );
+      const urls = extractOutputUrls(opts.payload);
+      const mediaOutputs: Array<{ path: string; signedUrl: string; expiresAt: string }> = [];
+      for (let i = 0; i < urls.length; i++) {
+        mediaOutputs.push(
+          await copyVendorOutputToStorage({
+            runId: requestId,
+            sourceUrl: urls[i]!,
+            index: i,
+          })
+        );
+      }
+      if (
+        mediaOutputs.length > 0 &&
+        opts.payload &&
+        typeof opts.payload === 'object' &&
+        !Array.isArray(opts.payload)
+      ) {
+        payload = {
+          ...(opts.payload as Record<string, unknown>),
+          okvevo_media_outputs: mediaOutputs,
+        };
+      }
+    } catch (copyErr) {
+      console.error('media output copy failed', copyErr);
+      await sendOpsAlert(
+        {
+          severity: 'HIGH',
+          condition: 'media-output-copy-failed',
+          id: requestId,
+          text: `settled ${endpoint} but media-outputs copy failed`,
+        },
+        { nowMs: Date.now(), store: alertStore(sql) }
+      );
+    }
+    await patchGatewayJob(requestId, { payload });
   }
   await finishSlot(job.uid, job.holdId || requestId);
 }
@@ -468,6 +511,34 @@ async function submitReservedHold(
         }
       }
       return { ok: false, status: 499, message: 'cancelled' };
+    }
+    try {
+      const modelId = await resolveModelIdForVendor('fal', endpoint);
+      const jobRow = await getJob(sql, holdId);
+      const billingAccountId =
+        typeof jobRow?.billingAccountId === 'string' ? jobRow.billingAccountId : null;
+      if (modelId && billingAccountId) {
+        await insertMediaJobRunning({
+          id: holdId,
+          runId,
+          userId: uid,
+          billingAccountId,
+          modelId,
+          vendor: 'fal',
+          vendorRequestId: submitted.request_id,
+          approvedCredits:
+            typeof job.estimatedCredits === 'number' ? job.estimatedCredits : null,
+          heldCredits:
+            typeof job.estimatedCredits === 'number' ? job.estimatedCredits : null,
+          payload: {
+            status_url: submitted.status_url,
+            cancel_url: submitted.cancel_url,
+            endpoint,
+          },
+        });
+      }
+    } catch (err) {
+      console.error('media_jobs insert after fal submit failed', holdId, err);
     }
     if (committed.cancelRequested && submitted.cancel_url) {
       if (await cancelAtFal(holdId, submitted.cancel_url, submitted.status_url)) {
