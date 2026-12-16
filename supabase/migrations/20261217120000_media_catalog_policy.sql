@@ -26,11 +26,23 @@ values (
     'LatentSync',
     'HeyGen',
     'xAI',
-    'PixVerse'
+    'PixVerse',
+    'Bria',
+    'Mureka'
   ],
   90,
   300
 )
 on conflict (id) do nothing;
+
+-- Karan approved Bria and Mureka (2026-12-17). Idempotent if the row already existed.
+update public.media_catalog_policy
+set makers = (
+      select array_agg(distinct name)
+      from unnest(makers || array['Bria', 'Mureka']) as name
+    ),
+    updated_at = now()
+where id = 'default'
+  and not (makers @> array['Bria', 'Mureka']);
 
 alter table public.media_catalog_policy enable row level security;

@@ -145,20 +145,30 @@ async function estimateCost(
   const key = falServerKey();
   if (!key) return null;
   try {
-    const res = await fetch('https://api.fal.ai/v1/models/pricing/estimate', {
-      method: 'POST',
-      headers: falHeaders(key),
-      cache: 'no-store',
-      body: JSON.stringify({
-        estimate_type: estimateType,
-        endpoints: { [endpoint]: quantity },
-      }),
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { total_cost?: unknown };
-    const n = Number(body.total_cost);
-    // 0 is unpriced, not free — a real Fal price is always positive.
-    return Number.isFinite(n) && n > 0 ? n : null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = await fetch('https://api.fal.ai/v1/models/pricing/estimate', {
+        method: 'POST',
+        headers: falHeaders(key),
+        cache: 'no-store',
+        body: JSON.stringify({
+          estimate_type: estimateType,
+          endpoints: { [endpoint]: quantity },
+        }),
+      });
+      if (res.status === 429) {
+        const ra = Number(res.headers.get('retry-after'));
+        const wait =
+          Number.isFinite(ra) && ra > 0 ? ra * 1000 : Math.min(20_000, 400 * 2 ** attempt);
+        await sleep(wait);
+        continue;
+      }
+      if (!res.ok) return null;
+      const body = (await res.json()) as { total_cost?: unknown };
+      const n = Number(body.total_cost);
+      // 0 is unpriced, not free — a real Fal price is always positive.
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+    return null;
   } catch {
     return null;
   }

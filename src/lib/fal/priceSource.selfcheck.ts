@@ -65,6 +65,8 @@ assert.equal(matchMaker({ endpointId: 'alibaba/wan-3.0-prime/text-to-video' }), 
 assert.equal(matchMaker({ endpointId: 'fal-ai/qwen-image' }), 'Alibaba')
 assert.equal(matchMaker({ endpointId: 'xai/grok-imagine-video/v1.5/text-to-video' }), 'xAI')
 assert.equal(matchMaker({ endpointId: 'fal-ai/pixverse/v6/text-to-video' }), 'PixVerse')
+assert.equal(matchMaker({ endpointId: 'bria/fibo-edit-1.5/edit' }), 'Bria')
+assert.equal(matchMaker({ endpointId: 'mureka/api/generate/lyrics-video' }), 'Mureka')
 assert.equal(matchMaker({ endpointId: 'fal-ai/ideogram/v3' }), null)
 
 const picked = selectCatalog(

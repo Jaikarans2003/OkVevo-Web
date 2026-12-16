@@ -17,6 +17,8 @@ export const DEFAULT_MAKERS = [
   'HeyGen',
   'xAI',
   'PixVerse',
+  'Bria',
+  'Mureka',
 ] as const
 
 export const DEFAULT_NEW_RELEASE_DAYS = 90
@@ -78,6 +80,8 @@ export function matchMaker(signals: MakerSignals): string | null {
     return 'xAI'
   }
   if (/pixverse/.test(id) || /pixverse/.test(text)) return 'PixVerse'
+  if (/bria/.test(id) || /\bbria\b/.test(text)) return 'Bria'
+  if (/mureka/.test(id) || /mureka/.test(text)) return 'Mureka'
   return null
 }
 

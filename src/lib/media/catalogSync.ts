@@ -476,11 +476,16 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         await sql`
           update public.media_models m
              set status = 'hidden', hidden_reason = 'cap', updated_at = now()
-           where m.status = 'active'
-             and m.id in (
+           where m.id in (
                select r.model_id from public.media_model_routes r
                where r.vendor = 'fal'
                  and not (r.vendor_model_id = any(${keptIds}))
+             )
+             and (
+               m.status = 'active'
+               or m.hidden_reason in (
+                 'needs_price', 'price_mismatch', 'unit_not_meterable', 'no_live_pricing'
+               )
              )
         `
       }
