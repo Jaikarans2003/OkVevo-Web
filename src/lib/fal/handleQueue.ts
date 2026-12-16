@@ -97,13 +97,10 @@ import {
 import { creditsFromUsd } from '@/lib/gateway/pricing';
 import {
   MAX_JOB_CREDITS,
-  rateCardEntry,
-  resolveRateCard,
   submitPriceGate,
-  settleFromSnapshot,
   type MediaContext,
   type PriceSnapshot,
-} from '@/lib/fal/rateCard';
+} from '@/lib/fal/priceGate';
 import { alertStore } from '@/lib/ops/alertStore';
 import { sendOpsAlert, utcDay, utcHour } from '@/lib/ops/alert';
 import {
@@ -118,7 +115,7 @@ import {
   speechVoiceId,
   speechVoiceOwnershipDenied,
 } from '@/lib/fal/voiceOwnership';
-import { falBodyErrors, fieldErrorText } from '@/lib/fal/falSchema';
+import { falBodyErrors, fieldErrorText, PINNED_SCHEMAS } from '@/lib/fal/falSchema';
 
 /**
  * Singular media keys no wired endpoint accepts (schemas use the *_urls
@@ -150,6 +147,10 @@ async function uidFromRequest(request: NextRequest): Promise<string | null> {
   }
 }
 
+/**
+ * Live Fal meter only (B2): quantity → estimate API, else unitPrice × qty.
+ * Hand rateCard / settleFromSnapshot removed — quote == vendor × MARGIN.
+ */
 export async function meterRawUsd(opts: {
   endpoint: string;
   unit: string;
@@ -158,58 +159,30 @@ export async function meterRawUsd(opts: {
   payload?: unknown;
   metrics?: unknown;
   nowMs?: number;
-  /** Server-measured reference media (drama rate-card jobs). */
   media?: MediaContext;
-  /** Settle passes the stored snapshot and must not re-fetch. */
+  /** When set, prefer stored unitPrice (no re-fetch) with live quantity. */
   snapshot?: PriceSnapshot;
 }): Promise<number> {
-  if (opts.snapshot) {
-    return settleFromSnapshot({
-      snapshot: opts.snapshot,
-      args: opts.args,
-      payload: opts.payload,
-      media: opts.media,
-      nowMs: opts.nowMs ?? Date.parse(opts.snapshot.fetchedAt),
-    });
-  }
-  if (rateCardEntry(opts.endpoint)) {
-    const nowMs = opts.nowMs ?? Date.now();
-    const live = isCardOnly(opts.endpoint)
-      ? null
-      : opts.unitPrice > 0
-        ? opts.unitPrice
-        : null;
-    const resolved = resolveRateCard({
-      endpoint: opts.endpoint,
-      args: opts.args,
-      payload: opts.payload,
-      media: opts.media,
-      liveUnitPrice: live,
-      liveFetchedAtMs: live != null ? nowMs : null,
-      nowMs,
-    });
-    if (resolved.alert) console.error(resolved.alert);
-    return resolved.rawUsd;
-  }
+  const unit = opts.snapshot?.unit || opts.unit;
+  const unitPrice =
+    opts.snapshot && opts.snapshot.unitPrice > 0 ? opts.snapshot.unitPrice : opts.unitPrice;
   const qty = quantity({
-    unit: opts.unit,
+    unit,
     endpoint: opts.endpoint,
     args: opts.args,
     payload: opts.payload,
     metrics: opts.metrics,
   });
-  const estimated = await estimateUnitPriceCost(opts.endpoint, qty);
-  if (estimated != null) return estimated;
+  if (!opts.snapshot) {
+    const estimated = await estimateUnitPriceCost(opts.endpoint, qty);
+    if (estimated != null) return estimated;
+  }
   return adjustedUsd({
     endpoint: opts.endpoint,
     args: opts.args,
-    unitPrice: opts.unitPrice,
+    unitPrice,
     qty,
   });
-}
-
-function isCardOnly(endpoint: string): boolean {
-  return rateCardEntry(endpoint)?.source === 'card';
 }
 
 export async function settleFalJob(opts: {
@@ -274,7 +247,7 @@ export async function settleFalJob(opts: {
       settledCredits: actual,
       settledFalUsd: rawUsd,
     });
-    if (rateCardEntry(endpoint) && opts.payload !== undefined) {
+    if (opts.payload !== undefined) {
       await indexPayloadMedia(endpoint, opts.payload, args, job.uid, requestId);
     }
   } catch (err) {
@@ -696,9 +669,8 @@ async function handleSubmit(
   if (!falServerKey()) {
     return jsonError(500, 'FAL_KEY missing');
   }
-  const card = rateCardEntry(endpoint);
-  const pricing = card?.source === 'card' ? null : await getEndpointPricing(endpoint);
-  if (!card && !pricing) {
+  const pricing = await getEndpointPricing(endpoint);
+  if (!pricing) {
     return jsonError(502, 'Fal pricing unavailable');
   }
   const args = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
@@ -707,10 +679,10 @@ async function handleSubmit(
   const day = utcDay(nowMs);
   const alertUsd = dailySpendAlertUsd(process.env);
 
-  if (card && SINGULAR_MEDIA_KEYS.some((key) => args[key] != null)) {
+  if (SINGULAR_MEDIA_KEYS.some((key) => args[key] != null)) {
     return jsonError(400, 'use the *_urls array media keys on a reference-to-video endpoint');
   }
-  if (card && args.audio_url != null && endpoint !== VOICE_CLONE_ENDPOINT) {
+  if (args.audio_url != null && endpoint !== VOICE_CLONE_ENDPOINT) {
     return jsonError(
       400,
       endpoint === SPEECH_ENDPOINT
@@ -775,23 +747,20 @@ async function handleSubmit(
   // returned above, so a retry does not mint a URL or open a hold.
   let resolvedArgs = args;
   let media: MediaContext | undefined;
-  if (card) {
-    try {
-      const resolved = await resolveMediaArgs(endpoint, args, uid);
-      resolvedArgs = resolved.falArgs;
-      media = resolved.media;
-    } catch (err) {
-      if (err instanceof MediaResolveError) return jsonError(400, err.message);
-      throw err;
-    }
+  try {
+    const resolved = await resolveMediaArgs(endpoint, args, uid);
+    resolvedArgs = resolved.falArgs;
+    media = resolved.media;
+  } catch (err) {
+    if (err instanceof MediaResolveError) return jsonError(400, err.message);
+    throw err;
   }
   const submitArgs = pickSubmitArgs(resolvedArgs);
   const resolvedMediaArgs = pickMediaArgs(resolvedArgs);
   const falRequest = applyFalSafetyOff(endpoint, { ...submitArgs, ...resolvedMediaArgs });
 
-  // The exact body Fal will receive must match Fal's pinned input schema
-  // before pricing or any hold; Fal would reject it after the hold otherwise.
-  if (card) {
+  // Pinned schema endpoints only (drama / reference jobs). Others rely on Fal 400.
+  if (PINNED_SCHEMAS[endpoint]) {
     const fieldErrors = falBodyErrors(endpoint, falRequest);
     if (fieldErrors.length) {
       return NextResponse.json(
@@ -806,28 +775,21 @@ async function handleSubmit(
   let estimated = 0;
   if (!skipLimits) {
     try {
-      if (rateCardEntry(endpoint)) {
-        const live = isCardOnly(endpoint) ? null : pricing?.unitPrice ?? null;
-        const resolved = resolveRateCard({
-          endpoint,
-          args: submitArgs,
-          media,
-          liveUnitPrice: live,
-          liveFetchedAtMs: live != null ? nowMs : null,
-          nowMs,
-        });
-        if (resolved.alert) console.error(resolved.alert);
-        rawUsd = resolved.rawUsd;
-        snapshot = resolved.snapshot;
-      } else {
-        if (!pricing) return jsonError(502, 'Fal pricing unavailable');
-        rawUsd = await meterRawUsd({
-          endpoint,
-          unit: pricing.unit,
-          unitPrice: pricing.unitPrice,
-          args: submitArgs,
-        });
-      }
+      rawUsd = await meterRawUsd({
+        endpoint,
+        unit: pricing.unit,
+        unitPrice: pricing.unitPrice,
+        args: submitArgs,
+        media,
+      });
+      snapshot = {
+        endpoint,
+        unit: pricing.unit,
+        unitPrice: pricing.unitPrice,
+        source: 'live',
+        fetchedAt: new Date(nowMs).toISOString(),
+        rawUsd,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'cannot meter this request';
       return jsonError(400, msg);
@@ -840,13 +802,13 @@ async function handleSubmit(
     if (estimated > MAX_JOB_CREDITS) {
       return jsonError(400, `job exceeds MAX_JOB_CREDITS (${MAX_JOB_CREDITS})`);
     }
-    // approved_credits is required only for drama-skill (rate-card) jobs.
-    const gate = submitPriceGate(estimated, approved, runId, !!card);
+    // approved_credits required when the client sends a quote (desktop approval).
+    const gate = submitPriceGate(estimated, approved, runId, approved != null);
     if (gate === 'price_exceeded') {
       return jsonError(409, 'price is higher than the approved estimate; confirm again');
     }
     if (gate === 'approved_required') {
-      return jsonError(400, 'approved_credits is required for drama-skill jobs');
+      return jsonError(400, 'approved_credits is required');
     }
   }
   const extra = skipLimits

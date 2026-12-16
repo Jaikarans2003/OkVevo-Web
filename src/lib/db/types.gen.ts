@@ -345,6 +345,132 @@ isOneToOne: true
       referencedColumns: ["id"]
     }
                   ]
+                },"media_jobs": {
+                  Row: {
+                    "approved_credits": number | null,"billing_account_id": string,"created_at": string,"held_credits": number | null,"id": string,"model_id": string,"payload": Json | null,"run_id": string,"settled_at": string | null,"settled_credits": number | null,"state": string,"updated_at": string,"user_id": string,"vendor": string | null,"vendor_request_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "approved_credits"?: number | null,"billing_account_id": string,"created_at"?: string,"held_credits"?: number | null,"id": string,"model_id": string,"payload"?: Json | null,"run_id": string,"settled_at"?: string | null,"settled_credits"?: number | null,"state"?: string,"updated_at"?: string,"user_id": string,"vendor"?: string | null,"vendor_request_id"?: string | null
+                  }
+                  Update: {
+                    "approved_credits"?: number | null,"billing_account_id"?: string,"created_at"?: string,"held_credits"?: number | null,"id"?: string,"model_id"?: string,"payload"?: Json | null,"run_id"?: string,"settled_at"?: string | null,"settled_credits"?: number | null,"state"?: string,"updated_at"?: string,"user_id"?: string,"vendor"?: string | null,"vendor_request_id"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_jobs_billing_account_id_fkey"
+      columns: ["billing_account_id"]
+isOneToOne: false
+      referencedRelation: "billing_accounts"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_jobs_model_id_fkey"
+      columns: ["model_id"]
+isOneToOne: false
+      referencedRelation: "media_models"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_jobs_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "users"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"media_model_overrides": {
+                  Row: {
+                    "model_id": string,"patch": NonNullable<Json>,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "model_id": string,"patch"?: NonNullable<Json>,"updated_at"?: string
+                  }
+                  Update: {
+                    "model_id"?: string,"patch"?: NonNullable<Json>,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_model_overrides_model_id_fkey"
+      columns: ["model_id"]
+isOneToOne: true
+      referencedRelation: "media_models"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"media_model_routes": {
+                  Row: {
+                    "available": boolean,"created_at": string,"id": string,"last_checked_at": string | null,"last_error": string | null,"model_id": string,"pricing": Json | null,"updated_at": string,"vendor": string,"vendor_input_schema": NonNullable<Json>,"vendor_model_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "available"?: boolean,"created_at"?: string,"id"?: string,"last_checked_at"?: string | null,"last_error"?: string | null,"model_id": string,"pricing"?: Json | null,"updated_at"?: string,"vendor": string,"vendor_input_schema"?: NonNullable<Json>,"vendor_model_id": string
+                  }
+                  Update: {
+                    "available"?: boolean,"created_at"?: string,"id"?: string,"last_checked_at"?: string | null,"last_error"?: string | null,"model_id"?: string,"pricing"?: Json | null,"updated_at"?: string,"vendor"?: string,"vendor_input_schema"?: NonNullable<Json>,"vendor_model_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_model_routes_model_id_fkey"
+      columns: ["model_id"]
+isOneToOne: false
+      referencedRelation: "media_models"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"media_models": {
+                  Row: {
+                    "created_at": string,"description": string,"display_name": string,"hidden_reason": string | null,"id": string,"input_schema": NonNullable<Json>,"kind": string,"limits": NonNullable<Json>,"modes": (string)[],"released_at": string | null,"status": string,"type": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"description"?: string,"display_name": string,"hidden_reason"?: string | null,"id": string,"input_schema"?: NonNullable<Json>,"kind": string,"limits"?: NonNullable<Json>,"modes"?: (string)[],"released_at"?: string | null,"status"?: string,"type": string,"updated_at"?: string
+                  }
+                  Update: {
+                    "created_at"?: string,"description"?: string,"display_name"?: string,"hidden_reason"?: string | null,"id"?: string,"input_schema"?: NonNullable<Json>,"kind"?: string,"limits"?: NonNullable<Json>,"modes"?: (string)[],"released_at"?: string | null,"status"?: string,"type"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"media_settlements": {
+                  Row: {
+                    "created_at": string,"credits": number,"fal_usd": number | null,"job_id": string,"kind": string | null,"meta": NonNullable<Json>,"run_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"credits": number,"fal_usd"?: number | null,"job_id": string,"kind"?: string | null,"meta"?: NonNullable<Json>,"run_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"credits"?: number,"fal_usd"?: number | null,"job_id"?: string,"kind"?: string | null,"meta"?: NonNullable<Json>,"run_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_settlements_job_id_fkey"
+      columns: ["job_id"]
+isOneToOne: false
+      referencedRelation: "media_jobs"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_settlements_run_id_fkey"
+      columns: ["run_id"]
+isOneToOne: true
+      referencedRelation: "media_jobs"
+      referencedColumns: ["run_id"]
+    }
+                  ]
+                },"media_sync_runs": {
+                  Row: {
+                    "cursor_checkpoint": NonNullable<Json>,"id": string,"locked_until": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "cursor_checkpoint"?: NonNullable<Json>,"id"?: string,"locked_until"?: string,"updated_at"?: string
+                  }
+                  Update: {
+                    "cursor_checkpoint"?: NonNullable<Json>,"id"?: string,"locked_until"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"memberships": {
                   Row: {
                     "created_at": string,"org_id": string,"role": string,"status": string,"user_id": string

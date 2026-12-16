@@ -16,7 +16,7 @@ import {
   type MeasuredMedia,
   type MediaEntry,
 } from '@/lib/fal/mediaInputs';
-import type { MediaContext } from '@/lib/fal/rateCard';
+import type { MediaContext } from '@/lib/fal/priceGate';
 import { SIGNED_GET_TTL_MS, uploadExpired } from '@/lib/fal/uploads';
 
 export class MediaResolveError extends Error {
