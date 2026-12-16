@@ -6,6 +6,7 @@ import { meterRawUsd } from '@/lib/fal/handleQueue'
 import { creditsFromUsd, MARGIN } from '@/lib/gateway/pricing'
 
 import { HOLD_MULTIPLIER } from './constants'
+import { estimateHiggsfield } from './higgsfieldClient'
 import { orderRoutes, type MediaRouteCandidate } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
 
@@ -44,10 +45,20 @@ export async function quoteMediaModel(opts: {
   let unitPrice = 0
 
   for (const route of routes) {
-    if (route.vendor !== 'fal') {
-      // Higgsfield /estimate wired in B9 — skip until client lands.
+    if (route.vendor === 'higgsfield') {
+      const estimated = await estimateHiggsfield(route.vendor_model_id, opts.args)
+      if (!estimated) continue
+      unit = 'request'
+      unitPrice = estimated.usd
+      candidates.push({
+        vendor: 'higgsfield',
+        vendorModelId: route.vendor_model_id,
+        rawUsd: estimated.usd,
+        exactQuote: true,
+      })
       continue
     }
+
     const pricing = await getEndpointPricing(route.vendor_model_id)
     if (!pricing || !(pricing.unitPrice > 0)) continue
     let rawUsd: number

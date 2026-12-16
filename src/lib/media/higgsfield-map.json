@@ -1,1 +1,50 @@
-[]
+[
+  {
+    "mcp_id": "soul-v2-standard",
+    "rest_model_path": "higgsfield-ai/soul/v2/standard",
+    "kind": "model",
+    "verified_at": null
+  },
+  {
+    "mcp_id": "soul-standard",
+    "rest_model_path": "higgsfield-ai/soul/standard",
+    "kind": "model",
+    "verified_at": null
+  },
+  {
+    "mcp_id": "soul-cinema",
+    "rest_model_path": "higgsfield-ai/soul/cinema",
+    "kind": "model",
+    "verified_at": null
+  },
+  {
+    "mcp_id": "cinema-studio-4",
+    "rest_model_path": "higgsfield/cinema-studio/4.0",
+    "kind": "workflow",
+    "verified_at": null
+  },
+  {
+    "mcp_id": "ads-studio",
+    "rest_model_path": "higgsfield/ads-studio/v1.0",
+    "kind": "workflow",
+    "verified_at": null
+  },
+  {
+    "mcp_id": "marketing-studio-image",
+    "rest_model_path": "marketing-studio/image",
+    "kind": "workflow",
+    "verified_at": null
+  },
+  {
+    "mcp_id": "genjutsu-motion-transfer",
+    "rest_model_path": "higgsfield/genjutsu/motion-transfer/v1.0",
+    "kind": "workflow",
+    "verified_at": null
+  },
+  {
+    "mcp_id": "genjutsu-restyle",
+    "rest_model_path": "higgsfield/genjutsu/restyle/v1.0",
+    "kind": "workflow",
+    "verified_at": null
+  }
+]

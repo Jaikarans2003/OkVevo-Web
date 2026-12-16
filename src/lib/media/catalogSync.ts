@@ -18,6 +18,7 @@ import {
   saveMediaSyncCheckpoint,
 } from './syncLease'
 import { BOOTSTRAP_FAL_ENDPOINTS } from './bootstrapFalEndpoints'
+import { estimateHiggsfield, higgsfieldConfigured } from './higgsfieldClient'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
@@ -156,6 +157,73 @@ async function upsertFalEndpoint(endpoint: string): Promise<'active' | 'hidden'>
   return status
 }
 
+async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active' | 'hidden'> {
+  if (!entry.rest_model_path) return 'hidden'
+  const modelId = entry.mcp_id
+  const estimate = await estimateHiggsfield(entry.rest_model_path)
+  const available = Boolean(estimate && estimate.usd > 0)
+  const status = available ? 'active' : 'hidden'
+  const hiddenReason = available
+    ? null
+    : !higgsfieldConfigured()
+      ? 'hf_keys_missing'
+      : 'estimate_failed'
+
+  await sql`
+    insert into public.media_models (
+      id, display_name, description, type, kind, modes, status, hidden_reason, updated_at
+    ) values (
+      ${modelId},
+      ${modelId.replace(/-/g, ' ')},
+      ${stripMediaVendorNames('')},
+      ${entry.kind === 'workflow' ? 'image' : 'image'},
+      ${entry.kind},
+      ${['text_to_image']},
+      ${status},
+      ${hiddenReason},
+      now()
+    )
+    on conflict (id) do update set
+      kind = excluded.kind,
+      status = excluded.status,
+      hidden_reason = excluded.hidden_reason,
+      updated_at = now()
+  `
+
+  const pricingJson = estimate
+    ? {
+        unit: 'request',
+        unit_price: estimate.usd,
+        currency: 'USD',
+        fetched_at: new Date().toISOString(),
+      }
+    : null
+
+  await sql`
+    insert into public.media_model_routes (
+      model_id, vendor, vendor_model_id, pricing, available, last_checked_at, last_error, updated_at
+    ) values (
+      ${modelId},
+      ${'higgsfield'},
+      ${entry.rest_model_path},
+      ${pricingJson ? JSON.stringify(pricingJson) : null}::jsonb,
+      ${available},
+      now(),
+      ${available ? null : hiddenReason},
+      now()
+    )
+    on conflict (vendor, vendor_model_id) do update set
+      model_id = excluded.model_id,
+      pricing = excluded.pricing,
+      available = excluded.available,
+      last_checked_at = now(),
+      last_error = excluded.last_error,
+      updated_at = now()
+  `
+
+  return status
+}
+
 export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
   const lease = await claimMediaSyncLease()
   if (!lease) {
@@ -163,29 +231,38 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
   }
 
   try {
-    if (!falServerKey()) {
-      return { claimed: true, upserted: 0, hidden: 0, skipped: 'no_fal_key' }
-    }
-
-    const endpoints = bootstrapFalEndpoints()
     let upserted = 0
     let hidden = 0
-    const cursor = { vendor: 'fal', i: 0 }
 
-    for (let i = 0; i < endpoints.length; i++) {
-      if (i > 0 && i % 10 === 0) {
-        await extendMediaSyncLease()
-        cursor.i = i
-        await saveMediaSyncCheckpoint(cursor)
+    if (falServerKey()) {
+      const endpoints = bootstrapFalEndpoints()
+      const cursor = { vendor: 'fal', i: 0 }
+      for (let i = 0; i < endpoints.length; i++) {
+        if (i > 0 && i % 10 === 0) {
+          await extendMediaSyncLease()
+          cursor.i = i
+          await saveMediaSyncCheckpoint(cursor)
+        }
+        const status = await upsertFalEndpoint(endpoints[i]!)
+        if (status === 'active') upserted += 1
+        else hidden += 1
       }
-      const status = await upsertFalEndpoint(endpoints[i]!)
-      if (status === 'active') upserted += 1
-      else hidden += 1
     }
 
-    // Higgsfield: only map entries with rest_model_path (estimate later).
     const hf = loadHiggsfieldMap().filter((e) => e.rest_model_path)
     await saveMediaSyncCheckpoint({ vendor: 'higgsfield', pending: hf.length })
+    if (higgsfieldConfigured()) {
+      for (let i = 0; i < hf.length; i++) {
+        if (i > 0 && i % 5 === 0) await extendMediaSyncLease()
+        const status = await upsertHiggsfieldEntry(hf[i]!)
+        if (status === 'active') upserted += 1
+        else hidden += 1
+      }
+    }
+
+    if (!falServerKey() && !higgsfieldConfigured()) {
+      return { claimed: true, upserted: 0, hidden: 0, skipped: 'no_vendor_keys' }
+    }
 
     if (upserted === 0 && hidden === 0) {
       console.error('media-catalog-sync: 0 models touched')
