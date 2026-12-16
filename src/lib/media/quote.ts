@@ -1,8 +1,9 @@
 /**
  * Live multi-route quote for canonical model ids (B5/B8).
  */
-import { getEndpointPricing } from '@/lib/fal/client'
-import { meterRawUsd } from '@/lib/fal/handleQueue'
+import { estimateFalRequest, estimateHistoricalCost, getEndpointPricing } from '@/lib/fal/client'
+import { quantity } from '@/lib/fal/quantity'
+import { resolveRoutePrice, unitIsUnambiguous } from '@/lib/fal/priceSource'
 import { creditsFromUsd, MARGIN } from '@/lib/gateway/pricing'
 
 import { HOLD_MULTIPLIER } from './constants'
@@ -18,11 +19,6 @@ export type MediaQuoteResult = {
   estimate: boolean
   chosen: { vendor: 'fal' | 'higgsfield'; vendorModelId: string }
   candidates: Array<{ vendor: string; vendorModelId: string; rawUsd: number }>
-}
-
-function unitIsVariable(unit: string): boolean {
-  const u = unit.toLowerCase()
-  return u.includes('token') || u.includes('variable')
 }
 
 export async function quoteMediaModel(opts: {
@@ -55,31 +51,45 @@ export async function quoteMediaModel(opts: {
         vendorModelId: route.vendor_model_id,
         rawUsd: estimated.usd,
         exactQuote: true,
+        certainty: 'exact',
       })
       continue
     }
 
-    const pricing = await getEndpointPricing(route.vendor_model_id)
-    if (!pricing || !(pricing.unitPrice > 0)) continue
-    let rawUsd: number
-    try {
-      rawUsd = await meterRawUsd({
-        endpoint: route.vendor_model_id,
-        unit: pricing.unit,
-        unitPrice: pricing.unitPrice,
-        args: opts.args,
-      })
-    } catch {
-      continue
+    const [estimateUsd, pricing, historicalUsd] = await Promise.all([
+      estimateFalRequest(route.vendor_model_id, opts.args),
+      getEndpointPricing(route.vendor_model_id),
+      estimateHistoricalCost(route.vendor_model_id, 1),
+    ])
+    let qty: number | null = null
+    if (pricing && unitIsUnambiguous(pricing.unit)) {
+      try {
+        qty = quantity({
+          unit: pricing.unit,
+          endpoint: route.vendor_model_id,
+          args: opts.args,
+        })
+      } catch {
+        qty = null
+      }
     }
-    if (!(rawUsd > 0)) continue
-    unit = pricing.unit
-    unitPrice = pricing.unitPrice
+    const resolved = resolveRoutePrice({
+      estimateUsd,
+      unit: pricing?.unit,
+      unitPrice: pricing?.unitPrice,
+      quantity: qty,
+      historicalUsd,
+      manual: null,
+    })
+    if (!resolved) continue
+    unit = resolved.unit
+    unitPrice = pricing?.unitPrice ?? resolved.usd
     candidates.push({
       vendor: 'fal',
       vendorModelId: route.vendor_model_id,
-      rawUsd,
-      exactQuote: !unitIsVariable(pricing.unit),
+      rawUsd: resolved.usd,
+      exactQuote: resolved.certainty === 'exact',
+      certainty: resolved.certainty,
     })
   }
 

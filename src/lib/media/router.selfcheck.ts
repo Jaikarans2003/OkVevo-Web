@@ -19,29 +19,36 @@ const falEst: MediaRouteCandidate = {
   vendorModelId: 'fal-ai/x',
   rawUsd: 0.1,
   exactQuote: false,
+  certainty: 'historical',
 }
 const hfExact: MediaRouteCandidate = {
   vendor: 'higgsfield',
   vendorModelId: 'soul/v1',
   rawUsd: 0.12,
   exactQuote: true,
+  certainty: 'exact',
 }
 
-// Flag false (default): exact HF preferred even if slightly more expensive.
+// Exact beats a cheaper historical quote.
 const ordered = orderRoutes([falEst, hfExact], {
   runId: 'run-a',
   modelId: 'soul',
-  taggedBilling: false,
-})
-assert.equal(ordered[0]?.vendor, 'higgsfield', 'exact quote wins when tagged billing off')
-
-// Flag true: cheapest first.
-const cheapest = orderRoutes([falEst, hfExact], {
-  runId: 'run-b',
-  modelId: 'soul',
   taggedBilling: true,
 })
-assert.equal(cheapest[0]?.vendor, 'fal', 'tagged on → cheapest first')
+assert.equal(ordered[0]?.vendor, 'higgsfield', 'exact certainty wins over cheaper historical')
+
+const falExact: MediaRouteCandidate = {
+  vendor: 'fal',
+  vendorModelId: 'fal-ai/y',
+  rawUsd: 0.05,
+  exactQuote: true,
+  certainty: 'exact',
+}
+const cheapest = orderRoutes([falExact, hfExact], {
+  runId: 'run-b',
+  modelId: 'soul',
+})
+assert.equal(cheapest[0]?.vendor, 'fal', 'same certainty → cheaper first')
 
 // Breaker opens after 3 failures in window.
 resetCircuitBreakers()

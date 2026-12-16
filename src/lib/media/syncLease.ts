@@ -48,9 +48,11 @@ export async function saveMediaSyncCheckpoint(
   checkpoint: unknown,
   db: TxSql | typeof sql = sql
 ): Promise<void> {
+  // Pass a JS object — JSON.stringify + ::jsonb double-encodes a string scalar
+  // and breaks resume (parseCheckpoint then always sees phase=fal,i=0).
   await db`
     update public.media_sync_runs
-       set cursor_checkpoint = ${JSON.stringify(checkpoint ?? {})}::jsonb,
+       set cursor_checkpoint = ${db.json(checkpoint ?? {})},
            updated_at = now()
      where id = ${MEDIA_SYNC_LEASE_ID}
   `

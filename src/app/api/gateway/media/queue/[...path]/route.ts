@@ -41,17 +41,22 @@ async function rewriteToFalEndpoint(segments: string[]): Promise<string[] | null
         vendorModelId: r.vendor_model_id,
         rawUsd: estimated.usd,
         exactQuote: true,
+        certainty: 'exact' as const,
       })
       continue
     }
     const pricing = await getEndpointPricing(r.vendor_model_id)
     const rawUsd = Number(pricing?.unitPrice ?? r.pricing?.unit_price ?? 0)
     if (!(rawUsd > 0)) continue
+    const stored = String(r.pricing?.price_source ?? '')
+    const certainty =
+      stored === 'historical' ? 'historical' : stored === 'manual' ? 'manual' : 'exact'
     candidates.push({
       vendor: 'fal' as const,
       vendorModelId: r.vendor_model_id,
       rawUsd,
-      exactQuote: true,
+      exactQuote: certainty === 'exact',
+      certainty,
     })
   }
   const ordered = orderRoutes(candidates, { runId: modelId, modelId })

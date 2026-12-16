@@ -18,6 +18,10 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 const LAST_KNOWN_GOOD_MS = 60 * 60 * 1000;
 const pricingCache = new Map<string, { at: number; row: PricingRow }>();
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 export async function getEndpointPricing(endpoint: string): Promise<PricingRow | null> {
   const id = endpoint.trim();
   if (!id) return null;
@@ -31,18 +35,30 @@ export async function getEndpointPricing(endpoint: string): Promise<PricingRow |
   if (!key) return stale;
   const url = `https://api.fal.ai/v1/models/pricing?endpoint_id=${encodeURIComponent(id)}`;
   try {
-    const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store' });
-    if (!res.ok) return stale;
-    const body: unknown = await res.json();
-    const row = parseEndpointPricing(body, id);
-    if (!row) {
-      const keys =
-        body && typeof body === 'object' ? Object.keys(body as object).join(',') : typeof body;
-      console.error('fal pricing parse failed', id, keys);
-      return stale;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store' });
+      if (res.status === 429) {
+        const ra = Number(res.headers.get('retry-after'));
+        const wait =
+          Number.isFinite(ra) && ra > 0
+            ? ra * 1000
+            : Math.min(30_000, 500 * 2 ** attempt + Math.random() * 300);
+        await sleep(wait);
+        continue;
+      }
+      if (!res.ok) return stale;
+      const body: unknown = await res.json();
+      const row = parseEndpointPricing(body, id);
+      if (!row) {
+        const keys =
+          body && typeof body === 'object' ? Object.keys(body as object).join(',') : typeof body;
+        console.error('fal pricing parse failed', id, keys);
+        return stale;
+      }
+      pricingCache.set(id, { at: now, row });
+      return row;
     }
-    pricingCache.set(id, { at: now, row });
-    return row;
+    return stale;
   } catch {
     return stale;
   }
@@ -66,6 +82,59 @@ export async function estimateHistoricalCost(
   callQuantity: number
 ): Promise<number | null> {
   return estimateCost(endpoint, 'historical_api_price', { call_quantity: callQuantity });
+}
+
+/**
+ * Request-based estimate (live Fal docs, `items` + input).
+ * Only an exact, complete cost counts. Approximate or unsupported → null
+ * so the caller falls through to unit × quantity.
+ */
+export async function estimateFalRequest(
+  endpoint: string,
+  input: Record<string, unknown>
+): Promise<number | null> {
+  const key = falServerKey();
+  if (!key) return null;
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = await fetch('https://api.fal.ai/v1/models/pricing/estimate?expand=account_pricing', {
+        method: 'POST',
+        headers: falHeaders(key),
+        cache: 'no-store',
+        body: JSON.stringify({
+          items: [{ endpoint_id: endpoint, input }],
+        }),
+      });
+      if (res.status === 429) {
+        const ra = Number(res.headers.get('retry-after'));
+        const wait =
+          Number.isFinite(ra) && ra > 0
+            ? ra * 1000
+            : Math.min(20_000, 400 * 2 ** attempt);
+        await sleep(wait);
+        continue;
+      }
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        confidence?: string;
+        items?: Array<{
+          status?: string;
+          confidence?: string;
+          cost_total?: string | number | null;
+        }>;
+      };
+      const item = body.items?.[0];
+      const confidence = item?.confidence ?? body.confidence;
+      const usd = Number(item?.cost_total);
+      if (item?.status === 'complete' && confidence === 'exact' && Number.isFinite(usd) && usd > 0) {
+        return usd;
+      }
+      return null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 async function estimateCost(

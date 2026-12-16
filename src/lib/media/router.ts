@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 
-import { FAL_TAGGED_BILLING_ENABLED } from './constants'
+export type PriceCertainty = 'exact' | 'historical' | 'manual'
 
 export type MediaRouteCandidate = {
   vendor: 'fal' | 'higgsfield'
@@ -14,6 +14,8 @@ export type MediaRouteCandidate = {
   rawUsd: number
   /** True when quote is exact (fixed unit or Higgsfield /estimate). */
   exactQuote: boolean
+  /** exact > historical > manual, then cheapest. */
+  certainty: PriceCertainty
 }
 
 const BREAKER_FAIL_LIMIT = 3
@@ -72,16 +74,14 @@ export function orderRoutes(
   candidates: MediaRouteCandidate[],
   opts: { runId: string; modelId: string; taggedBilling?: boolean; nowMs?: number }
 ): MediaRouteCandidate[] {
-  const tagged = opts.taggedBilling ?? FAL_TAGGED_BILLING_ENABLED
   const nowMs = opts.nowMs ?? Date.now()
   const open = candidates.filter((c) => !circuitIsOpen(c.vendor, opts.modelId, nowMs))
   if (open.length === 0) return []
 
+  const certaintyRank: Record<PriceCertainty, number> = { exact: 0, historical: 1, manual: 2 }
   const sorted = [...open].sort((a, b) => {
-    if (!tagged) {
-      // Prefer exact quote over estimate-only Fal when flag false (Decision 3).
-      if (a.exactQuote !== b.exactQuote) return a.exactQuote ? -1 : 1
-    }
+    const byCertainty = certaintyRank[a.certainty] - certaintyRank[b.certainty]
+    if (byCertainty !== 0) return byCertainty
     const diff = a.rawUsd - b.rawUsd
     if (Math.abs(diff) / Math.max(a.rawUsd, b.rawUsd, 1e-9) <= 0.01) {
       return seededUnit(opts.runId) < 0.5 ? -1 : 1

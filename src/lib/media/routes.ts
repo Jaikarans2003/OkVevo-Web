@@ -6,7 +6,7 @@ import { sql } from '@/lib/db/client'
 export type DbMediaRoute = {
   vendor: 'fal' | 'higgsfield'
   vendor_model_id: string
-  pricing: { unit?: string; unit_price?: number } | null
+  pricing: { unit?: string; unit_price?: number; price_source?: string } | null
 }
 
 export async function listAvailableRoutes(modelId: string): Promise<DbMediaRoute[]> {

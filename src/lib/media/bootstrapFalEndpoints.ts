@@ -1,5 +1,6 @@
 /**
- * Seed list for media-catalog-sync until Fal paginated discovery lands.
+ * Fallback seed if Fal `/v1/models` discovery fails (rate limit / outage).
+ * Primary path: falDiscover.listFalCommercialImageVideo().
  * Live GET /models/pricing decides available; this is not a price list.
  */
 export const BOOTSTRAP_FAL_ENDPOINTS: readonly string[] = [
