@@ -13,7 +13,6 @@ import {
   insertMediaSettlement,
   markMediaJobTerminal,
 } from '@/lib/media/jobs'
-import { copyVendorOutputToStorage, extractOutputUrls } from '@/lib/media/outputStorage'
 import { verifyHiggsfieldWebhook } from '@/lib/media/verifyHiggsfieldWebhook'
 
 export const runtime = 'nodejs'
@@ -71,7 +70,7 @@ export async function POST(req: NextRequest) {
   }
 
   const credits = ok ? (job.held_credits ?? job.approved_credits ?? 0) : 0
-  // media_jobs.id === gateway hold id — settle ledger + copy outputs.
+  // media_jobs.id === gateway hold id — settleFalJob also copies media-outputs.
   try {
     if (ok) {
       await settleFalJob({
@@ -84,21 +83,6 @@ export async function POST(req: NextRequest) {
     }
   } catch (err) {
     console.error('hf webhook gateway settle failed', job.id, err)
-  }
-
-  if (ok && event.payload) {
-    try {
-      const urls = extractOutputUrls(event.payload)
-      for (let i = 0; i < urls.length; i++) {
-        await copyVendorOutputToStorage({
-          runId: job.run_id,
-          sourceUrl: urls[i]!,
-          index: i,
-        })
-      }
-    } catch (err) {
-      console.error('hf webhook media copy failed', job.id, err)
-    }
   }
 
   await insertMediaSettlement({
