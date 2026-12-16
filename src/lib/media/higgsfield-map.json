@@ -19,32 +19,37 @@
   },
   {
     "mcp_id": "cinema-studio-4",
-    "rest_model_path": "higgsfield/cinema-studio/4.0",
+    "rest_model_path": null,
     "kind": "workflow",
-    "verified_at": null
+    "verified_at": null,
+    "hidden_reason": "estimate returns description pricing, not usd"
   },
   {
     "mcp_id": "ads-studio",
-    "rest_model_path": "higgsfield/ads-studio/v1.0",
+    "rest_model_path": null,
     "kind": "workflow",
-    "verified_at": null
+    "verified_at": null,
+    "hidden_reason": "estimate returns description pricing, not usd"
   },
   {
     "mcp_id": "marketing-studio-image",
-    "rest_model_path": "marketing-studio/image",
+    "rest_model_path": null,
     "kind": "workflow",
-    "verified_at": null
+    "verified_at": null,
+    "hidden_reason": "estimate returns description pricing, not usd"
   },
   {
     "mcp_id": "genjutsu-motion-transfer",
-    "rest_model_path": "higgsfield/genjutsu/motion-transfer/v1.0",
+    "rest_model_path": null,
     "kind": "workflow",
-    "verified_at": null
+    "verified_at": null,
+    "hidden_reason": "estimate HTTP 400 with prompt-only body"
   },
   {
     "mcp_id": "genjutsu-restyle",
-    "rest_model_path": "higgsfield/genjutsu/restyle/v1.0",
+    "rest_model_path": null,
     "kind": "workflow",
-    "verified_at": null
+    "verified_at": null,
+    "hidden_reason": "estimate HTTP 400 with prompt-only body"
   }
 ]
