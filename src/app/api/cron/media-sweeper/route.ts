@@ -1,8 +1,7 @@
 /**
  * Cloud Scheduler every 10 min → POST Authorization: Bearer CRON_SECRET.
  * Open media_jobs older than 15 min: claim finalizing (idempotent vs webhook).
- * Fal poll uses status_url stored on the job payload when present; otherwise
- * leaves the row for the next pass (submit path must stamp status_url).
+ * Fal/HF poll uses status_url on the job payload when present.
  */
 import { NextRequest, NextResponse } from 'next/server'
 
@@ -10,6 +9,7 @@ import { env } from '@/config/env'
 import { falQueueGet } from '@/lib/fal/client'
 import { settleFalJob } from '@/lib/fal/handleQueue'
 import { sql } from '@/lib/db/client'
+import { higgsfieldStatus } from '@/lib/media/higgsfieldClient'
 import {
   claimMediaJobFinalizing,
   insertMediaSettlement,
@@ -26,6 +26,14 @@ function authorized(request: NextRequest): boolean {
 }
 
 type JobPayload = { status_url?: string }
+
+async function rollbackRunning(jobId: string): Promise<void> {
+  await sql`
+    update public.media_jobs
+       set state = 'running', updated_at = now()
+     where id = ${jobId} and state = 'finalizing'
+  `
+}
 
 export async function POST(request: NextRequest) {
   if (!authorized(request)) {
@@ -48,53 +56,62 @@ export async function POST(request: NextRequest) {
       select payload from public.media_jobs where id = ${job.id}
     `
     const statusUrl = rows[0]?.payload?.status_url
-    if (job.vendor === 'fal' && job.vendor_request_id && statusUrl) {
-      try {
+    if (!statusUrl || !job.vendor_request_id) {
+      await rollbackRunning(job.id)
+      skipped += 1
+      continue
+    }
+
+    try {
+      let ok = false
+      let terminal = false
+      let payload: unknown
+
+      if (job.vendor === 'fal') {
         const res = await falQueueGet(statusUrl)
-        const body = (res.json ?? {}) as { status?: string }
-        const falStatus = String(body.status ?? '').toUpperCase()
-        const ok = falStatus === 'COMPLETED' || falStatus === 'OK'
-        const terminal = ok || falStatus === 'FAILED' || falStatus === 'ERROR'
-        if (!terminal) {
-          // Still in flight — roll back to running for another pass.
-          await sql`
-            update public.media_jobs
-               set state = 'running', updated_at = now()
-             where id = ${job.id} and state = 'finalizing'
-          `
-          skipped += 1
-          continue
-        }
-        await settleFalJob({
-          requestId: job.vendor_request_id,
-          ok,
-          payload: res.json,
-        })
-        const credits = ok ? (job.held_credits ?? job.approved_credits ?? 0) : 0
-        await insertMediaSettlement({
-          runId: job.run_id,
-          jobId: job.id,
-          credits,
-          kind: ok ? 'sweeper' : 'sweeper_fail',
-        })
-        await markMediaJobTerminal(job.id, ok ? 'completed' : 'failed', credits)
-        if (ok) settled += 1
-        else failed += 1
-      } catch (err) {
-        console.error('media-sweeper fal poll failed', job.id, err)
-        await sql`
-          update public.media_jobs
-             set state = 'running', updated_at = now()
-           where id = ${job.id} and state = 'finalizing'
-        `
+        payload = res.json
+        const falStatus = String((res.json as { status?: string } | null)?.status ?? '').toUpperCase()
+        ok = falStatus === 'COMPLETED' || falStatus === 'OK'
+        terminal = ok || falStatus === 'FAILED' || falStatus === 'ERROR'
+      } else if (job.vendor === 'higgsfield') {
+        const st = await higgsfieldStatus(statusUrl)
+        payload = st?.json
+        const status = String(st?.status ?? '').toLowerCase()
+        ok = status === 'completed'
+        terminal =
+          ok || status === 'failed' || status === 'nsfw' || status === 'canceled'
+      } else {
+        await rollbackRunning(job.id)
         skipped += 1
+        continue
       }
-    } else {
-      await sql`
-        update public.media_jobs
-           set state = 'running', updated_at = now()
-         where id = ${job.id} and state = 'finalizing'
-      `
+
+      if (!terminal) {
+        await rollbackRunning(job.id)
+        skipped += 1
+        continue
+      }
+
+      // Fal webhook/settle keys on vendor request id (alias). HF stamps hold as media_jobs.id.
+      const settleId = job.vendor === 'higgsfield' ? job.id : job.vendor_request_id
+      await settleFalJob({
+        requestId: settleId,
+        ok,
+        payload: ok ? payload : undefined,
+      })
+      const credits = ok ? (job.held_credits ?? job.approved_credits ?? 0) : 0
+      await insertMediaSettlement({
+        runId: job.run_id,
+        jobId: job.id,
+        credits,
+        kind: ok ? 'sweeper' : 'sweeper_fail',
+      })
+      await markMediaJobTerminal(job.id, ok ? 'completed' : 'failed', credits)
+      if (ok) settled += 1
+      else failed += 1
+    } catch (err) {
+      console.error('media-sweeper poll failed', job.id, job.vendor, err)
+      await rollbackRunning(job.id)
       skipped += 1
     }
   }
