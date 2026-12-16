@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { sql } from '@/lib/db/client'
+import { settleFalJob } from '@/lib/fal/handleQueue'
 import {
   claimMediaJobFinalizing,
   findMediaJobByVendorRequestId,
@@ -70,6 +71,21 @@ export async function POST(req: NextRequest) {
   }
 
   const credits = ok ? (job.held_credits ?? job.approved_credits ?? 0) : 0
+  // media_jobs.id === gateway hold id — settle ledger + copy outputs.
+  try {
+    if (ok) {
+      await settleFalJob({
+        requestId: job.id,
+        ok: true,
+        payload: event.payload,
+      })
+    } else {
+      await settleFalJob({ requestId: job.id, ok: false })
+    }
+  } catch (err) {
+    console.error('hf webhook gateway settle failed', job.id, err)
+  }
+
   if (ok && event.payload) {
     try {
       const urls = extractOutputUrls(event.payload)
