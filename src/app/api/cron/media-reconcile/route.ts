@@ -7,7 +7,9 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { env } from '@/config/env'
 import { sql } from '@/lib/db/client'
+import { falServerKey } from '@/lib/fal/client'
 import { FAL_TAGGED_BILLING_ENABLED } from '@/lib/media/constants'
+import { driftExceedsThreshold, driftPct } from '@/lib/media/reconcileDrift'
 import { sendOpsAlert, utcDay } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 
@@ -39,23 +41,48 @@ export async function POST(request: NextRequest) {
     credits += Number(row.credits ?? 0)
   }
 
-  // Live Fal usage comparison requires FAL billing key + usage API window —
-  // wired when smoke budget is available. Drift alert placeholder when empty.
-  const falUsageUsd: number | null = null
-  let driftPct: number | null = null
-  if (falUsageUsd != null && falUsageUsd > 0) {
-    driftPct = Math.abs(falUsageUsd - ledgerUsd) / falUsageUsd
-    if (driftPct > 0.05) {
-      await sendOpsAlert(
+  let falUsageUsd: number | null = null
+  const key = falServerKey()
+  if (key) {
+    try {
+      const start = `${day}T00:00:00Z`
+      const endDate = new Date(`${day}T00:00:00Z`)
+      endDate.setUTCDate(endDate.getUTCDate() + 1)
+      const end = endDate.toISOString()
+      const res = await fetch(
+        `https://rest.fal.ai/models/usage?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
         {
-          severity: 'HIGH',
-          condition: 'media-cost-drift',
-          id: day,
-          text: `media reconcile drift ${(driftPct * 100).toFixed(1)}% day=${day} ledger=${ledgerUsd} fal=${falUsageUsd}`,
-        },
-        { nowMs, store: alertStore(sql) }
+          headers: { Authorization: `Key ${key}` },
+          signal: AbortSignal.timeout(30_000),
+          cache: 'no-store',
+        }
       )
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as
+          | { cost_total?: number; items?: Array<{ cost_total?: number }> }
+          | null
+        if (typeof json?.cost_total === 'number') {
+          falUsageUsd = json.cost_total
+        } else if (Array.isArray(json?.items)) {
+          falUsageUsd = json.items.reduce((s, it) => s + Number(it.cost_total ?? 0), 0)
+        }
+      }
+    } catch (err) {
+      console.error('media-reconcile fal usage fetch failed', err)
     }
+  }
+
+  const pct = falUsageUsd != null ? driftPct(ledgerUsd, falUsageUsd) : null
+  if (falUsageUsd != null && driftExceedsThreshold(ledgerUsd, falUsageUsd)) {
+    await sendOpsAlert(
+      {
+        severity: 'HIGH',
+        condition: 'media-cost-drift',
+        id: day,
+        text: `media reconcile drift ${((pct ?? 0) * 100).toFixed(1)}% day=${day} ledger=${ledgerUsd} fal=${falUsageUsd}`,
+      },
+      { nowMs, store: alertStore(sql) }
+    )
   }
 
   return NextResponse.json({
@@ -64,7 +91,7 @@ export async function POST(request: NextRequest) {
     ledgerUsd,
     credits,
     falUsageUsd,
-    driftPct,
+    driftPct: pct,
     taggedBilling: FAL_TAGGED_BILLING_ENABLED,
   })
 }

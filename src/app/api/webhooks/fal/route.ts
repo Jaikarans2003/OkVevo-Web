@@ -47,41 +47,60 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  const job = await readGatewayJob(requestId);
-  if (!job) {
+  const falStatus = (event.status ?? '').toUpperCase();
+  const ok = falStatus === 'OK' || falStatus === 'COMPLETED';
+  const failed = falStatus === 'ERROR' || falStatus === 'FAILED';
+  if (!ok && !failed) {
     return NextResponse.json({ ok: true });
   }
 
-  const falStatus = (event.status ?? '').toUpperCase();
-  const ok = falStatus === 'OK';
-  const failed = falStatus === 'ERROR';
-  if (ok) {
-    await settleFalJob({
-      requestId,
-      ok: true,
-      payload: event.payload,
-      metrics: event.metrics,
-    });
-  } else if (failed) {
-    await settleFalJob({ requestId, ok: false });
+  const gatewayJob = await readGatewayJob(requestId);
+  if (gatewayJob) {
+    if (ok) {
+      await settleFalJob({
+        requestId,
+        ok: true,
+        payload: event.payload,
+        metrics: event.metrics,
+      });
+    } else {
+      await settleFalJob({ requestId, ok: false });
+    }
   }
 
-  if (ok || failed) {
-    const mediaJob = await findMediaJobByVendorRequestId('fal', requestId);
-    if (mediaJob?.state === 'running') {
-      const won = await claimMediaJobFinalizing(mediaJob.id);
-      if (won) {
-        const credits = ok
-          ? (mediaJob.held_credits ?? mediaJob.approved_credits ?? 0)
-          : 0;
-        await insertMediaSettlement({
-          runId: mediaJob.run_id,
-          jobId: mediaJob.id,
-          credits,
-          kind: ok ? 'webhook' : 'webhook_fail',
-        });
-        await markMediaJobTerminal(mediaJob.id, ok ? 'completed' : 'failed', credits);
+  // media_jobs settle even when gateway hold is missing (smoke / sweeper race).
+  const mediaJob = await findMediaJobByVendorRequestId('fal', requestId);
+  if (mediaJob?.state === 'running') {
+    const won = await claimMediaJobFinalizing(mediaJob.id);
+    if (won) {
+      const credits = ok
+        ? (mediaJob.held_credits ?? mediaJob.approved_credits ?? 0)
+        : 0;
+      if (ok && event.payload && !gatewayJob) {
+        // Copy outputs when gateway settle did not run.
+        try {
+          const { copyVendorOutputToStorage, extractOutputUrls } = await import(
+            '@/lib/media/outputStorage'
+          );
+          const urls = extractOutputUrls(event.payload);
+          for (let i = 0; i < urls.length; i++) {
+            await copyVendorOutputToStorage({
+              runId: mediaJob.run_id,
+              sourceUrl: urls[i]!,
+              index: i,
+            });
+          }
+        } catch (err) {
+          console.error('fal webhook media copy failed', mediaJob.id, err);
+        }
       }
+      await insertMediaSettlement({
+        runId: mediaJob.run_id,
+        jobId: mediaJob.id,
+        credits,
+        kind: ok ? 'webhook' : 'webhook_fail',
+      });
+      await markMediaJobTerminal(mediaJob.id, ok ? 'completed' : 'failed', credits);
     }
   }
 
