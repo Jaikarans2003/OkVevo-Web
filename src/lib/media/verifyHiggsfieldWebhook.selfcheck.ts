@@ -28,12 +28,21 @@ const bad = verifyHiggsfieldWebhook(
   body
 )
 assert.equal(bad.ok, false)
+if (!bad.ok) assert.equal(bad.status, 401)
 
 const missing = verifyHiggsfieldWebhook(
   { id: null, timestamp: ts, signature: `v1,${sig}` },
   body
 )
 assert.equal(missing.ok, false)
+if (!missing.ok) assert.equal(missing.status, 400)
+
+const unsigned = verifyHiggsfieldWebhook(
+  { id, timestamp: ts, signature: null },
+  body
+)
+assert.equal(unsigned.ok, false)
+if (!unsigned.ok) assert.equal(unsigned.status, 400)
 
 delete process.env.HF_WEBHOOK_SECRET
 const noSecret = verifyHiggsfieldWebhook(

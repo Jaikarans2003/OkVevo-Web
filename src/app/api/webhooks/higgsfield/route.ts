@@ -46,7 +46,15 @@ export async function POST(req: NextRequest) {
   const vendorRequestId = event.request_id?.trim() || ''
   if (!vendorRequestId) return NextResponse.json({ ok: true })
 
-  const job = await findMediaJobByVendorRequestId('higgsfield', vendorRequestId)
+  let job: Awaited<ReturnType<typeof findMediaJobByVendorRequestId>>
+  try {
+    job = await findMediaJobByVendorRequestId('higgsfield', vendorRequestId)
+  } catch (err) {
+    // Fail closed on auth above; ack delivery if registry is not migrated yet
+    // so HF does not retry-storm. Sweeper covers once media_jobs exists.
+    console.error('hf webhook media_jobs lookup failed', err)
+    return NextResponse.json({ ok: true, deferred: true })
+  }
   if (!job) return NextResponse.json({ ok: true })
 
   if (job.state !== 'running') {
