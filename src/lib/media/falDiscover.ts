@@ -29,7 +29,11 @@ export type FalDiscoveredEndpoint = {
   highlighted: boolean
   deprecated: boolean
   licenseType: string
+  /** Bria tools mapped onto image_edit or video_to_video. */
+  modes?: string[]
 }
+
+export type FalOtherEndpoint = Omit<FalDiscoveredEndpoint, 'type' | 'modes'>
 
 type ModelsPage = {
   models?: Array<{
@@ -91,9 +95,33 @@ async function fetchModelsPage(cursor: string | null): Promise<ModelsPage> {
   return {}
 }
 
-/** Full list of commercial image/video inference endpoints (paginated). */
-export async function listFalCommercialImageVideo(): Promise<FalDiscoveredEndpoint[]> {
-  const out: FalDiscoveredEndpoint[] = []
+function listedEndpoint(
+  m: NonNullable<ModelsPage['models']>[number],
+  endpointId: string,
+  cat: string
+): Omit<FalDiscoveredEndpoint, 'type' | 'modes'> {
+  return {
+    endpointId,
+    category: cat,
+    displayName: String(m.metadata?.display_name ?? endpointId),
+    description: String(m.metadata?.description ?? ''),
+    releasedAt: m.metadata?.date ?? null,
+    groupKey: m.metadata?.group?.key ?? null,
+    groupLabel: m.metadata?.group?.label ?? null,
+    tags: Array.isArray(m.metadata?.tags) ? m.metadata.tags : [],
+    highlighted: Boolean(m.metadata?.highlighted),
+    deprecated: Boolean(m.retires_at || m.replacement),
+    licenseType: String(m.metadata?.license_type ?? 'commercial'),
+  }
+}
+
+/** Commercial inference: image/video, plus everything else so audio and text can be excluded. */
+export async function listFalCommercialCatalog(): Promise<{
+  visual: FalDiscoveredEndpoint[]
+  other: FalOtherEndpoint[]
+}> {
+  const visual: FalDiscoveredEndpoint[] = []
+  const other: FalOtherEndpoint[] = []
   let cursor: string | null = null
   for (let page = 0; page < 50; page++) {
     const body = await fetchModelsPage(cursor)
@@ -104,28 +132,19 @@ export async function listFalCommercialImageVideo(): Promise<FalDiscoveredEndpoi
         .trim()
         .toLowerCase()
       if (!endpointId || !cat) continue
-      let type: 'image' | 'video' | null = null
-      if (FAL_IMAGE_CATEGORIES.has(cat)) type = 'image'
-      else if (FAL_VIDEO_CATEGORIES.has(cat)) type = 'video'
-      if (!type) continue
-      out.push({
-        endpointId,
-        category: cat,
-        type,
-        displayName: String(m.metadata?.display_name ?? endpointId),
-        description: String(m.metadata?.description ?? ''),
-        releasedAt: m.metadata?.date ?? null,
-        groupKey: m.metadata?.group?.key ?? null,
-        groupLabel: m.metadata?.group?.label ?? null,
-        tags: Array.isArray(m.metadata?.tags) ? m.metadata.tags : [],
-        highlighted: Boolean(m.metadata?.highlighted),
-        deprecated: Boolean(m.retires_at || m.replacement),
-        licenseType: String(m.metadata?.license_type ?? 'commercial'),
-      })
+      const row = listedEndpoint(m, endpointId, cat)
+      if (FAL_IMAGE_CATEGORIES.has(cat)) visual.push({ ...row, type: 'image' })
+      else if (FAL_VIDEO_CATEGORIES.has(cat)) visual.push({ ...row, type: 'video' })
+      else other.push(row)
     }
     if (!body.has_more || !body.next_cursor) break
     cursor = body.next_cursor
     await sleep(150)
   }
-  return out
+  return { visual, other }
+}
+
+/** Image/video slice. Prefer listFalCommercialCatalog when exclusions matter. */
+export async function listFalCommercialImageVideo(): Promise<FalDiscoveredEndpoint[]> {
+  return (await listFalCommercialCatalog()).visual
 }

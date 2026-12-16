@@ -81,6 +81,7 @@ export async function listMediaModels(opts: {
       ) as pricing
     from public.media_models m
     where m.status = 'active'
+      and m.type in ('image', 'video')
       and exists (
         select 1 from public.media_model_routes r
          where r.model_id = m.id and r.available = true

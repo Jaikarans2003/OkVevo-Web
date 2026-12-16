@@ -23,6 +23,7 @@ import {
   selectCatalog,
   type CatalogCandidate,
 } from '@/lib/fal/catalogPolicy'
+import { briaRoute, briaTool, classifyOutput, readFalRequired } from '@/lib/fal/catalogEligibility'
 
 import {
   claimMediaSyncLease,
@@ -32,7 +33,11 @@ import {
   type SyncLeaseRow,
 } from './syncLease'
 import { BOOTSTRAP_FAL_ENDPOINTS } from './bootstrapFalEndpoints'
-import { listFalCommercialImageVideo, type FalDiscoveredEndpoint } from './falDiscover'
+import {
+  listFalCommercialCatalog,
+  type FalDiscoveredEndpoint,
+  type FalOtherEndpoint,
+} from './falDiscover'
 import { estimateHiggsfield, higgsfieldConfigured } from './higgsfieldClient'
 import {
   canonicalModelIdFromFalEndpoint,
@@ -140,7 +145,7 @@ function sleep(ms: number): Promise<void> {
 
 async function upsertFalEndpoint(
   endpoint: string,
-  discovered?: Pick<FalDiscoveredEndpoint, 'type' | 'displayName' | 'description'>
+  discovered?: Pick<FalDiscoveredEndpoint, 'type' | 'displayName' | 'description' | 'modes'>
 ): Promise<'active' | 'hidden'> {
   const modelId = canonicalModelIdFromFalEndpoint(endpoint)
   const typeResolved: 'image' | 'video' =
@@ -149,7 +154,7 @@ async function upsertFalEndpoint(
   const display =
     discovered?.displayName?.trim() || modelId.replace(/-/g, ' ')
   const description = stripMediaVendorNames(discovered?.description ?? '')
-  const modes = inferModes(endpoint, typeResolved)
+  const modes = discovered?.modes?.length ? discovered.modes : inferModes(endpoint, typeResolved)
   const args = referenceArgs(typeResolved)
   const [estimateUsd, pricing, historicalUsd, manual] = await Promise.all([
     estimateFalRequest(endpoint, args),
@@ -325,24 +330,103 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
   return status
 }
 
-async function falEndpointList(): Promise<FalDiscoveredEndpoint[]> {
-  const discovered = await listFalCommercialImageVideo()
-  if (discovered.length > 0) return discovered
+async function upsertHiddenFal(
+  ep: Pick<FalDiscoveredEndpoint, 'endpointId' | 'type' | 'displayName' | 'description'>,
+  reason: string,
+  modes: string[]
+): Promise<void> {
+  const modelId = canonicalModelIdFromFalEndpoint(ep.endpointId)
+  const display = ep.displayName?.trim() || modelId.replace(/-/g, ' ')
+  const description = stripMediaVendorNames(ep.description ?? '')
+  await sql`
+    insert into public.media_models (
+      id, display_name, description, type, kind, modes, status, hidden_reason, updated_at
+    ) values (
+      ${modelId},
+      ${display},
+      ${description},
+      ${ep.type},
+      ${'model'},
+      ${modes},
+      ${'hidden'},
+      ${reason},
+      now()
+    )
+    on conflict (id) do update set
+      display_name = excluded.display_name,
+      description = excluded.description,
+      type = excluded.type,
+      modes = excluded.modes,
+      status = 'hidden',
+      hidden_reason = excluded.hidden_reason,
+      updated_at = now()
+  `
+  await sql`
+    insert into public.media_model_routes (
+      model_id, vendor, vendor_model_id, pricing, available, last_checked_at, last_error, updated_at
+    ) values (
+      ${modelId},
+      ${'fal'},
+      ${ep.endpointId},
+      ${null},
+      ${false},
+      now(),
+      ${reason},
+      now()
+    )
+    on conflict (vendor, vendor_model_id) do update set
+      model_id = excluded.model_id,
+      pricing = null,
+      available = false,
+      last_checked_at = now(),
+      last_error = excluded.last_error,
+      updated_at = now()
+  `
+}
+
+/** Hide a row that already exists. Does not insert audio or text models. */
+async function hideExistingFal(endpoint: string, reason: string): Promise<void> {
+  await sql`
+    update public.media_models m
+       set status = 'hidden', hidden_reason = ${reason}, updated_at = now()
+     where m.id in (
+       select r.model_id from public.media_model_routes r
+        where r.vendor = 'fal' and r.vendor_model_id = ${endpoint}
+     )
+  `
+  await sql`
+    update public.media_model_routes
+       set available = false, last_error = ${reason}, updated_at = now()
+     where vendor = 'fal' and vendor_model_id = ${endpoint}
+  `
+}
+
+async function falEndpointList(): Promise<{
+  visual: FalDiscoveredEndpoint[]
+  other: FalOtherEndpoint[]
+}> {
+  const listed = await listFalCommercialCatalog()
+  if (listed.visual.length > 0) return listed
   // Fallback seed if discovery fails (rate limit / key).
-  return BOOTSTRAP_FAL_ENDPOINTS.map((endpointId) => ({
-    endpointId,
-    category: '',
-    type: /video|veo|pixverse|kling|seedance|ltx/i.test(endpointId) ? ('video' as const) : ('image' as const),
-    displayName: endpointId,
-    description: '',
-    releasedAt: null,
-    groupKey: null,
-    groupLabel: null,
-    tags: [],
-    highlighted: false,
-    deprecated: false,
-    licenseType: 'commercial',
-  }))
+  return {
+    visual: BOOTSTRAP_FAL_ENDPOINTS.map((endpointId) => ({
+      endpointId,
+      category: '',
+      type: /video|veo|pixverse|kling|seedance|ltx/i.test(endpointId)
+        ? ('video' as const)
+        : ('image' as const),
+      displayName: endpointId,
+      description: '',
+      releasedAt: null,
+      groupKey: null,
+      groupLabel: null,
+      tags: [],
+      highlighted: false,
+      deprecated: false,
+      licenseType: 'commercial',
+    })),
+    other: [],
+  }
 }
 
 /** Re-price routes hidden only because quantity.ts rejected the unit. */
@@ -389,30 +473,62 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         const policy = await loadCatalogPolicy()
         const discovered = await falEndpointList()
         const makerSet = new Set(policy.makers)
-        const included: FalDiscoveredEndpoint[] = []
-        const outside: FalDiscoveredEndpoint[] = []
-        for (const ep of discovered) {
-          if (ep.licenseType && ep.licenseType !== 'commercial') continue
-          const maker = matchMaker({
+        const makerSignals = (ep: {
+          endpointId: string
+          displayName: string
+          groupLabel: string | null
+          tags: string[]
+        }) =>
+          matchMaker({
             endpointId: ep.endpointId,
             displayName: ep.displayName,
-            groupLabel: ep.groupLabel,
+            groupLabel: ep.groupLabel ?? undefined,
             tags: ep.tags,
           })
+        const inPolicy = (ep: {
+          endpointId: string
+          displayName: string
+          groupLabel: string | null
+          tags: string[]
+          releasedAt: string | null
+        }) => {
+          const maker = makerSignals(ep)
           const listed = Boolean(maker && (makerSet.size === 0 || makerSet.has(maker)))
-          const fresh = isNewRelease(ep.releasedAt, policy.newReleaseDays)
-          if (listed || fresh) included.push(ep)
+          return listed || isNewRelease(ep.releasedAt, policy.newReleaseDays)
+        }
+        const included: FalDiscoveredEndpoint[] = []
+        const outside: FalDiscoveredEndpoint[] = []
+        const excluded: Array<{ endpointId: string; reason: string; category: string }> = []
+        for (const ep of discovered.visual) {
+          if (ep.licenseType && ep.licenseType !== 'commercial') continue
+          const gate = ep.category
+            ? classifyOutput(ep.endpointId, ep.category)
+            : { action: 'price' as const, type: ep.type }
+          if (gate.action === 'hide') {
+            if (!inPolicy(ep)) continue
+            excluded.push({ endpointId: ep.endpointId, reason: gate.reason, category: ep.category })
+            if (gate.type) {
+              await upsertHiddenFal(ep, gate.reason, inferModes(ep.endpointId, gate.type))
+              hidden += 1
+            } else {
+              await hideExistingFal(ep.endpointId, gate.reason)
+            }
+            continue
+          }
+          if (inPolicy(ep)) included.push(ep)
           else outside.push(ep)
+        }
+        for (const ep of discovered.other) {
+          if (!inPolicy(ep)) continue
+          const gate = classifyOutput(ep.endpointId, ep.category)
+          const reason = gate.action === 'hide' ? gate.reason : 'unsupported_output_type'
+          excluded.push({ endpointId: ep.endpointId, reason, category: ep.category })
+          await hideExistingFal(ep.endpointId, reason)
         }
         const candidates: CatalogCandidate[] = included.map((ep) => ({
           endpointId: ep.endpointId,
           displayName: ep.displayName,
-          maker: matchMaker({
-            endpointId: ep.endpointId,
-            displayName: ep.displayName,
-            groupLabel: ep.groupLabel,
-            tags: ep.tags,
-          }),
+          maker: makerSignals(ep),
           releasedAt: ep.releasedAt,
           groupKey: ep.groupKey,
           deprecated: ep.deprecated,
@@ -421,7 +537,33 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         }))
         const pick = selectCatalog(candidates, policy.maxModels)
         const keep = new Set(pick.kept.map((k) => k.endpointId))
-        endpoints = included.filter((ep) => keep.has(ep.endpointId))
+        const kept = included.filter((ep) => keep.has(ep.endpointId))
+        const priced: FalDiscoveredEndpoint[] = []
+        for (const ep of kept) {
+          if (!briaTool(ep.endpointId)) {
+            priced.push(ep)
+            continue
+          }
+          const required = await readFalRequired(ep.endpointId)
+          const decision = briaRoute(ep.endpointId, ep.category, required)
+          if (!decision || decision.activate) {
+            priced.push(decision?.activate ? { ...ep, type: decision.type, modes: decision.modes } : ep)
+          } else {
+            excluded.push({
+              endpointId: ep.endpointId,
+              reason: decision.reason,
+              category: ep.category,
+            })
+            await upsertHiddenFal(
+              { ...ep, type: ep.type },
+              decision.reason,
+              inferModes(ep.endpointId, ep.type)
+            )
+            hidden += 1
+          }
+          await sleep(80)
+        }
+        endpoints = priced
         const proposed = proposeAdditions(
           outside.map((ep) => ({
             endpointId: ep.endpointId,
@@ -439,6 +581,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
              set last_report = ${sql.json({
                dropped: pick.dropped,
                proposed,
+               excluded,
                included: endpoints.length,
                at: new Date().toISOString(),
              })},
@@ -447,6 +590,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         `
         await saveMediaSyncCheckpoint({ phase: 'fal', i: 0, endpoints })
         await extendMediaSyncLease()
+        cp = { phase: 'fal', i: 0, endpoints }
       }
       const start = cp.i
       const end = Math.min(endpoints.length, start + FAL_SYNC_CHUNK)
