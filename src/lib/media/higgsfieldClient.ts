@@ -2,24 +2,56 @@
  * Higgsfield REST client (docs.higgsfield.ai).
  * Auth: Authorization: Key KEY_ID:KEY_SECRET
  * Estimate: POST /estimate/{rest_model_path} → { usd: "0.094" }
+ *
+ * Store ID and Secret as separate Secret Manager values. Never paste the
+ * combined "id:secret" string into HF_API_KEY_SECRET (that doubles the ID).
  */
 const HF_BASE = 'https://api.higgsfield.ai'
 
-function higgsfieldCreds(): { id: string; secret: string } | null {
-  const id = (process.env.HF_API_KEY_ID ?? '').trim().replace(/^["']|["']$/g, '')
-  const secret = (process.env.HF_API_KEY_SECRET ?? '').trim().replace(/^["']|["']$/g, '')
-  if (!id || !secret) return null
+export class HiggsfieldConfigError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'HiggsfieldConfigError'
+  }
+}
+
+function stripQuotes(v: string): string {
+  return v.trim().replace(/^["']|["']$/g, '')
+}
+
+function higgsfieldCreds(): { id: string; secret: string } {
+  const id = stripQuotes(process.env.HF_API_KEY_ID ?? '')
+  const secret = stripQuotes(process.env.HF_API_KEY_SECRET ?? '')
+  if (!id || !secret) {
+    throw new HiggsfieldConfigError(
+      'HF_API_KEY_ID and HF_API_KEY_SECRET must both be set (separate Secret Manager values)'
+    )
+  }
+  if (secret.includes(':')) {
+    throw new HiggsfieldConfigError(
+      'HF_API_KEY_SECRET looks like a combined id:secret key — store only the secret part (after the colon). HF_API_KEY_ID holds the id.'
+    )
+  }
+  if (id.includes(':')) {
+    throw new HiggsfieldConfigError(
+      'HF_API_KEY_ID must be the key id only — not the combined id:secret string'
+    )
+  }
   return { id, secret }
 }
 
-export function higgsfieldAuthHeader(): string | null {
+export function higgsfieldAuthHeader(): string {
   const c = higgsfieldCreds()
-  if (!c) return null
   return `Key ${c.id}:${c.secret}`
 }
 
 export function higgsfieldConfigured(): boolean {
-  return Boolean(higgsfieldCreds())
+  try {
+    higgsfieldCreds()
+    return true
+  } catch {
+    return false
+  }
 }
 
 export type HiggsfieldEstimate = { usd: number }
@@ -33,40 +65,33 @@ export async function estimateHiggsfieldDetailed(
   restModelPath: string,
   body: Record<string, unknown> = { prompt: 'estimate' }
 ): Promise<HiggsfieldEstimateResult> {
-  const creds = higgsfieldCreds()
-  if (!creds) return { ok: false, status: 0, reason: 'unconfigured' }
-  const path = restModelPath.replace(/^\//, '')
-  const attempts: Array<Record<string, string>> = [
-    {
-      Authorization: `Key ${creds.id}:${creds.secret}`,
-      'Content-Type': 'application/json',
-    },
-    // Legacy headers (docs still accept these).
-    {
-      'hf-api-key': creds.id,
-      'hf-secret': creds.secret,
-      'Content-Type': 'application/json',
-    },
-  ]
-  let res: Response | null = null
-  let lastStatus = 0
+  let auth: string
   try {
-    for (const headers of attempts) {
-      res = await fetch(`${HF_BASE}/estimate/${path}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(20_000),
-        cache: 'no-store',
-      })
-      lastStatus = res.status
-      if (res.ok || res.status !== 401) break
+    auth = higgsfieldAuthHeader()
+  } catch (err) {
+    if (err instanceof HiggsfieldConfigError) {
+      return { ok: false, status: 0, reason: err.message }
     }
+    throw err
+  }
+  const path = restModelPath.replace(/^\//, '')
+  let res: Response
+  try {
+    res = await fetch(`${HF_BASE}/estimate/${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: auth,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+      cache: 'no-store',
+    })
   } catch {
     return { ok: false, status: 0, reason: 'network' }
   }
-  if (!res || !res.ok) {
-    return { ok: false, status: lastStatus, reason: 'http' }
+  if (!res.ok) {
+    return { ok: false, status: res.status, reason: 'http' }
   }
   const json = (await res.json().catch(() => null)) as { usd?: string | number } | null
   const usd = Number(json?.usd)
@@ -93,8 +118,12 @@ export async function submitHiggsfield(
   status_url: string
   cancel_url: string
 } | null> {
-  const auth = higgsfieldAuthHeader()
-  if (!auth) return null
+  let auth: string
+  try {
+    auth = higgsfieldAuthHeader()
+  } catch {
+    return null
+  }
   const path = restModelPath.replace(/^\//, '')
   const res = await fetch(`${HF_BASE}/${path}`, {
     method: 'POST',
@@ -124,8 +153,12 @@ export async function higgsfieldStatus(statusUrl: string): Promise<{
   status: string
   json: unknown
 } | null> {
-  const auth = higgsfieldAuthHeader()
-  if (!auth) return null
+  let auth: string
+  try {
+    auth = higgsfieldAuthHeader()
+  } catch {
+    return null
+  }
   const res = await fetch(statusUrl, {
     headers: { Authorization: auth },
     signal: AbortSignal.timeout(20_000),
