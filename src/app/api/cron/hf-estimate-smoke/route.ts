@@ -1,12 +1,13 @@
 /**
- * One-shot Higgsfield /estimate smoke (counts toward $5 HF cap).
+ * Higgsfield /estimate on every higgsfield-map.json entry (free; no generation).
  * POST Authorization: Bearer CRON_SECRET
- * Returns only { ok, usd } — never echoes credentials.
+ * Returns per-entry { mcp_id, ok, usd | reason } — never echoes credentials.
  */
 import { NextRequest, NextResponse } from 'next/server'
 
 import { env } from '@/config/env'
 import { estimateHiggsfieldDetailed, higgsfieldConfigured } from '@/lib/media/higgsfieldClient'
+import higgsfieldMap from '@/lib/media/higgsfield-map.json'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -28,26 +29,19 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const estimated = await estimateHiggsfieldDetailed('higgsfield-ai/soul/v2/standard', {
-    prompt: 'OkVevo estimate smoke',
-  })
-  if (!estimated.ok) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'estimate_failed',
-        reason: estimated.reason,
-        vendorStatus: estimated.status,
-        path: 'higgsfield-ai/soul/v2/standard',
-        keyIdLen: (process.env.HF_API_KEY_ID ?? '').trim().length,
-        keySecretLen: (process.env.HF_API_KEY_SECRET ?? '').trim().length,
-      },
-      { status: 502 }
-    )
-  }
-  return NextResponse.json({
-    ok: true,
-    usd: estimated.usd,
-    path: 'higgsfield-ai/soul/v2/standard',
-  })
+  const results = await Promise.all(
+    higgsfieldMap.map(async (entry) => {
+      if (!entry.rest_model_path) {
+        return { mcp_id: entry.mcp_id, ok: false, reason: entry.hidden_reason ?? 'no_rest_path' }
+      }
+      const estimated = await estimateHiggsfieldDetailed(entry.rest_model_path, {
+        prompt: 'OkVevo estimate smoke',
+      })
+      return estimated.ok
+        ? { mcp_id: entry.mcp_id, ok: true, usd: estimated.usd }
+        : { mcp_id: entry.mcp_id, ok: false, reason: estimated.reason, vendorStatus: estimated.status }
+    })
+  )
+  const failures = results.filter((r) => !r.ok)
+  return NextResponse.json({ ok: failures.length === 0, results, failures })
 }

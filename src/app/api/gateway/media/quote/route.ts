@@ -15,7 +15,7 @@ function jsonError(status: number, message: string) {
 
 /**
  * Read-only credit quote for canonical model ids (B8).
- * NEVER reserves or debits. Shape compatible with /api/fal/quote.
+ * NEVER reserves or debits. `credits` = the hold: one number, no range.
  */
 export async function POST(request: NextRequest) {
   const token = gatewayIdToken(request)
@@ -55,13 +55,9 @@ export async function POST(request: NextRequest) {
 
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS).toISOString()
   return NextResponse.json({
-    credits: quoted.credits,
-    unit: quoted.unit,
-    unitPrice: quoted.unitPrice,
+    credits: quoted.holdCredits,
     snapshotId: randomUUID(),
     expiresAt,
-    estimate: quoted.estimate,
     model: quoted.modelId,
-    chosen: quoted.chosen,
   })
 }

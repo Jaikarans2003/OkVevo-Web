@@ -61,7 +61,7 @@ try {
   }
 
   for (let i = 0; i < 20; i++) {
-    const rows = await sql`select state, settled_credits from public.media_jobs where id = ${jobId}`
+    const rows = await sql`select state, settled_price_credits from public.media_jobs where id = ${jobId}`
     console.log(`job_poll_${i}`, JSON.stringify(rows[0]))
     if (rows[0]?.state === 'completed' || rows[0]?.state === 'failed') {
       console.log('e2e_fal_webhook_settle=ok')

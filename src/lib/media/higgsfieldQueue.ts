@@ -9,7 +9,6 @@ import { env } from '@/config/env'
 import { sql } from '@/lib/db/client'
 import { getJob } from '@/lib/db/wallet'
 import { auth } from '@/lib/firebase-admin'
-import { creditsFromUsd, MARGIN } from '@/lib/gateway/pricing'
 import { gatewayIdToken } from '@/lib/gateway/auth'
 import {
   commitFalSubmitted,
@@ -30,9 +29,9 @@ import { QueueFullError } from '@/lib/fal/falQueue'
 import { clientRequestHash } from '@/lib/fal/idempotency'
 import { MAX_JOB_CREDITS, submitPriceGate } from '@/lib/fal/priceGate'
 
-import { estimateHiggsfield, submitHiggsfield } from './higgsfieldClient'
+import { submitHiggsfield } from './higgsfieldClient'
 import { insertMediaJobRunning } from './jobs'
-import { quoteMediaModel } from './quote'
+import { mediaQuoteSnapshot, type MediaQuoteResult } from './quote'
 
 function jsonError(status: number, message: string) {
   return NextResponse.json({ error: { message } }, { status })
@@ -40,12 +39,10 @@ function jsonError(status: number, message: string) {
 
 export async function handleHiggsfieldMediaSubmit(
   request: NextRequest,
-  opts: {
-    modelId: string
-    restModelPath: string
-    body: Record<string, unknown>
-  }
+  opts: { quote: MediaQuoteResult; body: Record<string, unknown> }
 ): Promise<Response> {
+  const modelId = opts.quote.modelId
+  const restModelPath = opts.quote.chosen.vendorModelId
   const token = gatewayIdToken(request)
   if (!token) return jsonError(401, 'invalid_token')
   let uid: string
@@ -74,10 +71,8 @@ export async function handleHiggsfieldMediaSubmit(
         ? args.approvedCredits
         : null
 
-  const estimated = await estimateHiggsfield(opts.restModelPath, args)
-  if (!estimated) return jsonError(502, 'Higgsfield pricing unavailable')
-  const rawUsd = estimated.usd
-  const creditQuote = creditsFromUsd(rawUsd * MARGIN).credits
+  const snapshot = mediaQuoteSnapshot(opts.quote)
+  const creditQuote = opts.quote.holdCredits
   if (!(creditQuote > 0)) return jsonError(400, 'unpriced Higgsfield request')
   if (creditQuote > MAX_JOB_CREDITS) {
     return jsonError(400, `job exceeds MAX_JOB_CREDITS (${MAX_JOB_CREDITS})`)
@@ -90,14 +85,14 @@ export async function handleHiggsfieldMediaSubmit(
     return jsonError(400, 'approved_credits is required')
   }
 
-  const bodyHash = clientRequestHash(`hf:${opts.restModelPath}`, args)
+  const bodyHash = clientRequestHash(`hf:${restModelPath}`, args)
   const peeked = await peekFalRun(uid, runId, bodyHash)
   if (peeked.action === 'conflict') return jsonError(409, 'idempotency conflict')
   if (peeked.action === 'replay' && peeked.holdId) {
     return NextResponse.json({
       request_id: peeked.falRequestId || peeked.holdId,
       status: 'IN_PROGRESS',
-      status_url: `${env.siteUrl}/api/gateway/media/queue/${opts.modelId}/requests/${peeked.holdId}/status`,
+      status_url: `${env.siteUrl}/api/gateway/media/queue/${modelId}/requests/${peeked.holdId}/status`,
     })
   }
 
@@ -113,11 +108,11 @@ export async function handleHiggsfieldMediaSubmit(
       email,
       emailVerified,
       extra: {
-        endpoint: opts.restModelPath,
-        requestedModel: opts.modelId,
+        endpoint: restModelPath,
+        requestedModel: modelId,
         falBody: args,
-        reservedFalUsd: rawUsd * MARGIN,
-        mediaVendor: 'higgsfield',
+        priceSnapshot: snapshot,
+        reservedFalUsd: snapshot.rawUsd,
       },
     })
   } catch (err) {
@@ -137,7 +132,7 @@ export async function handleHiggsfieldMediaSubmit(
     return NextResponse.json({
       request_id: holdId,
       status: 'IN_QUEUE',
-      status_url: `${env.siteUrl}/api/gateway/media/queue/${opts.modelId}/requests/${holdId}/status`,
+      status_url: `${env.siteUrl}/api/gateway/media/queue/${modelId}/requests/${holdId}/status`,
     })
   }
 
@@ -146,11 +141,11 @@ export async function handleHiggsfieldMediaSubmit(
     return NextResponse.json({
       request_id: holdId,
       status: 'IN_QUEUE',
-      status_url: `${env.siteUrl}/api/gateway/media/queue/${opts.modelId}/requests/${holdId}/status`,
+      status_url: `${env.siteUrl}/api/gateway/media/queue/${modelId}/requests/${holdId}/status`,
     })
   }
 
-  const submitted = await submitHiggsfield(opts.restModelPath, args)
+  const submitted = await submitHiggsfield(restModelPath, args)
   if (!submitted) {
     await releaseCredits(holdId, {
       from: ['dispatching'],
@@ -187,15 +182,16 @@ export async function handleHiggsfieldMediaSubmit(
         runId,
         userId: uid,
         billingAccountId,
-        modelId: opts.modelId,
+        modelId,
         vendor: 'higgsfield',
         vendorRequestId: submitted.request_id,
         approvedCredits: creditQuote,
         heldCredits: creditQuote,
+        quote: snapshot.media,
         payload: {
           status_url: submitted.status_url,
           cancel_url: submitted.cancel_url,
-          endpoint: opts.restModelPath,
+          endpoint: restModelPath,
         },
       })
     }
@@ -207,32 +203,9 @@ export async function handleHiggsfieldMediaSubmit(
     request_id: holdId,
     vendor_request_id: submitted.request_id,
     status: 'IN_QUEUE',
-    status_url: `${env.siteUrl}/api/gateway/media/queue/${opts.modelId}/requests/${holdId}/status`,
+    status_url: `${env.siteUrl}/api/gateway/media/queue/${modelId}/requests/${holdId}/status`,
     cancel_url: submitted.cancel_url,
     id: holdId || randomUUID(),
   })
 }
 
-/** When quote prefers Higgsfield, submit via HF; otherwise null (caller uses Fal). */
-export async function tryHiggsfieldMediaQueue(
-  request: NextRequest,
-  modelOrEndpoint: string,
-  body: Record<string, unknown>
-): Promise<Response | null> {
-  const runId =
-    (typeof body.run_id === 'string' && body.run_id.trim()) ||
-    (typeof body.runId === 'string' && body.runId.trim()) ||
-    randomUUID()
-  const quoted = await quoteMediaModel({
-    modelOrEndpoint,
-    args: body,
-    runId,
-  })
-  if ('error' in quoted) return null
-  if (quoted.chosen.vendor !== 'higgsfield') return null
-  return handleHiggsfieldMediaSubmit(request, {
-    modelId: quoted.modelId,
-    restModelPath: quoted.chosen.vendorModelId,
-    body: { ...body, run_id: runId },
-  })
-}

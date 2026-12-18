@@ -6,8 +6,7 @@ import { readGatewayJob } from '@/lib/gateway/debit';
 import {
   claimMediaJobFinalizing,
   findMediaJobByVendorRequestId,
-  insertMediaSettlement,
-  markMediaJobTerminal,
+  finishMediaJob,
 } from '@/lib/media/jobs';
 
 export const runtime = 'nodejs';
@@ -73,9 +72,6 @@ export async function POST(req: NextRequest) {
   if (mediaJob?.state === 'running') {
     const won = await claimMediaJobFinalizing(mediaJob.id);
     if (won) {
-      const credits = ok
-        ? (mediaJob.held_credits ?? mediaJob.approved_credits ?? 0)
-        : 0;
       if (ok && event.payload && !gatewayJob) {
         // Copy outputs when gateway settle did not run.
         try {
@@ -94,13 +90,7 @@ export async function POST(req: NextRequest) {
           console.error('fal webhook media copy failed', mediaJob.id, err);
         }
       }
-      await insertMediaSettlement({
-        runId: mediaJob.run_id,
-        jobId: mediaJob.id,
-        credits,
-        kind: ok ? 'webhook' : 'webhook_fail',
-      });
-      await markMediaJobTerminal(mediaJob.id, ok ? 'completed' : 'failed', credits);
+      await finishMediaJob(mediaJob, ok, ok ? 'webhook' : 'webhook_fail');
     }
   }
 

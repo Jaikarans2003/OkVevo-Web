@@ -32,13 +32,29 @@ export type MediaContext = {
 
 export const EMPTY_MEDIA: MediaContext = { videos: [], audios: [], images: [] }
 
+/** Media route quote fields carried from submit to media_jobs and capture. */
+export type MediaQuoteSnapshot = {
+  modelId: string
+  vendor: 'fal' | 'higgsfield'
+  tierKey: string
+  vendorCostUsd: number
+  costSource: string
+  costRowId: string | null
+  settingsRowId: string
+  promotionId: string | null
+  percentOffApplied: number
+  priceCredits: number
+  holdCredits: number
+}
+
 export type PriceSnapshot = {
   endpoint: string
   unit: string
   unitPrice: number
-  source: 'live'
+  source: 'live' | 'media_quote'
   fetchedAt: string
   rawUsd: number
+  media?: MediaQuoteSnapshot
 }
 
 /** Notional margin from credits charged (1000 credits = $1) vs Fal USD. */

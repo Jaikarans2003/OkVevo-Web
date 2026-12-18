@@ -82,6 +82,7 @@ export function matchMaker(signals: MakerSignals): string | null {
   if (/pixverse/.test(id) || /pixverse/.test(text)) return 'PixVerse'
   if (/bria/.test(id) || /\bbria\b/.test(text)) return 'Bria'
   if (/mureka/.test(id) || /mureka/.test(text)) return 'Mureka'
+  if (/recraft/.test(id) || /\brecraft\b/.test(text)) return 'Recraft'
   return null
 }
 

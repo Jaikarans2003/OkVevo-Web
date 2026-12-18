@@ -2,18 +2,10 @@
  * Incremental media catalog sync (B2).
  * Lease-locked; Fal commercial image/video via /v1/models + live pricing.
  * Higgsfield rows from higgsfield-map.json + /estimate.
- * Fail-closed: active only if priced + unit meterable via quantity.ts.
+ * Fail-closed: active only if resolve_media_price prices it (live, else stored cost).
  */
-import { estimateFalRequest, estimateHistoricalCost, falServerKey, getEndpointPricing } from '@/lib/fal/client'
+import { falServerKey } from '@/lib/fal/client'
 import { sql } from '@/lib/db/client'
-import { quantity } from '@/lib/fal/quantity'
-import {
-  priceMismatch,
-  referenceArgs,
-  resolveRoutePrice,
-  unitIsUnambiguous,
-  type ManualPrice,
-} from '@/lib/fal/priceSource'
 import {
   DEFAULT_MAX_MODELS,
   DEFAULT_NEW_RELEASE_DAYS,
@@ -38,7 +30,8 @@ import {
   type FalDiscoveredEndpoint,
   type FalOtherEndpoint,
 } from './falDiscover'
-import { estimateHiggsfield, higgsfieldConfigured } from './higgsfieldClient'
+import { higgsfieldConfigured } from './higgsfieldClient'
+import { liveRouteCost, referenceArgs, resolveMediaPrice, type RoutePrice } from './mediaPrice'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
@@ -109,17 +102,15 @@ function inferModes(endpoint: string, type: 'image' | 'video'): string[] {
   return [type === 'video' ? 'text_to_video' : 'text_to_image']
 }
 
-async function loadManualPrice(modelId: string): Promise<ManualPrice | null> {
-  const rows = await sql<{ patch: unknown }[]>`
-    select patch from public.media_model_overrides where model_id = ${modelId}
-  `
-  const patch = rows[0]?.patch
-  const raw =
-    patch && typeof patch === 'object' && 'price_override' in patch
-      ? (patch as { price_override?: ManualPrice }).price_override
-      : null
-  if (!raw || !(raw.unitPrice > 0) || !raw.unit) return null
-  return raw
+/** Reference-job snapshot on the route row (display only; charges re-resolve). */
+function routePricingJson(price: RoutePrice) {
+  return {
+    currency: 'USD',
+    fetched_at: new Date().toISOString(),
+    cost_source: price.costSource,
+    reference_cost_usd: price.vendorCostUsd,
+    reference_price_credits: price.priceCredits,
+  }
 }
 
 async function loadCatalogPolicy(): Promise<{ newReleaseDays: number; maxModels: number; makers: string[] }> {
@@ -155,39 +146,11 @@ async function upsertFalEndpoint(
     discovered?.displayName?.trim() || modelId.replace(/-/g, ' ')
   const description = stripMediaVendorNames(discovered?.description ?? '')
   const modes = discovered?.modes?.length ? discovered.modes : inferModes(endpoint, typeResolved)
-  const args = referenceArgs(typeResolved)
-  const [estimateUsd, pricing, historicalUsd, manual] = await Promise.all([
-    estimateFalRequest(endpoint, args),
-    getEndpointPricing(endpoint),
-    estimateHistoricalCost(endpoint, 1),
-    loadManualPrice(modelId),
-  ])
-  let qty: number | null = null
-  if (pricing && unitIsUnambiguous(pricing.unit)) {
-    try {
-      qty = quantity({ unit: pricing.unit, endpoint, args })
-    } catch {
-      qty = null
-    }
-  }
-  const resolved = resolveRoutePrice({
-    estimateUsd,
-    unit: pricing?.unit,
-    unitPrice: pricing?.unitPrice,
-    quantity: qty,
-    historicalUsd,
-    manual,
-  })
-  const mismatch = Boolean(
-    resolved && historicalUsd && historicalUsd > 0 && priceMismatch(resolved.usd, historicalUsd)
-  )
-  const available = Boolean(resolved) && !mismatch
+  const live = await liveRouteCost('fal', endpoint, referenceArgs(typeResolved))
+  const price = await resolveMediaPrice({ vendor: 'fal', vendorModelId: endpoint, tierKey: 'default', live })
+  const available = Boolean(price)
   const status = available ? 'active' : 'hidden'
-  const hiddenReason = available
-    ? null
-    : mismatch
-      ? 'price_mismatch'
-      : 'needs_price'
+  const hiddenReason = available ? null : 'needs_price'
 
   await sql`
     insert into public.media_models (
@@ -213,26 +176,7 @@ async function upsertFalEndpoint(
       updated_at = now()
   `
 
-  const pricingJson = resolved
-    ? {
-        unit: resolved.unit,
-        unit_price: pricing?.unitPrice ?? resolved.usd,
-        currency: 'USD',
-        fetched_at: new Date().toISOString(),
-        price_source: resolved.source,
-        certainty: resolved.certainty,
-        reference_usd: resolved.usd,
-        historical_usd: historicalUsd,
-      }
-    : pricing
-      ? {
-          unit: pricing.unit,
-          unit_price: pricing.unitPrice,
-          currency: 'USD',
-          fetched_at: new Date().toISOString(),
-          historical_usd: historicalUsd,
-        }
-      : null
+  const pricingJson = price ? routePricingJson(price) : null
 
   await sql`
     insert into public.media_model_routes (
@@ -261,10 +205,16 @@ async function upsertFalEndpoint(
 
 async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active' | 'hidden'> {
   const modelId = entry.mcp_id
-  const estimate = entry.rest_model_path
-    ? await estimateHiggsfield(entry.rest_model_path)
+  const path = entry.rest_model_path
+  const price = path
+    ? await resolveMediaPrice({
+        vendor: 'higgsfield',
+        vendorModelId: path,
+        tierKey: 'default',
+        live: await liveRouteCost('higgsfield', path, { prompt: 'estimate' }),
+      })
     : null
-  const available = Boolean(estimate && estimate.usd > 0)
+  const available = Boolean(price)
   const status = available ? 'active' : 'hidden'
   const hiddenReason = available ? null : 'needs_price'
 
@@ -289,17 +239,7 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
       updated_at = now()
   `
 
-  const pricingJson = estimate
-    ? {
-        unit: 'request',
-        unit_price: estimate.usd,
-        currency: 'USD',
-        fetched_at: new Date().toISOString(),
-        price_source: 'estimate',
-        certainty: 'exact',
-        reference_usd: estimate.usd,
-      }
-    : null
+  const pricingJson = price ? routePricingJson(price) : null
 
   if (!entry.rest_model_path) {
     return status
@@ -592,6 +532,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         await extendMediaSyncLease()
         cp = { phase: 'fal', i: 0, endpoints }
       }
+      if (!endpoints) throw new Error('fal checkpoint has no endpoints')
       const start = cp.i
       const end = Math.min(endpoints.length, start + FAL_SYNC_CHUNK)
       for (let i = start; i < end; i++) {

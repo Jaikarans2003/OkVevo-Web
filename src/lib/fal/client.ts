@@ -84,25 +84,63 @@ export async function estimateHistoricalCost(
   return estimateCost(endpoint, 'historical_api_price', { call_quantity: callQuantity });
 }
 
+export type FalItemEstimate = {
+  /** Public price after any promotion every account gets (cost_total). */
+  costUsd: number;
+  /** List price before discounts (cost_subtotal). */
+  listUsd: number;
+  percentDiscount: number;
+  confidence: 'exact' | 'approximate';
+};
+
+type FalEstimateItem = {
+  status?: string;
+  confidence?: string;
+  error?: unknown;
+  cost_subtotal?: string | number | null;
+  percent_discount?: string | number | null;
+  cost_total?: string | number | null;
+};
+
+/** One `items` entry → cost, or null when Fal cannot fully price it. */
+export function parseFalItemEstimate(
+  item: FalEstimateItem | undefined,
+  topConfidence?: string
+): FalItemEstimate | null {
+  if (!item || item.status !== 'complete' || item.error) return null;
+  const confidence = item.confidence ?? topConfidence;
+  if (confidence !== 'exact' && confidence !== 'approximate') return null;
+  const costUsd = Number(item.cost_total);
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return null;
+  const listUsd = Number(item.cost_subtotal);
+  const pct = Number(item.percent_discount);
+  return {
+    costUsd,
+    listUsd: Number.isFinite(listUsd) && listUsd >= costUsd ? listUsd : costUsd,
+    percentDiscount: Number.isFinite(pct) ? pct : 0,
+    confidence,
+  };
+}
+
 /**
- * Request-based estimate (live Fal docs, `items` + input).
- * Only an exact, complete cost counts. Approximate or unsupported → null
- * so the caller falls through to unit × quantity.
+ * Request-based estimate (`items` form, 1–20 requests per call) at public
+ * pricing — no `expand=account_pricing`. Approximate (token-billed) estimates
+ * are accepted; partial / unavailable / not_supported → null for that item.
  */
-export async function estimateFalRequest(
-  endpoint: string,
-  input: Record<string, unknown>
-): Promise<number | null> {
+export async function estimateFalItems(
+  items: Array<{ endpoint: string; input: Record<string, unknown> }>
+): Promise<Array<FalItemEstimate | null>> {
+  const empty = items.map(() => null);
   const key = falServerKey();
-  if (!key) return null;
+  if (!key || items.length === 0) return empty;
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
-      const res = await fetch('https://api.fal.ai/v1/models/pricing/estimate?expand=account_pricing', {
+      const res = await fetch('https://api.fal.ai/v1/models/pricing/estimate', {
         method: 'POST',
         headers: falHeaders(key),
         cache: 'no-store',
         body: JSON.stringify({
-          items: [{ endpoint_id: endpoint, input }],
+          items: items.map((i) => ({ endpoint_id: i.endpoint, input: i.input })),
         }),
       });
       if (res.status === 429) {
@@ -110,30 +148,22 @@ export async function estimateFalRequest(
         const wait =
           Number.isFinite(ra) && ra > 0
             ? ra * 1000
-            : Math.min(20_000, 400 * 2 ** attempt);
+            : Math.min(20_000, 400 * 2 ** attempt + Math.random() * 300);
         await sleep(wait);
         continue;
       }
-      if (!res.ok) return null;
+      if (!res.ok) return empty;
       const body = (await res.json()) as {
         confidence?: string;
-        items?: Array<{
-          status?: string;
-          confidence?: string;
-          cost_total?: string | number | null;
-        }>;
+        items?: Array<FalEstimateItem & { index?: number }>;
       };
-      const item = body.items?.[0];
-      const confidence = item?.confidence ?? body.confidence;
-      const usd = Number(item?.cost_total);
-      if (item?.status === 'complete' && confidence === 'exact' && Number.isFinite(usd) && usd > 0) {
-        return usd;
-      }
-      return null;
+      return items.map((_, i) =>
+        parseFalItemEstimate(body.items?.find((it) => it.index === i) ?? body.items?.[i], body.confidence)
+      );
     }
-    return null;
+    return empty;
   } catch {
-    return null;
+    return empty;
   }
 }
 

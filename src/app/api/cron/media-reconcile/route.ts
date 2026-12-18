@@ -1,15 +1,19 @@
 /**
- * Daily Fal usage vs ledger drift (Decision 9). Tagged true-up only when
- * FAL_TAGGED_BILLING_ENABLED. Scaffold: aggregates media_settlements fal_usd
- * for the previous UTC day and alerts when ops wiring compares to Fal usage.
+ * Daily Fal usage vs ledger drift (Decision 9): aggregates media_settlements
+ * fal_usd for the previous UTC day. Also flags manual costs older than 30
+ * days and lists every manual_estimate row (r6). No tagged true-up.
  */
 import { NextRequest, NextResponse } from 'next/server'
 
 import { env } from '@/config/env'
 import { sql } from '@/lib/db/client'
 import { falServerKey } from '@/lib/fal/client'
-import { FAL_TAGGED_BILLING_ENABLED } from '@/lib/media/constants'
-import { driftExceedsThreshold, driftPct } from '@/lib/media/reconcileDrift'
+import {
+  driftExceedsThreshold,
+  driftPct,
+  manualCostReport,
+  type ManualCostRow,
+} from '@/lib/media/reconcileDrift'
 import { sendOpsAlert, utcDay } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 
@@ -85,6 +89,26 @@ export async function POST(request: NextRequest) {
     )
   }
 
+  const manual = manualCostReport(
+    await sql<ManualCostRow[]>`
+      select vendor, model_path, tier_key, cost_usd::float8 as cost_usd, source, valid_from
+        from public.media_vendor_cost_overrides
+       where valid_to is null
+       order by vendor, model_path, tier_key
+    `,
+    nowMs
+  )
+  for (const [condition, list, what] of [
+    ['media-manual-cost-stale', manual.stale, 'manual costs older than 30 days'],
+    ['media-manual-estimate', manual.estimates, 'manual_estimate costs to replace with exact prices'],
+  ] as const) {
+    if (list.length === 0) continue
+    await sendOpsAlert(
+      { severity: 'INFO', condition, id: day, text: `${list.length} ${what}: ${list.join('; ')}` },
+      { nowMs, store: alertStore(sql) }
+    )
+  }
+
   return NextResponse.json({
     ok: true,
     day,
@@ -92,6 +116,7 @@ export async function POST(request: NextRequest) {
     credits,
     falUsageUsd,
     driftPct: pct,
-    taggedBilling: FAL_TAGGED_BILLING_ENABLED,
+    staleManual: manual.stale,
+    manualEstimates: manual.estimates,
   })
 }

@@ -1,20 +1,17 @@
 /**
- * Route selection for media jobs (B5).
- * Preference while FAL_TAGGED_BILLING_ENABLED=false: exact quote (HF) over Fal estimate.
- * Tie within 1% → RNG seeded by run_id.
+ * Route selection for media jobs (B5, r6 Decision 3).
+ * Price certainty first (live estimate > manual > manual_estimate), then
+ * cheapest credits. Tie within 1% → RNG seeded by run_id.
  */
 import { createHash } from 'node:crypto'
 
-export type PriceCertainty = 'exact' | 'historical' | 'manual'
+export type PriceCertainty = 'live' | 'manual' | 'manual_estimate'
 
 export type MediaRouteCandidate = {
   vendor: 'fal' | 'higgsfield'
   vendorModelId: string
-  /** Vendor raw USD for this request (before margin). */
-  rawUsd: number
-  /** True when quote is exact (fixed unit or Higgsfield /estimate). */
-  exactQuote: boolean
-  /** exact > historical > manual, then cheapest. */
+  /** Credits this route would charge (resolve_media_price). */
+  priceCredits: number
   certainty: PriceCertainty
 }
 
@@ -72,18 +69,18 @@ function seededUnit(runId: string): number {
  */
 export function orderRoutes(
   candidates: MediaRouteCandidate[],
-  opts: { runId: string; modelId: string; taggedBilling?: boolean; nowMs?: number }
+  opts: { runId: string; modelId: string; nowMs?: number }
 ): MediaRouteCandidate[] {
   const nowMs = opts.nowMs ?? Date.now()
   const open = candidates.filter((c) => !circuitIsOpen(c.vendor, opts.modelId, nowMs))
   if (open.length === 0) return []
 
-  const certaintyRank: Record<PriceCertainty, number> = { exact: 0, historical: 1, manual: 2 }
+  const certaintyRank: Record<PriceCertainty, number> = { live: 0, manual: 1, manual_estimate: 2 }
   const sorted = [...open].sort((a, b) => {
     const byCertainty = certaintyRank[a.certainty] - certaintyRank[b.certainty]
     if (byCertainty !== 0) return byCertainty
-    const diff = a.rawUsd - b.rawUsd
-    if (Math.abs(diff) / Math.max(a.rawUsd, b.rawUsd, 1e-9) <= 0.01) {
+    const diff = a.priceCredits - b.priceCredits
+    if (Math.abs(diff) / Math.max(a.priceCredits, b.priceCredits, 1e-9) <= 0.01) {
       return seededUnit(opts.runId) < 0.5 ? -1 : 1
     }
     return diff

@@ -16,6 +16,7 @@ import {
   insertMediaJobRunning,
   resolveModelIdForVendor,
 } from '@/lib/media/jobs';
+import { mediaQuoteSnapshot, type MediaQuoteResult } from '@/lib/media/quote';
 import {
   classifyFalSubmitError,
   estimateUnitPriceCost,
@@ -208,51 +209,74 @@ export async function settleFalJob(opts: {
   const unitPrice = job.unitPrice ?? 0;
   const args = job.submitArgs ?? {};
   let actual = job.estimatedCredits;
+  const mediaQuote = (job.priceSnapshot as PriceSnapshot | undefined)?.media;
   try {
-    const rawUsd = await meterRawUsd({
-      endpoint,
-      unit,
-      unitPrice,
-      args,
-      payload: opts.payload,
-      metrics: opts.metrics,
-      media: job.media,
-      snapshot: job.priceSnapshot as PriceSnapshot | undefined,
-    });
-    actual = Math.min(creditsFromUsd(rawUsd).credits, job.estimatedCredits);
-    if (creditsFromUsd(rawUsd).credits > job.estimatedCredits) {
-      // Formula landed above the reserve: the user is never charged more
-      // than approved — OkVevo absorbs the difference and flags it.
-      const day = utcDay(Date.now());
-      await sendOpsAlert(
-        {
-          severity: 'HIGH',
-          condition: 'fal-over-reserve',
-          id: opts.requestId,
-          text: `settle formula ${creditsFromUsd(rawUsd).credits} credits exceeds reserve ${job.estimatedCredits} on ${endpoint}; absorbed`,
-        },
-        { nowMs: Date.now(), store: alertStore(sql) }
-      );
-      await sql`
-        insert into spend_daily (day, over_reserve_events) values (${day}, 1)
-        on conflict (day) do update set over_reserve_events = spend_daily.over_reserve_events + 1
-      `;
-    }
-    await reconcileCredits({
-      requestId,
-      actualCredits: actual,
-      provider: 'fal',
-      model: endpoint,
-      costUsd: creditsFromUsd(rawUsd).costUsd,
-      priceUsd: rawUsd,
-    });
-    await patchGatewayJob(requestId, {
-      settledAt: new Date(),
-      settledCredits: actual,
-      settledFalUsd: rawUsd,
-    });
-    if (opts.payload !== undefined) {
-      await indexPayloadMedia(endpoint, opts.payload, args, job.uid, requestId);
+    if (mediaQuote) {
+      // Fal: provisional charge = hold; the capture job books the final from
+      // billing-events. Higgsfield: its live quote is final now.
+      const final = mediaQuote.vendor === 'higgsfield';
+      if (final) actual = Math.min(mediaQuote.priceCredits, job.estimatedCredits);
+      await reconcileCredits({
+        requestId,
+        actualCredits: actual,
+        provider: 'fal',
+        model: endpoint,
+        priceUsd: mediaQuote.vendorCostUsd,
+      });
+      await patchGatewayJob(requestId, {
+        settledAt: new Date(),
+        settledCredits: actual,
+        ...(final ? { captured: true, capturedAt: new Date() } : {}),
+      });
+      if (opts.payload !== undefined) {
+        await indexPayloadMedia(endpoint, opts.payload, args, job.uid, requestId);
+      }
+    } else {
+      const rawUsd = await meterRawUsd({
+        endpoint,
+        unit,
+        unitPrice,
+        args,
+        payload: opts.payload,
+        metrics: opts.metrics,
+        media: job.media,
+        snapshot: job.priceSnapshot as PriceSnapshot | undefined,
+      });
+      actual = Math.min(creditsFromUsd(rawUsd).credits, job.estimatedCredits);
+      if (creditsFromUsd(rawUsd).credits > job.estimatedCredits) {
+        // Formula landed above the reserve: the user is never charged more
+        // than approved — OkVevo absorbs the difference and flags it.
+        const day = utcDay(Date.now());
+        await sendOpsAlert(
+          {
+            severity: 'HIGH',
+            condition: 'fal-over-reserve',
+            id: opts.requestId,
+            text: `settle formula ${creditsFromUsd(rawUsd).credits} credits exceeds reserve ${job.estimatedCredits} on ${endpoint}; absorbed`,
+          },
+          { nowMs: Date.now(), store: alertStore(sql) }
+        );
+        await sql`
+          insert into spend_daily (day, over_reserve_events) values (${day}, 1)
+          on conflict (day) do update set over_reserve_events = spend_daily.over_reserve_events + 1
+        `;
+      }
+      await reconcileCredits({
+        requestId,
+        actualCredits: actual,
+        provider: 'fal',
+        model: endpoint,
+        costUsd: creditsFromUsd(rawUsd).costUsd,
+        priceUsd: rawUsd,
+      });
+      await patchGatewayJob(requestId, {
+        settledAt: new Date(),
+        settledCredits: actual,
+        settledFalUsd: rawUsd,
+      });
+      if (opts.payload !== undefined) {
+        await indexPayloadMedia(endpoint, opts.payload, args, job.uid, requestId);
+      }
     }
   } catch (err) {
     if (err instanceof QuantityError) {
@@ -513,7 +537,8 @@ async function submitReservedHold(
       return { ok: false, status: 499, message: 'cancelled' };
     }
     try {
-      const modelId = await resolveModelIdForVendor('fal', endpoint);
+      const quote = (job.priceSnapshot as PriceSnapshot | undefined)?.media;
+      const modelId = quote?.modelId ?? (await resolveModelIdForVendor('fal', endpoint));
       const jobRow = await getJob(sql, holdId);
       const billingAccountId =
         typeof jobRow?.billingAccountId === 'string' ? jobRow.billingAccountId : null;
@@ -530,6 +555,7 @@ async function submitReservedHold(
             typeof job.estimatedCredits === 'number' ? job.estimatedCredits : null,
           heldCredits:
             typeof job.estimatedCredits === 'number' ? job.estimatedCredits : null,
+          quote,
           payload: {
             status_url: submitted.status_url,
             cancel_url: submitted.cancel_url,
@@ -732,16 +758,17 @@ async function handleSubmit(
   spendCtx: {
     orgPublicId: string | null;
     endCustomerRef: string | null;
-  }
+  },
+  mediaQuote?: MediaQuoteResult
 ): Promise<Response> {
-  if (!(await isMeterableEndpoint(endpoint))) {
+  if (!mediaQuote && !(await isMeterableEndpoint(endpoint))) {
     return jsonError(400, `Fal endpoint is not meterable on the OkVevo gateway: ${endpoint}`);
   }
   if (!falServerKey()) {
     return jsonError(500, 'FAL_KEY missing');
   }
-  const pricing = await getEndpointPricing(endpoint);
-  if (!pricing) {
+  const pricing = mediaQuote ? null : await getEndpointPricing(endpoint);
+  if (!mediaQuote && !pricing) {
     return jsonError(502, 'Fal pricing unavailable');
   }
   const args = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
@@ -844,7 +871,11 @@ async function handleSubmit(
   let rawUsd = 0;
   let snapshot: PriceSnapshot | undefined;
   let estimated = 0;
-  if (!skipLimits) {
+  if (!skipLimits && mediaQuote) {
+    snapshot = mediaQuoteSnapshot(mediaQuote);
+    rawUsd = snapshot.rawUsd;
+    estimated = mediaQuote.holdCredits;
+  } else if (!skipLimits && pricing) {
     try {
       rawUsd = await meterRawUsd({
         endpoint,
@@ -866,6 +897,8 @@ async function handleSubmit(
       return jsonError(400, msg);
     }
     estimated = creditsFromUsd(rawUsd).credits;
+  }
+  if (!skipLimits) {
     if (!(rawUsd > 0) || estimated <= 0) {
       return jsonError(400, 'unpriced Fal request — estimate is not a positive price');
     }
@@ -1154,7 +1187,8 @@ export async function handleCancel(uid: string, requestId: string): Promise<Resp
 
 export async function handleFalQueue(
   request: NextRequest,
-  path: string[]
+  path: string[],
+  mediaQuote?: MediaQuoteResult
 ): Promise<Response> {
   const uid = await uidFromRequest(request);
   if (!uid) {
@@ -1178,10 +1212,16 @@ export async function handleFalQueue(
       } catch {
         return jsonError(400, 'invalid json');
       }
-      return await handleSubmit(uid, parsed.endpoint, body, {
-        orgPublicId: orgPublicIdFromRequest(request),
-        endCustomerRef: endCustomerRefFromRequest(request),
-      });
+      return await handleSubmit(
+        uid,
+        parsed.endpoint,
+        body,
+        {
+          orgPublicId: orgPublicIdFromRequest(request),
+          endCustomerRef: endCustomerRefFromRequest(request),
+        },
+        mediaQuote
+      );
     }
 
     if (parsed.kind === 'status' && request.method === 'GET') {

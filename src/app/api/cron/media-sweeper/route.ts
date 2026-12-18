@@ -12,9 +12,8 @@ import { sql } from '@/lib/db/client'
 import { higgsfieldStatus } from '@/lib/media/higgsfieldClient'
 import {
   claimMediaJobFinalizing,
-  insertMediaSettlement,
+  finishMediaJob,
   listStaleOpenMediaJobs,
-  markMediaJobTerminal,
 } from '@/lib/media/jobs'
 
 export const runtime = 'nodejs'
@@ -99,14 +98,7 @@ export async function POST(request: NextRequest) {
         ok,
         payload: ok ? payload : undefined,
       })
-      const credits = ok ? (job.held_credits ?? job.approved_credits ?? 0) : 0
-      await insertMediaSettlement({
-        runId: job.run_id,
-        jobId: job.id,
-        credits,
-        kind: ok ? 'sweeper' : 'sweeper_fail',
-      })
-      await markMediaJobTerminal(job.id, ok ? 'completed' : 'failed', credits)
+      await finishMediaJob(job, ok, ok ? 'sweeper' : 'sweeper_fail')
       if (ok) settled += 1
       else failed += 1
     } catch (err) {

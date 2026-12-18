@@ -10,8 +10,7 @@ import { settleFalJob } from '@/lib/fal/handleQueue'
 import {
   claimMediaJobFinalizing,
   findMediaJobByVendorRequestId,
-  insertMediaSettlement,
-  markMediaJobTerminal,
+  finishMediaJob,
 } from '@/lib/media/jobs'
 import { verifyHiggsfieldWebhook } from '@/lib/media/verifyHiggsfieldWebhook'
 
@@ -77,7 +76,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true })
   }
 
-  const credits = ok ? (job.held_credits ?? job.approved_credits ?? 0) : 0
   // media_jobs.id === gateway hold id — settleFalJob also copies media-outputs.
   try {
     if (ok) {
@@ -93,12 +91,6 @@ export async function POST(req: NextRequest) {
     console.error('hf webhook gateway settle failed', job.id, err)
   }
 
-  await insertMediaSettlement({
-    runId: job.run_id,
-    jobId: job.id,
-    credits,
-    kind: ok ? 'webhook' : `webhook_${status}`,
-  })
-  await markMediaJobTerminal(job.id, ok ? 'completed' : 'failed', credits)
+  await finishMediaJob(job, ok, ok ? 'webhook' : `webhook_${status}`)
   return NextResponse.json({ ok: true })
 }

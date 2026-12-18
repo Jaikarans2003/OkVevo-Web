@@ -65,10 +65,10 @@ const rows = await sql`
 `
 assert.equal(Number(rows[0]?.credits), 100)
 
-await markMediaJobTerminal(jobId, 'completed', 100)
-const job = await sql`select state, settled_credits from public.media_jobs where id = ${jobId}`
+await markMediaJobTerminal(jobId, 'completed', 100, 'final')
+const job = await sql`select state, settled_price_credits from public.media_jobs where id = ${jobId}`
 assert.equal(job[0]?.state, 'completed')
-assert.equal(Number(job[0]?.settled_credits), 100)
+assert.equal(Number(job[0]?.settled_price_credits), 100)
 
 await sql`delete from public.media_settlements where run_id = ${runId}`
 await sql`delete from public.media_jobs where id = ${jobId}`

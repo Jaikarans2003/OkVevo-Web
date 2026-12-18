@@ -1,5 +1,5 @@
 /**
- * Router preference + breaker (B5).
+ * Router preference + breaker (B5, r6 Decision 3).
  * Run: npx tsx src/lib/media/router.selfcheck.ts
  */
 import assert from 'node:assert/strict'
@@ -14,40 +14,31 @@ import {
 
 resetCircuitBreakers()
 
-const falEst: MediaRouteCandidate = {
+const falManual: MediaRouteCandidate = {
   vendor: 'fal',
   vendorModelId: 'fal-ai/x',
-  rawUsd: 0.1,
-  exactQuote: false,
-  certainty: 'historical',
+  priceCredits: 100,
+  certainty: 'manual',
 }
-const hfExact: MediaRouteCandidate = {
+const hfLive: MediaRouteCandidate = {
   vendor: 'higgsfield',
   vendorModelId: 'soul/v1',
-  rawUsd: 0.12,
-  exactQuote: true,
-  certainty: 'exact',
+  priceCredits: 120,
+  certainty: 'live',
 }
 
-// Exact beats a cheaper historical quote.
-const ordered = orderRoutes([falEst, hfExact], {
-  runId: 'run-a',
-  modelId: 'soul',
-  taggedBilling: true,
-})
-assert.equal(ordered[0]?.vendor, 'higgsfield', 'exact certainty wins over cheaper historical')
+const ordered = orderRoutes([falManual, hfLive], { runId: 'run-a', modelId: 'soul' })
+assert.equal(ordered[0]?.vendor, 'higgsfield', 'live estimate wins over a cheaper manual cost')
 
-const falExact: MediaRouteCandidate = {
-  vendor: 'fal',
-  vendorModelId: 'fal-ai/y',
-  rawUsd: 0.05,
-  exactQuote: true,
-  certainty: 'exact',
-}
-const cheapest = orderRoutes([falExact, hfExact], {
-  runId: 'run-b',
-  modelId: 'soul',
-})
+const estimate: MediaRouteCandidate = { ...falManual, priceCredits: 50, certainty: 'manual_estimate' }
+assert.equal(
+  orderRoutes([estimate, falManual], { runId: 'run-a', modelId: 'x' })[0]?.certainty,
+  'manual',
+  'manual beats manual_estimate'
+)
+
+const falLive: MediaRouteCandidate = { vendor: 'fal', vendorModelId: 'fal-ai/y', priceCredits: 50, certainty: 'live' }
+const cheapest = orderRoutes([falLive, hfLive], { runId: 'run-b', modelId: 'soul' })
 assert.equal(cheapest[0]?.vendor, 'fal', 'same certainty → cheaper first')
 
 // Breaker opens after 3 failures in window.
@@ -58,12 +49,7 @@ assert.equal(circuitIsOpen('fal', 'm1', 3_000), false)
 recordRouteFailure('fal', 'm1', 3_000)
 assert.equal(circuitIsOpen('fal', 'm1', 3_100), true)
 
-const filtered = orderRoutes([falEst], {
-  runId: 'run-c',
-  modelId: 'm1',
-  taggedBilling: true,
-  nowMs: 3_100,
-})
+const filtered = orderRoutes([falManual], { runId: 'run-c', modelId: 'm1', nowMs: 3_100 })
 assert.equal(filtered.length, 0, 'open breaker excludes route')
 
 console.log('router.selfcheck: ok')

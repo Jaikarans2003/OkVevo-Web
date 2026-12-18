@@ -1,0 +1,48 @@
+/**
+ * Tier, reference scale, and Fal items-estimate parsing (r6 Decisions 2, 17).
+ * Run: npx tsx src/lib/media/mediaPrice.selfcheck.ts
+ */
+import assert from 'node:assert/strict'
+
+import { parseFalItemEstimate } from '@/lib/fal/client'
+
+import { referenceScale, tierKeyFor } from './mediaPrice'
+
+assert.equal(tierKeyFor({ resolution: '1080P' }), 'resolution=1080p')
+assert.equal(tierKeyFor({ resolution: '' }), 'default')
+assert.equal(tierKeyFor({}), 'default')
+assert.equal(
+  tierKeyFor({ resolution: '720p', generate_audio: true, quality: 'High', prompt: 'x' }),
+  'generate_audio=true,quality=high,resolution=720p'
+)
+assert.equal(tierKeyFor({ audio: 'https://x/a.mp3' }), 'default', 'audio URLs are inputs, not tiers')
+
+assert.equal(referenceScale('video', { duration: '10' }), 2)
+assert.equal(referenceScale('video', { duration: '5s' }), 1)
+assert.equal(referenceScale('video', {}), 1)
+assert.equal(referenceScale('image', { num_images: 4 }), 4)
+assert.equal(referenceScale('image', { num_images: 0 }), 1)
+assert.equal(referenceScale('image', {}), 1)
+
+assert.deepEqual(
+  parseFalItemEstimate({
+    status: 'complete',
+    confidence: 'exact',
+    cost_subtotal: '0.50',
+    percent_discount: '50',
+    cost_total: '0.25',
+  }),
+  { costUsd: 0.25, listUsd: 0.5, percentDiscount: 50, confidence: 'exact' }
+)
+assert.equal(
+  parseFalItemEstimate({ status: 'complete', confidence: 'approximate', cost_total: 0.1 })?.listUsd,
+  0.1,
+  'approximate accepted; list falls back to cost'
+)
+assert.equal(parseFalItemEstimate({ status: 'partial', confidence: 'exact', cost_total: 1 }), null)
+assert.equal(parseFalItemEstimate({ status: 'complete', confidence: 'unavailable', cost_total: 1 }), null)
+assert.equal(parseFalItemEstimate({ status: 'complete', confidence: 'exact', cost_total: '0' }), null)
+assert.equal(parseFalItemEstimate({ status: 'complete', error: 'not_supported', cost_total: 1 }, 'exact'), null)
+assert.equal(parseFalItemEstimate(undefined), null)
+
+console.log('mediaPrice.selfcheck: ok')

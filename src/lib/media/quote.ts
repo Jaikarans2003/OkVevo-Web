@@ -1,24 +1,58 @@
 /**
- * Live multi-route quote for canonical model ids (B5/B8).
+ * Multi-route quote for canonical model ids (B5/B8, r6 Decisions 2–3).
+ * Each route: live per-job estimate → manual cost → hidden, priced by
+ * resolve_media_price. Hold = highest candidate quote (Q3); one number.
  */
-import { estimateFalRequest, estimateHistoricalCost, getEndpointPricing } from '@/lib/fal/client'
-import { quantity } from '@/lib/fal/quantity'
-import { resolveRoutePrice, unitIsUnambiguous } from '@/lib/fal/priceSource'
-import { creditsFromUsd, MARGIN } from '@/lib/gateway/pricing'
+import { sql } from '@/lib/db/client'
+import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
-import { HOLD_MULTIPLIER } from './constants'
-import { estimateHiggsfield } from './higgsfieldClient'
-import { orderRoutes, type MediaRouteCandidate } from './router'
+import {
+  liveRouteCost,
+  referenceScale,
+  resolveMediaPrice,
+  tierKeyFor,
+  type RoutePrice,
+} from './mediaPrice'
+import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
 
 export type MediaQuoteResult = {
   modelId: string
-  credits: number | { low: number; high: number }
-  unit: string
-  unitPrice: number
-  estimate: boolean
-  chosen: { vendor: 'fal' | 'higgsfield'; vendorModelId: string }
-  candidates: Array<{ vendor: string; vendorModelId: string; rawUsd: number }>
+  /** Approval number = hold = highest candidate-route quote. */
+  holdCredits: number
+  chosen: RoutePrice
+  /** Ordered by certainty, then cheapest (attempt order). */
+  candidates: RoutePrice[]
+}
+
+export function mediaQuoteSnapshot(q: MediaQuoteResult): PriceSnapshot {
+  const c = q.chosen
+  return {
+    endpoint: c.vendorModelId,
+    unit: 'request',
+    unitPrice: c.vendorCostUsd,
+    source: 'media_quote',
+    fetchedAt: new Date().toISOString(),
+    rawUsd: c.vendorCostUsd,
+    media: {
+      modelId: q.modelId,
+      vendor: c.vendor,
+      tierKey: c.tierKey,
+      vendorCostUsd: c.vendorCostUsd,
+      costSource: c.costSource,
+      costRowId: c.costRowId,
+      settingsRowId: c.settingsRowId,
+      promotionId: c.promotionId,
+      percentOffApplied: c.percentOffApplied,
+      priceCredits: c.priceCredits,
+      holdCredits: q.holdCredits,
+    },
+  }
+}
+
+function certaintyOf(p: RoutePrice): PriceCertainty {
+  if (p.costSource === 'live' || p.costSource === 'api') return 'live'
+  return p.costSource
 }
 
 export async function quoteMediaModel(opts: {
@@ -30,91 +64,48 @@ export async function quoteMediaModel(opts: {
   if (!modelId) {
     return { error: `unknown or inactive model: ${opts.modelOrEndpoint}`, status: 400 }
   }
-
+  const [model] = await sql<{ type: 'image' | 'video' }[]>`
+    select type from public.media_models where id = ${modelId}
+  `
   const routes = await listAvailableRoutes(modelId)
-  if (routes.length === 0) {
+  if (!model || routes.length === 0) {
     return { error: `no available routes for ${modelId}`, status: 400 }
   }
 
-  const candidates: MediaRouteCandidate[] = []
-  let unit = ''
-  let unitPrice = 0
-
-  for (const route of routes) {
-    if (route.vendor === 'higgsfield') {
-      const estimated = await estimateHiggsfield(route.vendor_model_id, opts.args)
-      if (!estimated) continue
-      unit = 'request'
-      unitPrice = estimated.usd
-      candidates.push({
-        vendor: 'higgsfield',
+  const tierKey = tierKeyFor(opts.args)
+  const scale = referenceScale(model.type, opts.args)
+  const priced = await Promise.all(
+    routes.map(async (route) => {
+      const live = await liveRouteCost(route.vendor, route.vendor_model_id, opts.args)
+      return resolveMediaPrice({
+        vendor: route.vendor,
         vendorModelId: route.vendor_model_id,
-        rawUsd: estimated.usd,
-        exactQuote: true,
-        certainty: 'exact',
+        tierKey,
+        live,
+        scale,
       })
-      continue
-    }
-
-    const [estimateUsd, pricing, historicalUsd] = await Promise.all([
-      estimateFalRequest(route.vendor_model_id, opts.args),
-      getEndpointPricing(route.vendor_model_id),
-      estimateHistoricalCost(route.vendor_model_id, 1),
-    ])
-    let qty: number | null = null
-    if (pricing && unitIsUnambiguous(pricing.unit)) {
-      try {
-        qty = quantity({
-          unit: pricing.unit,
-          endpoint: route.vendor_model_id,
-          args: opts.args,
-        })
-      } catch {
-        qty = null
-      }
-    }
-    const resolved = resolveRoutePrice({
-      estimateUsd,
-      unit: pricing?.unit,
-      unitPrice: pricing?.unitPrice,
-      quantity: qty,
-      historicalUsd,
-      manual: null,
     })
-    if (!resolved) continue
-    unit = resolved.unit
-    unitPrice = pricing?.unitPrice ?? resolved.usd
-    candidates.push({
-      vendor: 'fal',
-      vendorModelId: route.vendor_model_id,
-      rawUsd: resolved.usd,
-      exactQuote: resolved.certainty === 'exact',
-      certainty: resolved.certainty,
-    })
-  }
-
-  const ordered = orderRoutes(candidates, { runId: opts.runId, modelId })
-  const best = ordered[0]
-  if (!best) {
-    return { error: 'could not price any route', status: 502 }
-  }
-
-  const lowCredits = creditsFromUsd(best.rawUsd * MARGIN).credits
-  const credits = best.exactQuote
-    ? lowCredits
-    : { low: lowCredits, high: lowCredits * HOLD_MULTIPLIER }
+  )
+  const prices = priced.filter((p): p is RoutePrice => p != null)
+  const ordered = orderRoutes(
+    prices.map((p) => ({
+      vendor: p.vendor,
+      vendorModelId: p.vendorModelId,
+      priceCredits: p.priceCredits,
+      certainty: certaintyOf(p),
+    })),
+    { runId: opts.runId, modelId }
+  )
+  const candidates = ordered.map(
+    (c) => prices.find((p) => p.vendor === c.vendor && p.vendorModelId === c.vendorModelId)!
+  )
+  const chosen = candidates[0]
+  if (!chosen) return { error: 'could not price any route', status: 502 }
 
   return {
     modelId,
-    credits,
-    unit,
-    unitPrice,
-    estimate: !best.exactQuote,
-    chosen: { vendor: best.vendor, vendorModelId: best.vendorModelId },
-    candidates: ordered.map((c) => ({
-      vendor: c.vendor,
-      vendorModelId: c.vendorModelId,
-      rawUsd: c.rawUsd,
-    })),
+    holdCredits: Math.max(...candidates.map((c) => c.priceCredits)),
+    chosen,
+    candidates,
   }
 }
