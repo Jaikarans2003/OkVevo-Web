@@ -2,16 +2,18 @@
  * Load available vendor routes for a canonical model id.
  */
 import { sql } from '@/lib/db/client'
+import type { VendorInputSchema } from '@/lib/fal/catalogEligibility'
 
 export type DbMediaRoute = {
   vendor: 'fal' | 'higgsfield'
   vendor_model_id: string
   pricing: { unit?: string; unit_price?: number; price_source?: string } | null
+  vendor_input_schema: Partial<VendorInputSchema> | null
 }
 
 export async function listAvailableRoutes(modelId: string): Promise<DbMediaRoute[]> {
   return sql<DbMediaRoute[]>`
-    select vendor, vendor_model_id, pricing
+    select vendor, vendor_model_id, pricing, vendor_input_schema
     from public.media_model_routes
     where model_id = ${modelId} and available = true
   `

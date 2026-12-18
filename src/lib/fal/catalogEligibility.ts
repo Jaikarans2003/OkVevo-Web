@@ -116,8 +116,19 @@ export function briaRoute(
 
 type Json = Record<string, unknown>
 
+/** Route input contract stored on media_model_routes.vendor_input_schema (B4). */
+export type VendorInputSchema = {
+  fields: Record<string, 'array' | 'scalar'>
+  required: string[]
+}
+
 /** Root required fields for a Fal queue OpenAPI doc. Null when the schema is empty. */
 export function requiredFieldsFromOpenApi(doc: unknown, endpoint: string): string[] | null {
+  return inputSchemaFromOpenApi(doc, endpoint)?.required ?? null
+}
+
+/** Root input fields (array vs scalar) + required list. Null when the schema is empty. */
+export function inputSchemaFromOpenApi(doc: unknown, endpoint: string): VendorInputSchema | null {
   if (!doc || typeof doc !== 'object') return null
   const root = doc as Json
   const paths = root.paths as Record<string, Json> | undefined
@@ -131,8 +142,18 @@ export function requiredFieldsFromOpenApi(doc: unknown, endpoint: string): strin
   if (!name) return null
   const schemas = ((root.components as Json | undefined)?.schemas ?? {}) as Record<string, Json>
   const required = new Set<string>()
-  let properties = 0
+  const fields: Record<string, 'array' | 'scalar'> = {}
   const seen = new Set<string>()
+  const isArray = (prop: Json): boolean => {
+    if (prop.type === 'array') return true
+    if (typeof prop.$ref === 'string') {
+      const target = schemas[prop.$ref.split('/').pop() ?? '']
+      return Boolean(target && target.type === 'array')
+    }
+    return (['anyOf', 'oneOf', 'allOf'] as const).some(
+      (k) => Array.isArray(prop[k]) && (prop[k] as Json[]).some((c) => c && typeof c === 'object' && isArray(c))
+    )
+  }
   const visit = (node: Json) => {
     if (typeof node.$ref === 'string') {
       const next = node.$ref.split('/').pop()
@@ -148,7 +169,9 @@ export function requiredFieldsFromOpenApi(doc: unknown, endpoint: string): strin
       }
     }
     if (node.properties && typeof node.properties === 'object') {
-      properties += Object.keys(node.properties as object).length
+      for (const [field, prop] of Object.entries(node.properties as Record<string, Json>)) {
+        fields[field] = prop && typeof prop === 'object' && isArray(prop) ? 'array' : 'scalar'
+      }
     }
     for (const key of ['allOf', 'anyOf', 'oneOf'] as const) {
       if (Array.isArray(node[key])) {
@@ -159,17 +182,21 @@ export function requiredFieldsFromOpenApi(doc: unknown, endpoint: string): strin
     }
   }
   visit({ $ref: `#/components/schemas/${name}` })
-  if (properties === 0) return null
-  return [...required]
+  if (Object.keys(fields).length === 0) return null
+  return { fields, required: [...required] }
 }
 
-export async function readFalRequired(endpoint: string): Promise<string[] | null> {
+export async function readFalInputSchema(endpoint: string): Promise<VendorInputSchema | null> {
   const url = `https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=${encodeURIComponent(endpoint)}`
   try {
     const res = await fetch(url, { cache: 'no-store' })
     if (!res.ok) return null
-    return requiredFieldsFromOpenApi(await res.json(), endpoint)
+    return inputSchemaFromOpenApi(await res.json(), endpoint)
   } catch {
     return null
   }
+}
+
+export async function readFalRequired(endpoint: string): Promise<string[] | null> {
+  return (await readFalInputSchema(endpoint))?.required ?? null
 }

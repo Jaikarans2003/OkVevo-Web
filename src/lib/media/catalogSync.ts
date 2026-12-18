@@ -15,7 +15,13 @@ import {
   selectCatalog,
   type CatalogCandidate,
 } from '@/lib/fal/catalogPolicy'
-import { briaRoute, briaTool, classifyOutput, readFalRequired } from '@/lib/fal/catalogEligibility'
+import {
+  briaRoute,
+  briaTool,
+  classifyOutput,
+  readFalInputSchema,
+  readFalRequired,
+} from '@/lib/fal/catalogEligibility'
 
 import {
   claimMediaSyncLease,
@@ -177,15 +183,17 @@ async function upsertFalEndpoint(
   `
 
   const pricingJson = price ? routePricingJson(price) : null
+  const inputSchema = available ? await readFalInputSchema(endpoint) : null
 
   await sql`
     insert into public.media_model_routes (
-      model_id, vendor, vendor_model_id, pricing, available, last_checked_at, last_error, updated_at
+      model_id, vendor, vendor_model_id, pricing, vendor_input_schema, available, last_checked_at, last_error, updated_at
     ) values (
       ${modelId},
       ${'fal'},
       ${endpoint},
       ${pricingJson ? sql.json(pricingJson) : null},
+      ${sql.json(inputSchema ?? {})},
       ${available},
       now(),
       ${available ? null : hiddenReason},
@@ -194,6 +202,10 @@ async function upsertFalEndpoint(
     on conflict (vendor, vendor_model_id) do update set
       model_id = excluded.model_id,
       pricing = excluded.pricing,
+      vendor_input_schema = case
+        when excluded.vendor_input_schema = '{}'::jsonb then media_model_routes.vendor_input_schema
+        else excluded.vendor_input_schema
+      end,
       available = excluded.available,
       last_checked_at = now(),
       last_error = excluded.last_error,

@@ -1,0 +1,68 @@
+/**
+ * B4 canonical → vendor mapping.
+ * Run: npx tsx src/lib/media/canonical.selfcheck.ts
+ */
+import assert from 'node:assert/strict'
+
+import { inputSchemaFromOpenApi } from '../fal/catalogEligibility.ts'
+import { mapCanonicalArgs } from './canonical.ts'
+
+const video = {
+  fields: { prompt: 'scalar', image_url: 'scalar', duration: 'scalar', resolution: 'scalar', generate_audio: 'scalar' },
+  required: ['prompt', 'image_url'],
+} as const
+
+assert.deepEqual(
+  mapCanonicalArgs(
+    { prompt: 'a cat', image_refs: ['https://x/a.png'], duration: 5, seed: 1, run_id: 'r1' },
+    video
+  ),
+  { body: { prompt: 'a cat', duration: 5, image_url: 'https://x/a.png', run_id: 'r1' } },
+  'single ref → single field; unsupported seed dropped; run_id kept'
+)
+assert.deepEqual(mapCanonicalArgs({ prompt: 'a cat' }, video), { error: 'missing required input: image_url' })
+assert.deepEqual(
+  mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1', 'https://x/2'] }, video),
+  { error: 'this model accepts only 1 item in image_refs' }
+)
+assert.deepEqual(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], video_refs: 'https://x/v' }, video), {
+  error: 'this model does not accept video_refs',
+})
+assert.deepEqual(mapCanonicalArgs({ prompt: 'a', image_url: 'x' }, video), {
+  error: 'unknown parameter: image_url (put model-specific options in extra)',
+})
+assert.deepEqual(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], extra: { fps: 24 } }, video), {
+  error: 'extra.fps is not an input of this model',
+})
+assert.deepEqual(
+  mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], extra: { prompt: 'b' } }, video),
+  { error: 'extra.prompt duplicates a canonical parameter' }
+)
+
+const image = { fields: { prompt: 'scalar', image_size: 'scalar', num_images: 'scalar', image_urls: 'array' }, required: ['prompt'] } as const
+assert.deepEqual(
+  mapCanonicalArgs({ prompt: 'p', aspect_ratio: '16:9', num_outputs: 2, image_refs: ['https://x/1'] }, image),
+  { body: { prompt: 'p', num_images: 2, image_size: 'landscape_16_9', image_urls: ['https://x/1'] } },
+  'aspect → image_size preset; num_outputs synonym; list field takes one ref'
+)
+
+assert.deepEqual(
+  mapCanonicalArgs({ prompt: 'p', image_refs: ['https://x/1'], extra: { style: 'v' } }, {}),
+  { body: { prompt: 'p', image_url: 'https://x/1', style: 'v' } },
+  'unknown schema → default names, extra passes'
+)
+
+const doc = {
+  paths: { '/m/x': { post: { requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/In' } } } } } } },
+  components: {
+    schemas: {
+      In: { required: ['prompt'], properties: { prompt: { type: 'string' }, image_urls: { type: 'array' }, n: { anyOf: [{ type: 'integer' }] } } },
+    },
+  },
+}
+assert.deepEqual(inputSchemaFromOpenApi(doc, 'm/x'), {
+  fields: { prompt: 'scalar', image_urls: 'array', n: 'scalar' },
+  required: ['prompt'],
+})
+
+console.log('canonical.selfcheck: ok')

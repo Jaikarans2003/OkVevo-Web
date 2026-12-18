@@ -13,6 +13,7 @@ import {
   tierKeyFor,
   type RoutePrice,
 } from './mediaPrice'
+import { mapCanonicalArgs } from './canonical'
 import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
 
@@ -23,6 +24,8 @@ export type MediaQuoteResult = {
   chosen: RoutePrice
   /** Ordered by certainty, then cheapest (attempt order). */
   candidates: RoutePrice[]
+  /** Body for the chosen route (canonical requests are mapped per route). */
+  vendorArgs: Record<string, unknown>
 }
 
 export function mediaQuoteSnapshot(q: MediaQuoteResult): PriceSnapshot {
@@ -59,6 +62,8 @@ export async function quoteMediaModel(opts: {
   modelOrEndpoint: string
   args: Record<string, unknown>
   runId: string
+  /** B4: args are canonical params; map them onto each route's input schema. */
+  canonical?: boolean
 }): Promise<MediaQuoteResult | { error: string; status: number }> {
   const modelId = await resolveActiveModelId(opts.modelOrEndpoint)
   if (!modelId) {
@@ -72,17 +77,27 @@ export async function quoteMediaModel(opts: {
     return { error: `no available routes for ${modelId}`, status: 400 }
   }
 
-  const tierKey = tierKeyFor(opts.args)
-  const scale = referenceScale(model.type, opts.args)
+  const mapped = routes.map((route) =>
+    opts.canonical ? mapCanonicalArgs(opts.args, route.vendor_input_schema) : { body: opts.args }
+  )
+  const usable = routes.flatMap((route, i) => {
+    const m = mapped[i]
+    return 'body' in m ? [{ route, args: m.body }] : []
+  })
+  if (usable.length === 0) {
+    const first = mapped.find((m): m is { error: string } => 'error' in m)
+    return { error: first?.error ?? 'invalid input', status: 400 }
+  }
+
   const priced = await Promise.all(
-    routes.map(async (route) => {
-      const live = await liveRouteCost(route.vendor, route.vendor_model_id, opts.args)
+    usable.map(async ({ route, args }) => {
+      const live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
       return resolveMediaPrice({
         vendor: route.vendor,
         vendorModelId: route.vendor_model_id,
-        tierKey,
+        tierKey: tierKeyFor(args),
         live,
-        scale,
+        scale: referenceScale(model.type, args),
       })
     })
   )
@@ -107,5 +122,8 @@ export async function quoteMediaModel(opts: {
     holdCredits: Math.max(...candidates.map((c) => c.priceCredits)),
     chosen,
     candidates,
+    vendorArgs: usable.find(
+      ({ route }) => route.vendor === chosen.vendor && route.vendor_model_id === chosen.vendorModelId
+    )!.args,
   }
 }

@@ -25,7 +25,8 @@ async function delegate(request: NextRequest, segments: string[]) {
   if (!isSubmit) return handleFalQueue(request, segments)
 
   const modelOrEndpoint = segments.join('/')
-  if (!(await resolveActiveModelId(modelOrEndpoint))) {
+  const modelId = await resolveActiveModelId(modelOrEndpoint)
+  if (!modelId) {
     if (segments.length > 1) return handleFalQueue(request, segments)
     return jsonError(400, 'unknown or unroutable media model')
   }
@@ -40,16 +41,18 @@ async function delegate(request: NextRequest, segments: string[]) {
   const runId = typeof body.run_id === 'string' ? body.run_id.trim() : ''
   if (!runId) return jsonError(400, 'run_id is required for every metered submit')
 
-  const quoted = await quoteMediaModel({ modelOrEndpoint, args: body, runId })
+  // Canonical id path → B4 canonical params; a vendor id path keeps the vendor body.
+  const canonical = modelOrEndpoint === modelId
+  const quoted = await quoteMediaModel({ modelOrEndpoint, args: body, runId, canonical })
   if ('error' in quoted) return jsonError(quoted.status, quoted.error)
 
   if (quoted.chosen.vendor === 'higgsfield') {
-    return handleHiggsfieldMediaSubmit(request, { quote: quoted, body })
+    return handleHiggsfieldMediaSubmit(request, { quote: quoted, body: quoted.vendorArgs })
   }
   const rebuilt = new NextRequest(request.url, {
     method: 'POST',
     headers: request.headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(quoted.vendorArgs),
   })
   return handleFalQueue(rebuilt, quoted.chosen.vendorModelId.split('/').filter(Boolean), quoted)
 }
