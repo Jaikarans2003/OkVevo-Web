@@ -1,40 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
 
-import { sql } from '@/lib/db/client'
-import { getBillingById } from '@/lib/db/wallet'
 import { auth } from '@/lib/firebase-admin'
 import { QUOTE_TTL_MS } from '@/lib/fal/priceGate'
 import { gatewayIdToken } from '@/lib/gateway/auth'
-import { readBalances } from '@/lib/gateway/debit'
-import { applyReserve } from '@/lib/gateway/reserve'
+import { canAffordCredits } from '@/lib/gateway/debit'
 import { quoteMediaModel } from '@/lib/media/quote'
-import { computeCreditLimit } from '@/lib/orgs/creditLimit'
-import {
-  endCustomerRefFromRequest,
-  orgPublicIdFromRequest,
-  resolvePayingWallet,
-} from '@/lib/orgs/orgContext'
+import { endCustomerRefFromRequest, orgPublicIdFromRequest } from '@/lib/orgs/orgContext'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 function jsonError(status: number, message: string) {
   return NextResponse.json({ error: { message } }, { status })
-}
-
-/** Same bucket rule the hold uses (applyReserve); false when no paying wallet. */
-async function canAfford(request: NextRequest, uid: string, credits: number): Promise<boolean> {
-  const paying = await resolvePayingWallet(sql, {
-    userId: uid,
-    orgPublicId: orgPublicIdFromRequest(request),
-    endCustomerRef: endCustomerRefFromRequest(request),
-  })
-  if (!paying.ok) return false
-  const billing = await getBillingById(sql, paying.billingAccountId)
-  if (!billing) return false
-  const creditLimit = await computeCreditLimit(sql, billing.id)
-  return applyReserve(readBalances(billing), undefined, credits, uid, 'fal', creditLimit).ok
 }
 
 /**
@@ -83,7 +61,12 @@ export async function POST(request: NextRequest) {
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS).toISOString()
   return NextResponse.json({
     credits: quoted.holdCredits,
-    affordable: await canAfford(request, uid, quoted.holdCredits),
+    affordable: await canAffordCredits({
+      uid,
+      credits: quoted.holdCredits,
+      orgPublicId: orgPublicIdFromRequest(request),
+      endCustomerRef: endCustomerRefFromRequest(request),
+    }),
     snapshotId: randomUUID(),
     expiresAt,
     model: quoted.modelId,

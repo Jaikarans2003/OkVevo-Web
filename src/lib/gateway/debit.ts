@@ -7,6 +7,7 @@ import {
   type DbHandle,
   creditTransactionExists,
   ensureUserAndBilling,
+  getBillingById,
   getBillingByOrgId,
   getBillingByUserId,
   getJob,
@@ -354,6 +355,25 @@ export type GatewayJobFields = {
 
 /** Chat/Tavily reserved-hold TTL (plan: > chat maxDuration 800s). Fal uses its own sweeps. */
 export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
+
+/** Read-only: would a hold of `credits` fit the paying wallet now? Same bucket rule as reserveCredits; no lock, no write. */
+export async function canAffordCredits(opts: {
+  uid: string;
+  credits: number;
+  orgPublicId?: string | null;
+  endCustomerRef?: string | null;
+}): Promise<boolean> {
+  const paying = await resolvePayingWallet(sql, {
+    userId: opts.uid,
+    orgPublicId: opts.orgPublicId,
+    endCustomerRef: opts.endCustomerRef,
+  });
+  if (!paying.ok) return false;
+  const billing = await getBillingById(sql, paying.billingAccountId);
+  if (!billing) return false;
+  const creditLimit = await computeCreditLimit(sql, billing.id);
+  return applyReserve(readBalances(billing), undefined, opts.credits, opts.uid, 'fal', creditLimit).ok;
+}
 
 /**
  * Decrement buckets (FIFO) and write gateway_jobs/{requestId} as reserved.
