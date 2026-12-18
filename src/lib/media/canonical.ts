@@ -22,7 +22,7 @@ export const CANONICAL_KEYS = [
   'output_format',
 ] as const
 
-const CONTROL_KEYS = new Set(['run_id', 'extra'])
+const CONTROL_KEYS = new Set(['run_id', 'extra', 'approved_credits'])
 
 /** Scalar settings: first declared synonym wins; dropped when the model has none. */
 const SCALAR_SYNONYMS: Record<string, string[]> = {

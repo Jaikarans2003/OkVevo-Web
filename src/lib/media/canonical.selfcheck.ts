@@ -20,6 +20,11 @@ assert.deepEqual(
   { body: { prompt: 'a cat', duration: 5, image_url: 'https://x/a.png', run_id: 'r1' } },
   'single ref → single field; unsupported seed dropped; run_id kept'
 )
+assert.deepEqual(
+  mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/a.png'], approved_credits: 40 }, video),
+  { body: { prompt: 'a', image_url: 'https://x/a.png' } },
+  'approved_credits is a control key, never sent to the vendor'
+)
 assert.deepEqual(mapCanonicalArgs({ prompt: 'a cat' }, video), { error: 'missing required input: image_url' })
 assert.deepEqual(
   mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1', 'https://x/2'] }, video),
