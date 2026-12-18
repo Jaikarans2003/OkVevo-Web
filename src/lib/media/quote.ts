@@ -17,19 +17,21 @@ import { mapCanonicalArgs } from './canonical'
 import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
 
+/** A priced route plus the body that route receives (canonical args mapped per route). */
+export type QuoteCandidate = RoutePrice & { args: Record<string, unknown> }
+
 export type MediaQuoteResult = {
   modelId: string
   /** Approval number = hold = highest candidate-route quote. */
   holdCredits: number
-  chosen: RoutePrice
+  chosen: QuoteCandidate
   /** Ordered by certainty, then cheapest (attempt order). */
-  candidates: RoutePrice[]
-  /** Body for the chosen route (canonical requests are mapped per route). */
+  candidates: QuoteCandidate[]
+  /** Body for the chosen route. */
   vendorArgs: Record<string, unknown>
 }
 
-export function mediaQuoteSnapshot(q: MediaQuoteResult): PriceSnapshot {
-  const c = q.chosen
+export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen): PriceSnapshot {
   return {
     endpoint: c.vendorModelId,
     unit: 'request',
@@ -92,16 +94,17 @@ export async function quoteMediaModel(opts: {
   const priced = await Promise.all(
     usable.map(async ({ route, args }) => {
       const live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
-      return resolveMediaPrice({
+      const price = await resolveMediaPrice({
         vendor: route.vendor,
         vendorModelId: route.vendor_model_id,
         tierKey: tierKeyFor(args),
         live,
         scale: referenceScale(model.type, args),
       })
+      return price ? { ...price, args } : null
     })
   )
-  const prices = priced.filter((p): p is RoutePrice => p != null)
+  const prices = priced.filter((p): p is QuoteCandidate => p != null)
   const ordered = orderRoutes(
     prices.map((p) => ({
       vendor: p.vendor,
@@ -122,8 +125,6 @@ export async function quoteMediaModel(opts: {
     holdCredits: Math.max(...candidates.map((c) => c.priceCredits)),
     chosen,
     candidates,
-    vendorArgs: usable.find(
-      ({ route }) => route.vendor === chosen.vendor && route.vendor_model_id === chosen.vendorModelId
-    )!.args,
+    vendorArgs: chosen.args,
   }
 }

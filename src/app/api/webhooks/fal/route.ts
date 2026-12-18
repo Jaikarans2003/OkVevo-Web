@@ -55,15 +55,17 @@ export async function POST(req: NextRequest) {
 
   const gatewayJob = await readGatewayJob(requestId);
   if (gatewayJob) {
-    if (ok) {
-      await settleFalJob({
-        requestId,
-        ok: true,
-        payload: event.payload,
-        metrics: event.metrics,
-      });
-    } else {
-      await settleFalJob({ requestId, ok: false });
+    const settled = ok
+      ? await settleFalJob({
+          requestId,
+          ok: true,
+          payload: event.payload,
+          metrics: event.metrics,
+        })
+      : await settleFalJob({ requestId, ok: false, failureDetail: event.error ?? event.payload });
+    // Late result from an old attempt, or the run moved to its next route.
+    if (settled === 'ignored' || settled === 'failed_over') {
+      return NextResponse.json({ ok: true, [settled]: true });
     }
   }
 

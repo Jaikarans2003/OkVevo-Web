@@ -359,6 +359,20 @@ isOneToOne: true
                   Relationships: [
                     
                   ]
+                },"media_job_attempts": {
+                  Row: {
+                    "args": NonNullable<Json>,"attempt_n": number,"cancel_url": string | null,"created_at": string,"error_message": string | null,"failure_reason": string | null,"hold_id": string,"http_status": number | null,"idempotency_key": string,"latency_ms": number | null,"price_snapshot": NonNullable<Json>,"response_url": string | null,"run_id": string,"status": string,"status_url": string | null,"updated_at": string,"vendor": string,"vendor_model_id": string,"vendor_request_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "args": NonNullable<Json>,"attempt_n": number,"cancel_url"?: string | null,"created_at"?: string,"error_message"?: string | null,"failure_reason"?: string | null,"hold_id": string,"http_status"?: number | null,"idempotency_key": string,"latency_ms"?: number | null,"price_snapshot": NonNullable<Json>,"response_url"?: string | null,"run_id": string,"status"?: string,"status_url"?: string | null,"updated_at"?: string,"vendor": string,"vendor_model_id": string,"vendor_request_id"?: string | null
+                  }
+                  Update: {
+                    "args"?: NonNullable<Json>,"attempt_n"?: number,"cancel_url"?: string | null,"created_at"?: string,"error_message"?: string | null,"failure_reason"?: string | null,"hold_id"?: string,"http_status"?: number | null,"idempotency_key"?: string,"latency_ms"?: number | null,"price_snapshot"?: NonNullable<Json>,"response_url"?: string | null,"run_id"?: string,"status"?: string,"status_url"?: string | null,"updated_at"?: string,"vendor"?: string,"vendor_model_id"?: string,"vendor_request_id"?: string | null
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"media_jobs": {
                   Row: {
                     "approved_credits": number | null,"billing_account_id": string,"cost_row_id": string | null,"created_at": string,"held_credits": number | null,"id": string,"model_id": string,"payload": Json | null,"percent_off_applied": number,"promotion_id": string | null,"quoted_cost_usd": number | null,"quoted_price_credits": number | null,"run_id": string,"settings_row_id": string | null,"settle_state": string | null,"settled_at": string | null,"settled_cost_usd": number | null,"settled_price_credits": number | null,"state": string,"updated_at": string,"user_id": string,"vendor": string | null,"vendor_request_id": string | null

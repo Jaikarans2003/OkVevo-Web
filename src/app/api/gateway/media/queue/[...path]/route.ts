@@ -1,14 +1,13 @@
 /**
  * Media queue alias (B8). Fal-queue-compatible path shape.
  * Submit for a registry model (canonical id or a route's vendor id) is quoted
- * once via quoteMediaModel and sent to the chosen vendor at that price.
- * Non-registry Fal endpoints and status/result/cancel pass to handleFalQueue
- * (those look the job up by request id).
+ * once via quoteMediaModel; handleFalQueue holds once and tries each quoted
+ * route in order (media_job_attempts). Non-registry Fal endpoints and
+ * status/result/cancel pass to handleFalQueue (those look the job up by request id).
  */
 import { NextRequest } from 'next/server'
 
 import { handleFalQueue } from '@/lib/fal/handleQueue'
-import { handleHiggsfieldMediaSubmit } from '@/lib/media/higgsfieldQueue'
 import { quoteMediaModel } from '@/lib/media/quote'
 import { resolveActiveModelId } from '@/lib/media/routes'
 
@@ -46,15 +45,13 @@ async function delegate(request: NextRequest, segments: string[]) {
   const quoted = await quoteMediaModel({ modelOrEndpoint, args: body, runId, canonical })
   if ('error' in quoted) return jsonError(quoted.status, quoted.error)
 
-  if (quoted.chosen.vendor === 'higgsfield') {
-    return handleHiggsfieldMediaSubmit(request, { quote: quoted, body: quoted.vendorArgs })
-  }
+  // The run's idempotency hash covers the client body, not one route's mapping.
   const rebuilt = new NextRequest(request.url, {
     method: 'POST',
     headers: request.headers,
-    body: JSON.stringify(quoted.vendorArgs),
+    body: JSON.stringify(body),
   })
-  return handleFalQueue(rebuilt, quoted.chosen.vendorModelId.split('/').filter(Boolean), quoted)
+  return handleFalQueue(rebuilt, modelId.split('/'), quoted)
 }
 
 type Ctx = { params: Promise<{ path: string[] }> }

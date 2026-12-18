@@ -93,11 +93,17 @@ export async function POST(request: NextRequest) {
 
       // Fal webhook/settle keys on vendor request id (alias). HF stamps hold as media_jobs.id.
       const settleId = job.vendor === 'higgsfield' ? job.id : job.vendor_request_id
-      await settleFalJob({
+      const outcome = await settleFalJob({
         requestId: settleId,
         ok,
         payload: ok ? payload : undefined,
+        failureDetail: ok ? undefined : payload,
       })
+      if (outcome === 'ignored' || outcome === 'failed_over') {
+        await rollbackRunning(job.id)
+        skipped += 1
+        continue
+      }
       await finishMediaJob(job, ok, ok ? 'sweeper' : 'sweeper_fail')
       if (ok) settled += 1
       else failed += 1

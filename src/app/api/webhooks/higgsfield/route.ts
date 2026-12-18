@@ -78,14 +78,20 @@ export async function POST(req: NextRequest) {
 
   // media_jobs.id === gateway hold id — settleFalJob also copies media-outputs.
   try {
-    if (ok) {
-      await settleFalJob({
-        requestId: job.id,
-        ok: true,
-        payload: event.payload,
-      })
-    } else {
-      await settleFalJob({ requestId: job.id, ok: false })
+    const settled = ok
+      ? await settleFalJob({
+          requestId: job.id,
+          ok: true,
+          payload: event.payload,
+        })
+      : await settleFalJob({ requestId: job.id, ok: false, failureDetail: status })
+    if (settled === 'ignored' || settled === 'failed_over') {
+      await sql`
+        update public.media_jobs
+           set state = 'running', updated_at = now()
+         where id = ${job.id} and state = 'finalizing'
+      `
+      return NextResponse.json({ ok: true, [settled]: true })
     }
   } catch (err) {
     console.error('hf webhook gateway settle failed', job.id, err)

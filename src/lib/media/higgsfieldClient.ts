@@ -113,16 +113,15 @@ export async function estimateHiggsfield(
 export async function submitHiggsfield(
   restModelPath: string,
   body: Record<string, unknown>
-): Promise<{
-  request_id: string
-  status_url: string
-  cancel_url: string
-} | null> {
+): Promise<
+  | { ok: true; requestId: string; statusUrl: string; responseUrl: string; cancelUrl: string }
+  | { ok: false; status: number | null; ambiguous?: boolean; message: string }
+> {
   let auth: string
   try {
     auth = higgsfieldAuthHeader()
   } catch {
-    return null
+    return { ok: false, status: 401, message: 'Higgsfield key missing' }
   }
   const path = restModelPath.replace(/^\//, '')
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? '').trim().replace(/\/$/, '')
@@ -130,28 +129,50 @@ export async function submitHiggsfield(
     siteUrl.length > 0
       ? `?hf_webhook=${encodeURIComponent(`${siteUrl}/api/webhooks/higgsfield`)}`
       : ''
-  const res = await fetch(`${HF_BASE}/${path}${webhook}`, {
+  let res: Response
+  try {
+    res = await fetch(`${HF_BASE}/${path}${webhook}`, {
+      method: 'POST',
+      headers: {
+        Authorization: auth,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+      cache: 'no-store',
+    })
+  } catch (err) {
+    return { ok: false, status: null, ambiguous: true, message: err instanceof Error ? err.message : 'higgsfield submit failed' }
+  }
+  const text = await res.text()
+  if (!res.ok) {
+    return { ok: false, status: res.status, message: `higgsfield submit ${res.status}: ${text.slice(0, 400)}` }
+  }
+  let json: { request_id?: string; status_url?: string; cancel_url?: string } | null = null
+  try {
+    json = JSON.parse(text)
+  } catch {
+    json = null
+  }
+  if (!json?.request_id || !json.status_url) {
+    return { ok: false, status: res.status, ambiguous: true, message: 'higgsfield submit missing request_id' }
+  }
+  return {
+    ok: true,
+    requestId: json.request_id,
+    statusUrl: json.status_url,
+    responseUrl: json.status_url,
+    cancelUrl: json.cancel_url ?? `${HF_BASE}/requests/${json.request_id}/cancel`,
+  }
+}
+
+export async function cancelHiggsfield(cancelUrl: string): Promise<void> {
+  await fetch(cancelUrl, {
     method: 'POST',
-    headers: {
-      Authorization: auth,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: higgsfieldAuthHeader() },
+    signal: AbortSignal.timeout(20_000),
     cache: 'no-store',
   })
-  if (!res.ok) return null
-  const json = (await res.json().catch(() => null)) as {
-    request_id?: string
-    status_url?: string
-    cancel_url?: string
-  } | null
-  if (!json?.request_id || !json.status_url) return null
-  return {
-    request_id: json.request_id,
-    status_url: json.status_url,
-    cancel_url: json.cancel_url ?? `${HF_BASE}/requests/${json.request_id}/cancel`,
-  }
 }
 
 export async function higgsfieldStatus(statusUrl: string): Promise<{

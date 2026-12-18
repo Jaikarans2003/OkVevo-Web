@@ -7,6 +7,7 @@ import {
   getBillingByOrgId,
   getBillingByUserId,
   getJob,
+  updateJob,
   type BillingAccountData,
 } from '@/lib/db/wallet';
 import { isEntitled } from '@/lib/billing/entitlement';
@@ -17,6 +18,15 @@ import {
   resolveModelIdForVendor,
 } from '@/lib/media/jobs';
 import { mediaQuoteSnapshot, type MediaQuoteResult } from '@/lib/media/quote';
+import {
+  abandonSubmittedAttempt,
+  defaultSubmitters,
+  hasMediaAttempts,
+  planMediaAttempts,
+  resolveAttemptResult,
+  runMediaAttempts,
+  type VendorSubmitters,
+} from '@/lib/media/attempts';
 import {
   classifyFalSubmitError,
   estimateUnitPriceCost,
@@ -127,6 +137,7 @@ import { falBodyErrors, fieldErrorText, PINNED_SCHEMAS } from '@/lib/fal/falSche
  * arrays or named slots). Rejected before any hold with the right shape named.
  */
 const SINGULAR_MEDIA_KEYS = ['video_url'] as const;
+const CONTENT_BLOCKED_MESSAGE = 'Every route refused this prompt (content moderation). Credits returned.';
 
 function jsonError(status: number, message: string) {
   return NextResponse.json({ error: { message } }, { status });
@@ -190,17 +201,57 @@ export async function meterRawUsd(opts: {
   });
 }
 
+/**
+ * 'ignored' / 'failed_over' mean the run is not finished: callers must not
+ * finish its media_jobs row (a late result from an old attempt, or the next
+ * route was submitted under the same hold).
+ */
 export async function settleFalJob(opts: {
   requestId: string;
   ok: boolean;
   payload?: unknown;
   metrics?: unknown;
-}): Promise<void> {
+  /** Vendor error text/payload; used to spot content moderation. */
+  failureDetail?: unknown;
+  userCancel?: boolean;
+}): Promise<'ignored' | 'failed_over' | void> {
   const job = await readGatewayJob(opts.requestId);
   if (!job || job.status !== 'submitted') return;
   const requestId = job.id;
+  let contentBlocked = false;
+  if (await hasMediaAttempts(requestId)) {
+    const liveRequestId = job.falRequestId ?? '';
+    if (opts.requestId !== requestId && opts.requestId !== liveRequestId) return 'ignored';
+    const vendor = (job.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor ?? 'fal';
+    if (opts.userCancel) {
+      await sql`
+        update public.media_job_attempts set status = 'abandoned', failure_reason = 'user_cancel', updated_at = now()
+         where hold_id = ${requestId} and status in ('planned', 'submitting', 'submitted')
+      `;
+    } else {
+      const r = await resolveAttemptResult({
+        vendor,
+        vendorRequestId: liveRequestId,
+        ok: opts.ok,
+        failureDetail: opts.failureDetail,
+      });
+      if (r.action !== 'settle') return r.action === 'ignore' ? 'ignored' : 'failed_over';
+      contentBlocked = r.contentBlocked;
+    }
+  }
   if (!opts.ok) {
-    const released = await releaseCredits(requestId, { from: ['submitted'] });
+    const released = await releaseCredits(requestId, {
+      from: ['submitted'],
+      ...(contentBlocked
+        ? {
+            patch: {
+              releaseReason: 'fal_not_accepted',
+              clientCode: 'content_blocked',
+              clientMessage: CONTENT_BLOCKED_MESSAGE,
+            },
+          }
+        : {}),
+    });
     if (released) await finishSlot(job.uid, job.holdId || requestId);
     return;
   }
@@ -463,19 +514,107 @@ async function cancelAtFal(holdId: string, cancelUrl: string, statusUrl: string)
   if (!statusUrl) return false;
   const { json } = await falQueueGet(statusUrl);
   if (falOutcome(json) !== 'failed') return false;
-  await settleFalJob({ requestId: holdId, ok: false });
+  await settleFalJob({ requestId: holdId, ok: false, userCancel: true });
   return (await readGatewayJob(holdId))?.status === 'released';
+}
+
+/**
+ * B5: one hold, many attempts. Tries each planned route in order; releases the
+ * hold once only when no route accepted the job.
+ */
+async function submitMediaRun(
+  uid: string,
+  runId: string,
+  holdId: string,
+  heldCredits: number,
+  follow: boolean,
+  submitters: VendorSubmitters
+): Promise<SubmitOutcome> {
+  const outcome = (await hasMediaAttempts(holdId))
+    ? await runMediaAttempts(holdId, submitters)
+    : ({ kind: 'exhausted', contentBlocked: false, message: 'media attempts missing' } as const);
+  if (outcome.kind === 'busy') {
+    return { ok: false, status: 202, message: 'Fal submit already in progress for this run' };
+  }
+  if (outcome.kind !== 'submitted') {
+    const contentBlocked = outcome.kind === 'exhausted' && outcome.contentBlocked;
+    const clientMessage = contentBlocked
+      ? CONTENT_BLOCKED_MESSAGE
+      : outcome.kind === 'rejected'
+        ? outcome.message.slice(0, 400)
+        : FAL_NOT_ACCEPTED_MESSAGE;
+    await releaseCredits(holdId, {
+      from: ['dispatching'],
+      patch: {
+        releaseReason: 'fal_not_accepted',
+        clientMessage,
+        ...(contentBlocked ? { clientCode: 'content_blocked' } : {}),
+      },
+    });
+    await markFalRun(uid, runId, { phase: 'released' });
+    if (follow) {
+      await finishSlot(uid, holdId);
+      await dispatchQueued(uid);
+    }
+    if (outcome.kind === 'rejected') return { ok: false, status: outcome.status, message: clientMessage };
+    return { ok: false, status: contentBlocked ? 422 : 502, message: clientMessage };
+  }
+  const a = outcome.attempt;
+  await updateJob(sql, holdId, { endpoint: a.vendor_model_id, priceSnapshot: a.price_snapshot });
+  const committed = await commitFalSubmitted({
+    holdId,
+    uid,
+    runId,
+    falRequestId: a.vendor_request_id!,
+    falStatusUrl: a.status_url ?? '',
+    falResponseUrl: a.response_url ?? a.status_url ?? '',
+    falCancelUrl: a.cancel_url ?? '',
+  });
+  if (!committed.ok) {
+    await abandonSubmittedAttempt(a, submitters);
+    return { ok: false, status: 499, message: 'cancelled' };
+  }
+  const quote = a.price_snapshot.media;
+  try {
+    const jobRow = await getJob(sql, holdId);
+    const billingAccountId =
+      typeof jobRow?.billingAccountId === 'string' ? jobRow.billingAccountId : null;
+    if (quote && billingAccountId) {
+      await insertMediaJobRunning({
+        id: holdId,
+        runId,
+        userId: uid,
+        billingAccountId,
+        modelId: quote.modelId,
+        vendor: a.vendor,
+        vendorRequestId: a.vendor_request_id!,
+        approvedCredits: heldCredits,
+        heldCredits,
+        quote,
+        payload: { status_url: a.status_url, cancel_url: a.cancel_url, endpoint: a.vendor_model_id },
+      });
+    }
+  } catch (err) {
+    console.error('media_jobs insert after media submit failed', holdId, err);
+  }
+  if (committed.cancelRequested && a.vendor === 'fal' && a.cancel_url) {
+    if (await cancelAtFal(holdId, a.cancel_url, a.status_url ?? '')) {
+      return { ok: false, status: 499, message: 'cancelled' };
+    }
+  }
+  return { ok: true, requestId: holdId };
 }
 
 const UNKNOWN_RELEASE_HINT =
   'Check the Fal dashboard usage page for its window, then scripts/drama-release-hold.ts.';
 
-async function submitReservedHold(
+export async function submitReservedHold(
   uid: string,
   runId: string,
   holdId: string,
   _keepHoldId: boolean,
-  follow: boolean
+  follow: boolean,
+  submitters: VendorSubmitters = defaultSubmitters
 ): Promise<SubmitOutcome> {
   const ready = await claimQueuedToDispatching(uid, runId, holdId);
   if (!ready) {
@@ -514,6 +653,9 @@ async function submitReservedHold(
       return { ok: false, status: 502, message: 'Fal submit failed' };
     }
     return { ok: false, status: 202, message: 'Fal submit already in progress for this run' };
+  }
+  if ((job.priceSnapshot as PriceSnapshot | undefined)?.source === 'media_quote') {
+    return submitMediaRun(uid, runId, holdId, job.estimatedCredits, follow, submitters);
   }
   try {
     const submitted = await submitFalQueue(endpoint, falBody);
@@ -777,10 +919,10 @@ async function handleSubmit(
   const day = utcDay(nowMs);
   const alertUsd = dailySpendAlertUsd(process.env);
 
-  if (SINGULAR_MEDIA_KEYS.some((key) => args[key] != null)) {
+  if (!mediaQuote && SINGULAR_MEDIA_KEYS.some((key) => args[key] != null)) {
     return jsonError(400, 'use the *_urls array media keys on a reference-to-video endpoint');
   }
-  if (args.audio_url != null && endpoint !== VOICE_CLONE_ENDPOINT) {
+  if (!mediaQuote && args.audio_url != null && endpoint !== VOICE_CLONE_ENDPOINT) {
     return jsonError(
       400,
       endpoint === SPEECH_ENDPOINT
@@ -843,12 +985,15 @@ async function handleSubmit(
 
   // Signed URLs are minted only after the request hash. Replay and conflict
   // returned above, so a retry does not mint a URL or open a hold.
+  // Registry media runs send each route its own quoted body (media_job_attempts).
   let resolvedArgs = args;
   let media: MediaContext | undefined;
   try {
-    const resolved = await resolveMediaArgs(endpoint, args, uid);
-    resolvedArgs = resolved.falArgs;
-    media = resolved.media;
+    if (!mediaQuote) {
+      const resolved = await resolveMediaArgs(endpoint, args, uid);
+      resolvedArgs = resolved.falArgs;
+      media = resolved.media;
+    }
   } catch (err) {
     if (err instanceof MediaResolveError) return jsonError(400, err.message);
     throw err;
@@ -959,6 +1104,7 @@ async function handleSubmit(
       return jsonError(202, 'Fal submit outcome unknown; hold kept, not resubmitted');
     }
     holdId = reserved.holdId;
+    if (mediaQuote) await planMediaAttempts(holdId, runId, mediaQuote);
     if (reserved.placement === 'queued') {
       const slot = await slotView(uid, holdId);
       return NextResponse.json(
@@ -1100,6 +1246,12 @@ export async function handleStatus(uid: string, requestId: string): Promise<Resp
     return NextResponse.json(withSlot({ ...SETTLED_STATUS_BODY }, { ...slot, state: 'done', queuePosition: 0 }));
   }
 
+  if ((job.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor === 'higgsfield') {
+    const slot = await slotView(uid, job.holdId || job.id);
+    return NextResponse.json(
+      withSlot({ status: 'IN_PROGRESS', logs: [] }, { ...slot, state: 'running', queuePosition: 0 })
+    );
+  }
   const url = job.falStatusUrl;
   if (!url) return jsonError(502, 'missing Fal status url');
   const { status, json } = await falQueueGet(url);
@@ -1123,7 +1275,13 @@ export async function handleStatus(uid: string, requestId: string): Promise<Resp
     });
   }
   if (outcome === 'failed') {
-    await settleFalJob({ requestId, ok: false });
+    const settled = await settleFalJob({ requestId, ok: false, failureDetail: json });
+    if (settled === 'failed_over' || settled === 'ignored') {
+      const slot = await slotView(uid, job.holdId || job.id);
+      return NextResponse.json(
+        withSlot({ status: 'IN_PROGRESS', logs: [] }, { ...slot, state: 'running', queuePosition: 0 })
+      );
+    }
     if (status >= 200 && status < 300) {
       // FAILED/ERROR is not a status fal_client._parse_status accepts — never
       // proxy it with a 2xx or the SDK poller dies on ValueError. Surface it
