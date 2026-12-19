@@ -98,7 +98,7 @@ export async function quoteMediaModel(opts: {
   const priced = await Promise.all(
     usable.map(async ({ route, args }) => {
       let live: LiveCost | null = null
-      let scale = referenceScale(model.type, args)
+      let scale = referenceScale(model.type, args, route.vendor_input_schema?.fields)
       // Output length follows the source clip and the live estimate ignores it: price the
       // measured portal upload at the sheet rate, never as the 5 s reference.
       if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema)) {

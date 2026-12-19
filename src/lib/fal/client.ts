@@ -100,15 +100,20 @@ type FalEstimateItem = {
   cost_subtotal?: string | number | null;
   percent_discount?: string | number | null;
   cost_total?: string | number | null;
+  per_request?: { confidence?: string } | null;
 };
 
-/** One `items` entry → cost, or null when Fal cannot fully price it. */
+/**
+ * One `items` entry → cost, or null when Fal cannot fully price it. The
+ * top-level confidence goes `unavailable` when any item in the batch is, so
+ * the item's own confidence wins.
+ */
 export function parseFalItemEstimate(
   item: FalEstimateItem | undefined,
   topConfidence?: string
 ): FalItemEstimate | null {
   if (!item || item.status !== 'complete' || item.error) return null;
-  const confidence = item.confidence ?? topConfidence;
+  const confidence = item.confidence ?? item.per_request?.confidence ?? topConfidence;
   if (confidence !== 'exact' && confidence !== 'approximate') return null;
   const costUsd = Number(item.cost_total);
   if (!Number.isFinite(costUsd) || costUsd <= 0) return null;

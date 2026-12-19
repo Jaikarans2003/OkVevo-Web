@@ -21,7 +21,8 @@ const BATCH = 'sheet-2026-12-18'
 const REFERENCE_SECONDS = 5
 const HAPPY_WAN_SALE = { pct: 50, endsAt: '2027-01-14T00:00:00Z' }
 
-type Unit = 'second' | 'image' | 'request'
+// `layer`: one output layer (layered image models); the quote multiplies by num_layers.
+type Unit = 'second' | 'image' | 'layer' | 'request'
 type FalCost = { unit: Unit; tiers: Record<string, number> }
 
 // Fal per-unit costs live in a private JSON beside the sheet ("OkVevo fal costs.json",
@@ -34,7 +35,7 @@ export function loadFalCosts(file: string): Record<string, FalCost> {
   if (!raw || typeof raw !== 'object') throw new Error(`fal costs: ${file} is not an object`)
   for (const [model, cost] of Object.entries(raw as Record<string, FalCost>)) {
     const tiers = Object.values(cost?.tiers ?? {})
-    if (!['second', 'image', 'request'].includes(cost?.unit) || !tiers.length || tiers.some((v) => !(Number(v) > 0))) {
+    if (!['second', 'image', 'layer', 'request'].includes(cost?.unit) || !tiers.length || tiers.some((v) => !(Number(v) > 0))) {
       throw new Error(`fal costs: bad entry for ${model}`)
     }
   }
@@ -70,7 +71,7 @@ function referenceCost(unit: Unit | 'sec', perUnit: number): number {
 function falRows(falCosts: Record<string, FalCost>, rowNum: number, modelPath: string, text: string): SeedRow[] {
   const cost = falCosts[modelPath]
   if (!cost) return []
-  const note = `${BATCH} row ${rowNum}: ${text}`
+  const note = `${BATCH} row ${rowNum}: ${text}${cost.unit === 'layer' ? ' (per layer)' : ''}`
   const entries = Object.entries(cost.tiers)
   const rows = entries.map(([tier, perUnit]) => ({
     vendor: 'fal' as const,

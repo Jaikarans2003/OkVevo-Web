@@ -52,13 +52,21 @@ export function tierKeyFor(args: Record<string, unknown>): string {
   return parts.length ? parts.join(',') : 'default'
 }
 
-/** Reference-job multiples for this request: video seconds ÷ 5, or image count. */
-export function referenceScale(type: 'image' | 'video', args: Record<string, unknown>): number {
+/** Fal layered models bill per output layer; this is their default when the request omits `num_layers`. */
+const FAL_DEFAULT_LAYERS = 4
+
+/** Reference-job multiples for this request: video seconds ÷ 5, or image (or layer) count. */
+export function referenceScale(
+  type: 'image' | 'video',
+  args: Record<string, unknown>,
+  fields: Record<string, unknown> = {}
+): number {
   if (type === 'video') {
     const seconds = Number.parseFloat(String(args.duration ?? ''))
     return seconds > 0 ? seconds / REFERENCE_SECONDS : 1
   }
-  const n = Number(args.num_images ?? args.num_outputs ?? args.batch_size ?? 1)
+  const layers = 'num_layers' in fields ? (args.num_layers ?? FAL_DEFAULT_LAYERS) : undefined
+  const n = Number(args.num_images ?? args.num_outputs ?? args.batch_size ?? layers ?? 1)
   return Number.isInteger(n) && n > 0 ? n : 1
 }
 
