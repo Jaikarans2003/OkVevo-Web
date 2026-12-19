@@ -23,6 +23,9 @@ assert.equal(referenceScale('video', {}), 1)
 assert.equal(referenceScale('image', { num_images: 4 }), 4)
 assert.equal(referenceScale('image', { num_images: 0 }), 1)
 assert.equal(referenceScale('image', {}), 1)
+assert.equal(referenceScale('image', {}, { num_layers: 'scalar' }), 4, 'layered default bills 4 layers')
+assert.equal(referenceScale('image', { num_layers: 2 }, { num_layers: 'scalar' }), 2, 'priced per requested layer')
+assert.equal(referenceScale('image', { num_layers: 2 }), 1, 'num_layers ignored where the model has no layers')
 
 assert.deepEqual(
   parseFalItemEstimate({
@@ -44,5 +47,13 @@ assert.equal(parseFalItemEstimate({ status: 'complete', confidence: 'unavailable
 assert.equal(parseFalItemEstimate({ status: 'complete', confidence: 'exact', cost_total: '0' }), null)
 assert.equal(parseFalItemEstimate({ status: 'complete', error: 'not_supported', cost_total: 1 }, 'exact'), null)
 assert.equal(parseFalItemEstimate(undefined), null)
+assert.equal(
+  parseFalItemEstimate(
+    { status: 'complete', cost_total: '0.25', per_request: { confidence: 'exact' } },
+    'unavailable'
+  )?.costUsd,
+  0.25,
+  'one unpriceable item in the batch must not blank the others'
+)
 
 console.log('mediaPrice.selfcheck: ok')

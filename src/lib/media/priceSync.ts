@@ -1,7 +1,8 @@
 /**
- * Live price sync (Decision 19). Fal every run (10 min): one reference job
- * per model × tier at public pricing, `items` batches of 20. Higgsfield
- * hourly. A change appends a history row (the trigger closes the old one)
+ * Live price sync (Decision 19). Every run (10 min) resumes a cursor over all
+ * available routes until the deadline: Fal one reference job per model × tier
+ * at public pricing (`items` batches of 20), Higgsfield one estimate per
+ * route. A change appends a history row (the trigger closes the old one)
  * and sends an ops alert. After vendor_sale_ends_at + 5 min the next run
  * re-estimates that model; billing never trusts the date.
  */
@@ -16,7 +17,6 @@ import { referenceArgs, tierKeyFor, TIER_AUDIO_KEYS, TIER_STRING_KEYS, type Medi
 import { claimMediaSyncLease, releaseMediaSyncLease, saveMediaSyncCheckpoint } from './syncLease'
 
 export const PRICE_SYNC_LEASE_ID = 'price'
-const HF_EVERY_MS = 60 * 60_000
 const BATCH = 20
 // ponytail: cartesian tiers capped at 12 per model; raise if a model prices more combinations.
 const MAX_TIERS = 12
@@ -160,13 +160,20 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
   const lease = await claimMediaSyncLease(5 * 60_000, sql, PRICE_SYNC_LEASE_ID)
   if (!lease) return { claimed: false }
   const started = Date.now()
-  const cp = (lease.cursor_checkpoint ?? {}) as { hfAt?: string; lastRunAt?: string }
-  const hfAt = Date.parse(cp.hfAt ?? '') || 0
+  const cp = (lease.cursor_checkpoint ?? {}) as { cursor?: number; lastRunAt?: string }
   const lastRunAt = new Date(Date.parse(cp.lastRunAt ?? '') || 0)
   const out = { claimed: true, falItems: 0, falPriced: 0, hfPriced: 0, changed: 0, added: 0, cutShort: false }
   const tally = (r: 'unchanged' | 'new' | 'changed') => {
     if (r === 'new') out.added += 1
     if (r === 'changed') out.changed += 1
+  }
+  const hfOn = higgsfieldConfigured()
+  const priceHf = async (path: string) => {
+    const entry = findHiggsfieldEntry(path)
+    const est = entry ? await higgsfieldReferenceCost(entry) : null
+    if (!est) return
+    out.hfPriced += 1
+    tally(await recordCost('higgsfield', path, 'default', { ...est, percentDiscount: 0 }))
   }
   try {
     const routes = await sql<{ vendor: MediaVendor; vendor_model_id: string; type: 'image' | 'video' }[]>`
@@ -174,68 +181,52 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
         from public.media_model_routes r
         join public.media_models m on m.id = r.model_id
        where r.available
+       order by r.vendor, r.vendor_model_id
     `
 
-    const falRoutes = routes.filter((r) => r.vendor === 'fal')
-    const items: Array<{ path: string; tierKey: string; input: Json }> = []
-    for (let i = 0; i < falRoutes.length; i += 10) {
-      const chunk = falRoutes.slice(i, i + 10)
-      const dims = await Promise.all(chunk.map((r) => falTierDims(r.vendor_model_id)))
-      chunk.forEach((r, j) => {
-        for (const tier of tierInputs(dims[j]!)) {
-          const input = { ...referenceArgs(r.type), ...tier }
-          items.push({ path: r.vendor_model_id, tierKey: tierKeyFor(input), input })
-        }
-      })
-    }
-    out.falItems = items.length
-    for (let i = 0; i < items.length; i += BATCH) {
-      if (Date.now() - started > DEADLINE_MS) {
-        out.cutShort = true
-        break
-      }
-      const batch = items.slice(i, i + BATCH)
-      const estimates = await estimateFalItems(batch.map((b) => ({ endpoint: b.path, input: b.input })))
-      for (const [j, est] of estimates.entries()) {
-        if (!est) continue
-        out.falPriced += 1
-        tally(await recordCost('fal', batch[j]!.path, batch[j]!.tierKey, est))
-      }
-    }
+    const saleEnded = await sql<{ model_path: string }[]>`
+      select distinct model_path from public.media_vendor_cost_history
+       where vendor = 'higgsfield' and vendor_sale_ends_at is not null
+         and vendor_sale_ends_at + interval '5 minutes' <= now()
+         and vendor_sale_ends_at + interval '5 minutes' > ${lastRunAt}
+    `
+    if (hfOn) for (const r of saleEnded) await priceHf(r.model_path)
 
-    const saleEnded = new Set(
-      (
-        await sql<{ model_path: string }[]>`
-          select distinct model_path from public.media_vendor_cost_history
-           where vendor = 'higgsfield' and vendor_sale_ends_at is not null
-             and vendor_sale_ends_at + interval '5 minutes' <= now()
-             and vendor_sale_ends_at + interval '5 minutes' > ${lastRunAt}
-        `
-      ).map((r) => r.model_path)
-    )
-    const hfDue = nowMs - hfAt >= HF_EVERY_MS
-    const hfRoutes = routes.filter(
-      (r) => r.vendor === 'higgsfield' && (hfDue || saleEnded.has(r.vendor_model_id))
-    )
-    if (higgsfieldConfigured()) {
-      for (const r of hfRoutes) {
-        if (Date.now() - started > DEADLINE_MS) {
-          out.cutShort = true
-          break
+    // ponytail: one cursor walks every route (~120 Fal or ~60 HF routes per 50 s run), so a full
+    // refresh takes several runs; split the cursor per vendor if Fal needs a faster cycle.
+    const total = routes.length
+    let cursor = total ? (cp.cursor ?? 0) % total : 0
+    let done = 0
+    while (done < total && Date.now() - started < DEADLINE_MS) {
+      const chunk = Array.from({ length: Math.min(10, total - done) }, (_, k) => routes[(cursor + k) % total]!)
+      const fal = chunk.filter((r) => r.vendor === 'fal')
+      const dims = await Promise.all(fal.map((r) => falTierDims(r.vendor_model_id)))
+      const items = fal.flatMap((r, j) =>
+        tierInputs(dims[j]!).map((tier) => {
+          const input = { ...referenceArgs(r.type), ...tier }
+          return { path: r.vendor_model_id, tierKey: tierKeyFor(input), input }
+        })
+      )
+      out.falItems += items.length
+      for (let i = 0; i < items.length; i += BATCH) {
+        const batch = items.slice(i, i + BATCH)
+        const estimates = await estimateFalItems(batch.map((b) => ({ endpoint: b.path, input: b.input })))
+        for (const [j, est] of estimates.entries()) {
+          if (!est) continue
+          out.falPriced += 1
+          tally(await recordCost('fal', batch[j]!.path, batch[j]!.tierKey, est))
         }
-        const entry = findHiggsfieldEntry(r.vendor_model_id)
-        const est = entry ? await higgsfieldReferenceCost(entry) : null
-        if (!est) continue
-        out.hfPriced += 1
-        tally(await recordCost('higgsfield', r.vendor_model_id, 'default', { ...est, percentDiscount: 0 }))
       }
+      if (hfOn) {
+        for (const r of chunk) if (r.vendor === 'higgsfield') await priceHf(r.vendor_model_id)
+      }
+      cursor = (cursor + chunk.length) % total
+      done += chunk.length
     }
+    out.cutShort = done < total
 
     await saveMediaSyncCheckpoint(
-      {
-        hfAt: hfDue && !out.cutShort ? new Date(nowMs).toISOString() : (cp.hfAt ?? null),
-        lastRunAt: new Date(nowMs).toISOString(),
-      },
+      { cursor, lastRunAt: new Date(nowMs).toISOString() },
       sql,
       PRICE_SYNC_LEASE_ID
     )

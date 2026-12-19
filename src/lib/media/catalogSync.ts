@@ -128,6 +128,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms))
 }
 
+/** Shared models (e.g. also on Higgsfield) stay active while another route is available. */
+function otherRouteAvailable(endpoint: string) {
+  return sql`
+    select 1 from public.media_model_routes r
+     where r.model_id = media_models.id and r.available and r.vendor_model_id <> ${endpoint}
+  `
+}
+
 async function upsertFalEndpoint(
   endpoint: string,
   discovered?: Pick<FalDiscoveredEndpoint, 'type' | 'displayName' | 'description' | 'modes'>
@@ -165,8 +173,14 @@ async function upsertFalEndpoint(
       description = excluded.description,
       type = excluded.type,
       modes = excluded.modes,
-      status = excluded.status,
-      hidden_reason = excluded.hidden_reason,
+      status = case
+        when excluded.status = 'active' or exists (${otherRouteAvailable(endpoint)}) then 'active'
+        else 'hidden'
+      end,
+      hidden_reason = case
+        when excluded.status = 'active' or exists (${otherRouteAvailable(endpoint)}) then null
+        else excluded.hidden_reason
+      end,
       updated_at = now()
   `
 
