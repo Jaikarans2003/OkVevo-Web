@@ -215,14 +215,22 @@ async function main() {
   const local = url.includes('127.0.0.1') || url.includes('localhost')
   const sql = postgres(url, { prepare: false, ssl: local ? false : 'require', max: 1 })
   try {
-    const existing = await sql<{ vendor: string; model_path: string; tier_key: string; cost_usd: string; source: string }[]>`
-      select vendor, model_path, tier_key, cost_usd, source
+    const existing = await sql<
+      { vendor: string; model_path: string; tier_key: string; cost_usd: string; source: string; note: string | null }[]
+    >`
+      select vendor, model_path, tier_key, cost_usd, source, note
         from public.media_vendor_cost_overrides
        where valid_to is null
     `
     const current = new Map(existing.map((r) => [`${r.vendor}|${r.model_path}|${r.tier_key}`, r]))
+    // Rows edited by hand (Table Editor, vendor-confirmed rates) win over the sheet.
+    const handEdited = seed.filter((r) => {
+      const e = current.get(`${r.vendor}|${r.model_path}|${r.tier_key}`)
+      return e && !e.note?.startsWith('sheet-') && (Number(e.cost_usd) !== r.cost_usd || e.source !== r.source)
+    })
     const todo = seed.filter((r) => {
       const e = current.get(`${r.vendor}|${r.model_path}|${r.tier_key}`)
+      if (e && !e.note?.startsWith('sheet-')) return false
       return !e || Number(e.cost_usd) !== r.cost_usd || e.source !== r.source
     })
     const happyWan = seed.filter((r) => r.vendor === 'fal' && r.model_path.startsWith('alibaba/happy-wan/'))
@@ -237,6 +245,7 @@ async function main() {
           manual: seed.filter((r) => r.source === 'manual').length,
           manual_estimate: seed.filter((r) => r.source === 'manual_estimate').length,
           happy_wan_honoured_tiers: happyWan.length,
+          hand_edited_kept: handEdited.length,
           hidden,
           live_estimate_only: liveOnly,
         },
@@ -246,6 +255,9 @@ async function main() {
     )
     for (const r of todo) {
       console.log(`${r.vendor}\t${r.model_path}\t${r.tier_key}\t$${r.cost_usd}\t${r.source}\trow ${r.sheet_row}`)
+    }
+    for (const r of handEdited) {
+      console.log(`kept hand edit (sheet says $${r.cost_usd})\t${r.vendor}\t${r.model_path}\t${r.tier_key}\trow ${r.sheet_row}`)
     }
     if (!apply) return
 
