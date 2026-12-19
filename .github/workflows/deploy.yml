@@ -154,7 +154,7 @@ jobs:
         if: failure()
         with:
           name: billing-timeline-l2-report
-          path: playwright-report/
+          path: test-results/
           retention-days: 7
 
   deploy-production:
