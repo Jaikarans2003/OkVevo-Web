@@ -1,6 +1,7 @@
 /**
  * Multi-route quote for canonical model ids (B5/B8, r6 Decisions 2–3).
- * Each route: live per-job estimate → manual cost → hidden, priced by
+ * Each route: live per-job estimate → manual cost (source-clip video: × measured
+ * seconds, unreadable clip → refuse) → hidden, priced by
  * resolve_media_price. Hold = highest candidate quote (Q3); one number.
  */
 import { sql } from '@/lib/db/client'
@@ -8,6 +9,7 @@ import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
 import {
   liveRouteCost,
+  REFERENCE_SECONDS,
   referenceScale,
   resolveMediaPrice,
   tierKeyFor,
@@ -16,6 +18,7 @@ import {
 import { mapCanonicalArgs } from './canonical'
 import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
+import { sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './sourceClip'
 
 /** A priced route plus the body that route receives (canonical args mapped per route). */
 export type QuoteCandidate = RoutePrice & { args: Record<string, unknown> }
@@ -94,17 +97,26 @@ export async function quoteMediaModel(opts: {
   const priced = await Promise.all(
     usable.map(async ({ route, args }) => {
       const live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
+      let scale = referenceScale(model.type, args)
+      // Output length follows the source clip: never price it as the 5 s reference.
+      const clip = model.type === 'video' && !route.vendor_input_schema?.fields?.duration ? args.video_url : undefined
+      if (!live && typeof clip === 'string') {
+        const seconds = await sourceClipBilledSeconds(clip, route.vendor_model_id)
+        if (seconds == null) return 'unreadable_clip' as const
+        scale = seconds / REFERENCE_SECONDS
+      }
       const price = await resolveMediaPrice({
         vendor: route.vendor,
         vendorModelId: route.vendor_model_id,
         tierKey: tierKeyFor(args),
         live,
-        scale: referenceScale(model.type, args),
+        scale,
       })
       return price ? { ...price, args } : null
     })
   )
-  const prices = priced.filter((p): p is QuoteCandidate => p != null)
+  if (priced.includes('unreadable_clip')) return { error: UNREADABLE_CLIP_ERROR, status: 400 }
+  const prices = priced.filter((p): p is QuoteCandidate => p != null && p !== 'unreadable_clip')
   const ordered = orderRoutes(
     prices.map((p) => ({
       vendor: p.vendor,
