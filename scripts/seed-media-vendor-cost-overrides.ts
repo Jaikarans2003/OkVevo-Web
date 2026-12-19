@@ -224,7 +224,10 @@ async function main() {
     `
     const current = new Map(existing.map((r) => [`${r.vendor}|${r.model_path}|${r.tier_key}`, r]))
     // Rows edited by hand (Table Editor, vendor-confirmed rates) win over the sheet.
-    const handEdited = existing.filter((r) => !r.note?.startsWith('sheet-'))
+    const handEdited = seed.filter((r) => {
+      const e = current.get(`${r.vendor}|${r.model_path}|${r.tier_key}`)
+      return e && !e.note?.startsWith('sheet-') && (Number(e.cost_usd) !== r.cost_usd || e.source !== r.source)
+    })
     const todo = seed.filter((r) => {
       const e = current.get(`${r.vendor}|${r.model_path}|${r.tier_key}`)
       if (e && !e.note?.startsWith('sheet-')) return false
@@ -252,6 +255,9 @@ async function main() {
     )
     for (const r of todo) {
       console.log(`${r.vendor}\t${r.model_path}\t${r.tier_key}\t$${r.cost_usd}\t${r.source}\trow ${r.sheet_row}`)
+    }
+    for (const r of handEdited) {
+      console.log(`kept hand edit (sheet says $${r.cost_usd})\t${r.vendor}\t${r.model_path}\t${r.tier_key}\trow ${r.sheet_row}`)
     }
     if (!apply) return
 

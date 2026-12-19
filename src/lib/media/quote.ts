@@ -1,6 +1,6 @@
 /**
  * Multi-route quote for canonical model ids (B5/B8, r6 Decisions 2–3).
- * Each route: live per-job estimate → manual cost (source-clip video: × measured
+ * Each route: live per-job estimate → manual cost (clip-priced video: × measured
  * seconds, unreadable clip → refuse) → hidden, priced by
  * resolve_media_price. Hold = highest candidate quote (Q3); one number.
  */
@@ -18,7 +18,7 @@ import {
 import { mapCanonicalArgs } from './canonical'
 import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
-import { sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './sourceClip'
+import { isClipPriced, sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './sourceClip'
 
 /** A priced route plus the body that route receives (canonical args mapped per route). */
 export type QuoteCandidate = RoutePrice & { args: Record<string, unknown> }
@@ -99,7 +99,8 @@ export async function quoteMediaModel(opts: {
       const live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
       let scale = referenceScale(model.type, args)
       // Output length follows the source clip: never price it as the 5 s reference.
-      const clip = model.type === 'video' && !route.vendor_input_schema?.fields?.duration ? args.video_url : undefined
+      const clip =
+        model.type === 'video' && args.duration == null && isClipPriced(route.vendor_model_id) ? args.video_url : undefined
       if (!live && typeof clip === 'string') {
         const seconds = await sourceClipBilledSeconds(clip, route.vendor_model_id)
         if (seconds == null) return 'unreadable_clip' as const
