@@ -40,8 +40,9 @@ export function pickEvent(events: BillingEvent[], requestId: string): BillingEve
   return events.find((e) => e.request_id === requestId && eventCostUsd(e) > 0) ?? null;
 }
 
-/** Media job with no positive billing event this long after settle → final at the hold. */
-export const MEDIA_CAPTURE_TIMEOUT_MS = 30 * 60 * 1000;
+/** Media job with no positive billing event this long after settle → final at the hold.
+ * 60 min ≈ 2× the measured lag p95 (25 min) so nearly every job gets its real-cost refund. */
+export const MEDIA_CAPTURE_TIMEOUT_MS = 60 * 60 * 1000;
 
 /**
  * Media final (r6): uncapped = max(formula, floor) from SQL; final never
@@ -97,7 +98,7 @@ export function shouldSetCapturedFalse(
   return data.captured !== true && data.captured !== false;
 }
 
-/** G3 measured billing-events lag p95 ≈ 25 min → ceil(p95)+5 = 30 min. */
-export const CAPTURE_INTERVAL_CRON = '*/30 * * * *';
+/** Poll every 10 min: billing events land 11 s–27 min after settle (G3), so refunds post within ~10 min of the bill. */
+export const CAPTURE_INTERVAL_CRON = '*/10 * * * *';
 export const CAPTURE_INTERVAL_NOTE =
-  '30 min = ceil(G3 billing-events lag p95)+5 min (samples 11s/46s/177s/1641s)';
+  '10 min poll; give up at 60 min (G3 billing-events lag p95 ≈ 25 min; samples 11s/46s/177s/1641s)';

@@ -4,7 +4,7 @@
  * for generation. Postgres via DATABASE_URL (Secret Manager on this job).
  *
  * Media jobs (r6): final = min(max(formula, floor), hold) from billing-events.
- * A $0 event or no event after MEDIA_CAPTURE_TIMEOUT_MS → final at the hold + alert.
+ * No positive event after MEDIA_CAPTURE_TIMEOUT_MS ($0 events included — a later real bill can follow) → final at the hold + alert.
  * Other Fal jobs keep the creditsFromUsd capture and wait for a positive event.
  */
 import {
@@ -81,7 +81,7 @@ async function main() {
     if (!ev) {
       const zeroEvent = events.some((e) => e.request_id === requestId);
       const late = Date.now() - settledAt > MEDIA_CAPTURE_TIMEOUT_MS;
-      if (!media || (!zeroEvent && !late)) {
+      if (!media || !late) {
         pending += 1;
         continue;
       }
@@ -96,7 +96,7 @@ async function main() {
       await alert(
         zeroEvent ? 'fal-capture-zero' : 'fal-capture-timeout',
         row.id,
-        `${row.endpoint}: ${zeroEvent ? '$0 billing event' : 'no billing event in 30 min'}; final at hold ${hold}`
+        `${row.endpoint}: ${zeroEvent ? 'only a $0 billing event' : 'no billing event'} in ${MEDIA_CAPTURE_TIMEOUT_MS / 60_000} min; final at hold ${hold}`
       );
       if (!result.skipped) timedOut += 1;
       continue;

@@ -151,12 +151,12 @@ else
 fi
 
 # Fal billing-events capture (Cloud Run Job nia-fal-capture). Schedule only —
-# image/SA live in scripts/drama-infra.sh. G3 lag p95 ≈ 25m → */30.
+# image/SA live in scripts/drama-infra.sh. Poll */10 (G3 lag p95 ≈ 25m; media gives up at 60m).
 if gcloud scheduler jobs describe nia-fal-capture --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Update scheduler job nia-fal-capture (*/30)"
+  echo "==> Update scheduler job nia-fal-capture (*/10)"
   gcloud scheduler jobs update http nia-fal-capture \
     --project="$PROJECT" --location="$LOCATION" \
-    --schedule="*/30 * * * *" --time-zone="Etc/UTC"
+    --schedule="*/10 * * * *" --time-zone="Etc/UTC"
 else
   echo "==> nia-fal-capture scheduler missing — run scripts/drama-infra.sh apply first"
 fi

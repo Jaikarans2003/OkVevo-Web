@@ -296,3 +296,51 @@ Secrets redacted. Append-only. Target project unless noted: `okvevo-testing`.
 2026-10-14T14:21:20Z monitoring policies ensured
 2026-10-14T14:21:20Z scheduler: pass --origin to document the target; job itself is created by ops-billing-finish.sh
 2026-10-14T14:21:20Z done apply
+2026-12-19T05:04:29Z mode=dry-run project=okvevo-testing location=us-central1 bucket=okvevo-testing.firebasestorage.app origin=unset
+2026-12-19T05:04:31Z api enabled: secretmanager.googleapis.com
+2026-12-19T05:04:33Z api enabled: run.googleapis.com
+2026-12-19T05:04:36Z api enabled: cloudscheduler.googleapis.com
+2026-12-19T05:04:38Z api enabled: storage.googleapis.com
+2026-12-19T05:04:40Z api enabled: iamcredentials.googleapis.com
+2026-12-19T05:04:43Z api enabled: firebaserules.googleapis.com
+2026-12-19T05:04:44Z lifecycle dry-run shown (not written)
+2026-12-19T05:04:47Z storage.rules identical to deployed — skip
+2026-12-19T05:04:48Z FAL_BILLING_KEY: present (value not printed)
+2026-12-19T05:04:50Z sa exists: nia-fal-capture@okvevo-testing.iam.gserviceaccount.com
+2026-12-19T05:04:50Z + gcloud projects add-iam-policy-binding okvevo-testing --member=serviceAccount:nia-fal-capture@okvevo-testing.iam.gserviceaccount.com --role=roles/logging.logWriter --condition=None
+2026-12-19T05:04:50Z   (dry-run, not executed)
+2026-12-19T05:04:52Z + gcloud secrets add-iam-policy-binding DATABASE_URL --project=okvevo-testing --member=serviceAccount:nia-fal-capture@okvevo-testing.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor
+2026-12-19T05:04:52Z   (dry-run, not executed)
+2026-12-19T05:04:53Z + gcloud secrets add-iam-policy-binding FAL_BILLING_KEY --project=okvevo-testing --member=serviceAccount:nia-fal-capture@okvevo-testing.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor
+2026-12-19T05:04:53Z   (dry-run, not executed)
+2026-12-19T05:04:54Z FAL_BILLING_KEY accessor: nia-fal-capture@okvevo-testing.iam.gserviceaccount.com only (exact)
+2026-12-19T05:04:54Z + gcloud run jobs deploy nia-fal-capture --source=<staged capture context>
+2026-12-19T05:04:54Z   (dry-run, not executed)
+2026-12-19T05:04:54Z + gcloud run jobs add-iam-policy-binding nia-fal-capture --project=okvevo-testing --region=us-central1 --member=serviceAccount:nia-fal-capture@okvevo-testing.iam.gserviceaccount.com --role=roles/run.invoker
+2026-12-19T05:04:54Z   (dry-run, not executed)
+2026-12-19T05:04:56Z + gcloud scheduler jobs update http nia-fal-capture --project=okvevo-testing --location=us-central1 --schedule=*/30 * * * * --time-zone=Etc/UTC --uri=https://us-central1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/okvevo-testing/jobs/nia-fal-capture:run --http-method=POST --oauth-service-account-email=nia-fal-capture@okvevo-testing.iam.gserviceaccount.com
+2026-12-19T05:04:56Z   (dry-run, not executed)
+2026-12-19T05:04:56Z capture interval */30 * * * * (G3 lag p95≈25m → ceil+5 = 30m)
+2026-12-19T05:04:56Z monitoring required: HIGH logs + heartbeat absent 23h -> jaikaran.pesce@gmail.com
+2026-12-19T05:04:56Z   (dry-run, not executed)
+2026-12-19T05:04:56Z scheduler: pass --origin to document the target; job itself is created by ops-billing-finish.sh
+2026-12-19T05:04:56Z done dry-run
+2026-12-19T05:17:17Z mode=apply project=okvevo-testing location=us-central1 bucket=okvevo-testing.firebasestorage.app origin=unset
+2026-12-19T05:17:20Z api enabled: secretmanager.googleapis.com
+2026-12-19T05:17:23Z api enabled: run.googleapis.com
+2026-12-19T05:17:25Z api enabled: cloudscheduler.googleapis.com
+2026-12-19T05:17:28Z api enabled: storage.googleapis.com
+2026-12-19T05:17:30Z api enabled: iamcredentials.googleapis.com
+2026-12-19T05:17:32Z api enabled: firebaserules.googleapis.com
+2026-12-19T05:17:38Z lifecycle merged age=7 matchesPrefix=drama-inputs/
+2026-12-19T05:17:41Z storage.rules identical to deployed — skip
+2026-12-19T05:17:43Z FAL_BILLING_KEY: present (value not printed)
+2026-12-19T05:17:46Z sa exists: nia-fal-capture@okvevo-testing.iam.gserviceaccount.com
+2026-12-19T05:17:46Z + gcloud projects add-iam-policy-binding okvevo-testing --member=serviceAccount:nia-fal-capture@okvevo-testing.iam.gserviceaccount.com --role=roles/logging.logWriter --condition=None
+2026-12-19T05:17:51Z   ok
+2026-12-19T05:17:52Z + gcloud secrets add-iam-policy-binding DATABASE_URL --project=okvevo-testing --member=serviceAccount:nia-fal-capture@okvevo-testing.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor
+2026-12-19T05:17:54Z   ok
+2026-12-19T05:17:55Z + gcloud secrets add-iam-policy-binding FAL_BILLING_KEY --project=okvevo-testing --member=serviceAccount:nia-fal-capture@okvevo-testing.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor
+2026-12-19T05:17:57Z   ok
+2026-12-19T05:17:59Z FAL_BILLING_KEY accessor: nia-fal-capture@okvevo-testing.iam.gserviceaccount.com only (exact)
+2026-12-19T05:17:59Z + gcloud run jobs deploy nia-fal-capture --source=<staged capture context>

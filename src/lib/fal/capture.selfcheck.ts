@@ -10,10 +10,12 @@ import { applyCapture, applyReconcile, applyReserve } from '@/lib/gateway/reserv
 import { creditsFromUsd } from '@/lib/gateway/pricing';
 import {
   billingEventsFrom,
+  CAPTURE_INTERVAL_CRON,
   captureCharge,
   captureLagMs,
   eventCostUsd,
   falCreditsFromUsd,
+  MEDIA_CAPTURE_TIMEOUT_MS,
   mediaCaptureOutcome,
   pickEvent,
   shouldSetCapturedFalse,
@@ -144,5 +146,12 @@ assert.equal(absorb.settledCredits, 800);
 assert.equal(absorb.refund, 0);
 
 assert.equal(captureLagMs(Date.parse('2026-10-10T00:00:00Z'), '2026-10-10T00:12:00Z'), 12 * 60 * 1000);
+
+// Cadence: both ops scripts schedule the capture job at the code's interval, and the
+// media give-up stays ≥ 2× the measured billing-events lag p95 (25 min).
+for (const script of ['scripts/drama-infra.sh', 'scripts/ops-billing-finish.sh']) {
+  assert.ok(readFileSync(path.join(process.cwd(), script), 'utf8').includes(CAPTURE_INTERVAL_CRON), script);
+}
+assert.ok(MEDIA_CAPTURE_TIMEOUT_MS >= 2 * 25 * 60 * 1000);
 
 console.log('capture.selfcheck: ok');
