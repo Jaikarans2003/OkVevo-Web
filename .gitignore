@@ -54,6 +54,9 @@ services/agent/.env
 .env.test.local
 .env.production.local
 .ops-billing-secrets.env
+# Vendor price sheets (private costs; seed script reads them from ~/Downloads)
+*.xlsx
+OkVevo fal costs.json
 
 # Example templates are safe to commit
 !.env.example

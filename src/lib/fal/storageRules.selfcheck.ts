@@ -23,12 +23,23 @@ assert.ok(usersIdx > bucketIdx, 'users rule missing');
 const denyBlock = rules.slice(denyIdx, rules.indexOf('}', rules.indexOf('allow', denyIdx)));
 assert.match(denyBlock, /allow read, write: if false;/);
 
-// No other rule may grant access under drama-inputs (a wildcard sibling would
-// shadow the deny). The only wildcard match in the file must be users/**.
+// media-outputs is deny-all (signed URLs / Admin only). users/** is the only
+// client-grant wildcard. drama-inputs stays a per-file deny match.
+const mediaOutIdx = rules.indexOf('match /media-outputs/{allPaths=**}');
+assert.ok(mediaOutIdx > bucketIdx, 'media-outputs deny must be inside the bucket match');
+const mediaOutBlock = rules.slice(
+  mediaOutIdx,
+  rules.indexOf('}', rules.indexOf('allow', mediaOutIdx))
+);
+assert.match(mediaOutBlock, /allow read, write: if false;/);
+
 const wildcards = [...rules.matchAll(/match \/(.*\{allPaths=\*\*\}.*)\{/g)].map((m) =>
   m[1].trim()
 );
-assert.deepEqual(wildcards, ['users/{userId}/{allPaths=**}']);
+assert.deepEqual(wildcards, [
+  'media-outputs/{allPaths=**}',
+  'users/{userId}/{allPaths=**}',
+]);
 
 // Firestore: post-cutover deny-all (Admin SDK only; nothing client-readable).
 const fsRules = readFileSync(

@@ -15,8 +15,18 @@ export type BillingEvent = {
   request_id?: string;
   timestamp?: string;
   endpoint?: string;
-  cost_total?: number;
+  /** USD; may arrive as a decimal string. */
+  cost_total?: number | string | null;
+  cost_estimate_nano_usd?: number | string | null;
 };
+
+/** Billed USD for one event: cost_total, else cost_estimate_nano_usd / 1e9; 0 when absent. */
+export function eventCostUsd(e: BillingEvent): number {
+  const total = Number(e.cost_total);
+  if (e.cost_total != null && Number.isFinite(total) && total > 0) return total;
+  const nano = Number(e.cost_estimate_nano_usd);
+  return e.cost_estimate_nano_usd != null && Number.isFinite(nano) && nano > 0 ? nano / 1e9 : 0;
+}
 
 /** Response body: { billing_events: [...], next_cursor, has_more }. */
 export function billingEventsFrom(json: unknown): BillingEvent[] {
@@ -27,14 +37,29 @@ export function billingEventsFrom(json: unknown): BillingEvent[] {
 export function pickEvent(events: BillingEvent[], requestId: string): BillingEvent | null {
   // cost_total 0 is not a final bill — treating it as captured would lock
   // the charge at 0 and ignore a later real event.
-  return (
-    events.find(
-      (e) =>
-        e.request_id === requestId &&
-        typeof e.cost_total === 'number' &&
-        e.cost_total > 0
-    ) ?? null
-  );
+  return events.find((e) => e.request_id === requestId && eventCostUsd(e) > 0) ?? null;
+}
+
+/** Media job with no positive billing event this long after settle → final at the hold. */
+export const MEDIA_CAPTURE_TIMEOUT_MS = 30 * 60 * 1000;
+
+/**
+ * Media final (r6): uncapped = max(formula, floor) from SQL; final never
+ * above the hold. Over the hold → honoured_vendor_sale when an honoured sale
+ * row was active at quote time, else absorbed_cost_overage.
+ */
+export function mediaCaptureOutcome(o: {
+  formulaCredits: number;
+  floorCredits: number;
+  holdCredits: number;
+  honoured: boolean;
+}): { finalCredits: number; kind: 'capture' | 'honoured_vendor_sale' | 'absorbed_cost_overage' } {
+  const uncapped = Math.max(o.formulaCredits, o.floorCredits);
+  if (uncapped <= o.holdCredits) return { finalCredits: uncapped, kind: 'capture' };
+  return {
+    finalCredits: o.holdCredits,
+    kind: o.honoured ? 'honoured_vendor_sale' : 'absorbed_cost_overage',
+  };
 }
 
 /** final credits = min(creditsFromUsd(cost_total), reserve). Never above reserve. */

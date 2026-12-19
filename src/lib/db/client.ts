@@ -7,6 +7,8 @@ import postgres from 'postgres'
 
 import { isLocalMode, localDefault, required } from '@/config/env'
 
+import { assertLocalDatabaseUrl, isTestEntry } from './localOnly'
+
 const globalForDb = globalThis as typeof globalThis & {
   __okvevoSql?: ReturnType<typeof postgres>
 }
@@ -20,6 +22,7 @@ function createSql(): ReturnType<typeof postgres> {
         process.env
       )
     : required('DATABASE_URL', process.env)
+  if (isTestEntry()) assertLocalDatabaseUrl(url)
   return postgres(url, {
     prepare: false,
     ssl: local ? false : 'require',

@@ -460,12 +460,19 @@ capture_step() {
 
   run gcloud projects add-iam-policy-binding "$PROJECT" \
     --member="serviceAccount:$CAPTURE_SA" \
-    --role="roles/datastore.user" \
-    --condition=None
-  run gcloud projects add-iam-policy-binding "$PROJECT" \
-    --member="serviceAccount:$CAPTURE_SA" \
     --role="roles/logging.logWriter" \
     --condition=None
+  if ! gcloud secrets describe DATABASE_URL --project="$PROJECT" >/dev/null 2>&1; then
+    log "DATABASE_URL secret: MISSING — capture job reads Postgres"
+    if [[ "$MODE" == "apply" ]]; then
+      echo "STOP: DATABASE_URL does not exist in $PROJECT" >&2
+      exit 1
+    fi
+  else
+    run gcloud secrets add-iam-policy-binding DATABASE_URL --project="$PROJECT" \
+      --member="serviceAccount:$CAPTURE_SA" \
+      --role="roles/secretmanager.secretAccessor"
+  fi
 
   if gcloud secrets describe FAL_BILLING_KEY --project="$PROJECT" >/dev/null 2>&1; then
     run gcloud secrets add-iam-policy-binding FAL_BILLING_KEY --project="$PROJECT" \
@@ -504,18 +511,15 @@ print("\n".join(sorted(accessors)))
     cp "$ROOT/jobs/fal-capture/Dockerfile" "$ctx/Dockerfile"
     cp "$ROOT/.dockerignore" "$ctx/.dockerignore"
     cp "$ROOT/package.json" "$ROOT/package-lock.json" "$ctx/"
-    mkdir -p "$ctx/src/lib/fal" "$ctx/src/lib/gateway" "$ctx/src/lib/ops" "$ctx/scripts"
-    cp "$ROOT/src/lib/fal/capture.ts" "$ctx/src/lib/fal/"
-    cp "$ROOT/src/lib/gateway/reserve.ts" "$ctx/src/lib/gateway/"
-    cp "$ROOT/src/lib/gateway/captureCredits.ts" "$ctx/src/lib/gateway/"
-    cp "$ROOT/src/lib/ops/alert.ts" "$ctx/src/lib/ops/"
+    mkdir -p "$ctx/src" "$ctx/scripts"
+    cp -R "$ROOT/src/lib" "$ROOT/src/config" "$ctx/src/"
     cp "$ROOT/scripts/fal-capture-job.ts" "$ctx/scripts/"
     gcloud run jobs deploy "$CAPTURE_JOB" \
       --project="$PROJECT" \
       --region="$LOCATION" \
       --source="$ctx" \
       --service-account="$CAPTURE_SA" \
-      --set-secrets="FAL_BILLING_KEY=FAL_BILLING_KEY:latest" \
+      --set-secrets="FAL_BILLING_KEY=FAL_BILLING_KEY:latest,DATABASE_URL=DATABASE_URL:latest" \
       --memory=512Mi \
       --task-timeout=10m \
       --max-retries=1 \

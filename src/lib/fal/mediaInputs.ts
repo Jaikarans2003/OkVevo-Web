@@ -8,7 +8,7 @@
  * Anything else (foreign URLs, data URLs, raw paths) fails BEFORE any hold.
  */
 
-import type { MediaContext } from '@/lib/fal/rateCard';
+import type { MediaContext } from '@/lib/fal/priceGate';
 
 /** Arg keys that carry media, and the shape of each. */
 export const MEDIA_ARG_KEYS: Record<string, 'image' | 'image[]' | 'audio' | 'video[]' | 'audio[]'> = {

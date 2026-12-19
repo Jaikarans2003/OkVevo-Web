@@ -52,6 +52,16 @@ fi
 source "$SECRETS"
 : "${CRON_SECRET:?}"
 : "${RAZORPAY_WEBHOOK_SECRET:?}"
+# Never xtrace Authorization headers (prior leak came from echoed gcloud argv).
+set +x
+# After Secret Manager upsert, reload for scheduler headers; never print the value.
+reload_cron_secret() {
+  local from_sm
+  from_sm="$(gcloud secrets versions access latest --secret=CRON_SECRET --project="$PROJECT" 2>/dev/null || true)"
+  if [[ -n "$from_sm" ]]; then
+    CRON_SECRET="$from_sm"
+  fi
+}
 
 gcloud config set project "$PROJECT"
 
@@ -64,6 +74,7 @@ firebase deploy --only firestore:rules,firestore:indexes --project "$PROJECT" --
 echo "==> Secret Manager: CRON_SECRET + RAZORPAY_WEBHOOK_SECRET (--force = non-interactive)"
 printf '%s' "$CRON_SECRET" | firebase apphosting:secrets:set CRON_SECRET --project "$PROJECT" --data-file - --force --non-interactive
 printf '%s' "$RAZORPAY_WEBHOOK_SECRET" | firebase apphosting:secrets:set RAZORPAY_WEBHOOK_SECRET --project "$PROJECT" --data-file - --force --non-interactive
+reload_cron_secret
 
 echo "==> Grant App Hosting backend access to secrets (idempotent)"
 firebase apphosting:secrets:grantaccess CRON_SECRET,RAZORPAY_WEBHOOK_SECRET --backend "$BACKEND" --project "$PROJECT" --non-interactive || true

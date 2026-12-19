@@ -1,0 +1,59 @@
+/**
+ * Self-check: sheet seed parser (plan r6 Decision 20, Q4). Fixture prices are
+ * made up — real vendor costs stay in the private sheet / JSON, never in git.
+ * Run: npx tsx src/lib/media/seedCosts.selfcheck.ts
+ */
+import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { hfRows, loadFalCosts, planSeed } from '../../../scripts/seed-media-vendor-cost-overrides'
+
+const range = hfRows(151, 'vendor/model-a', '$0.10 – $1.10 / sec · 480p – 4k · 4–30s')
+assert.deepEqual(
+  range.map((r) => [r.tier_key, r.cost_usd, r.source]),
+  [
+    ['resolution=480p', 0.5, 'manual_estimate'],
+    ['resolution=720p', 3, 'manual_estimate'],
+    ['resolution=1080p', 3, 'manual_estimate'],
+    ['resolution=4k', 5.5, 'manual_estimate'],
+    ['default', 5.5, 'manual_estimate'],
+  ],
+  'range: low / midpoints / high, reference 5 s'
+)
+
+const single = hfRows(106, 'model-b', '$2.00 / request')
+assert.deepEqual(single.map((r) => [r.tier_key, r.cost_usd, r.source]), [['default', 2, 'manual']])
+
+const plan = planSeed(
+  new Map([
+    [35, { B: 'Fal Is Not Hosting This, This Is Not Required.', D: 'fal-ai/model-c' }],
+    [7, { B: 'Text tokens (per 1M): $1.00 input', D: 'vendor/token-model' }],
+    [99, { B: 'No price shown on console · 480p – 1080p', D: 'hf:higgsfield/model-d' }],
+    [66, { B: 'per-second pricing pasted from Fal', D: 'vendor/video-model' }],
+  ]),
+  { 'vendor/video-model': { unit: 'second', tiers: { '480p': 0.1, '720p': 0.2, '1080p': 0.4 } } }
+)
+assert.deepEqual(plan.hidden.map((h) => h.reason), ['fal_not_hosting', 'no_price_on_console'])
+assert.deepEqual(plan.liveOnly.map((h) => h.path), ['vendor/token-model'], 'rows missing from the Fal cost file get no manual row')
+assert.deepEqual(
+  plan.seed.map((r) => [r.tier_key, r.cost_usd]),
+  [
+    ['resolution=480p', 0.5],
+    ['resolution=720p', 1],
+    ['resolution=1080p', 2],
+    ['default', 2],
+  ],
+  'Fal per-second rows store a 5 s reference job; default = highest tier'
+)
+
+const dir = mkdtempSync(path.join(os.tmpdir(), 'fal-costs-'))
+const bad = path.join(dir, 'bad.json')
+writeFileSync(bad, JSON.stringify({ 'vendor/x': { unit: 'second', tiers: { default: 0 } } }))
+assert.throws(() => loadFalCosts(bad), /bad entry for vendor\/x/, 'zero or missing cost is rejected')
+const good = path.join(dir, 'good.json')
+writeFileSync(good, JSON.stringify({ 'vendor/x': { unit: 'image', tiers: { default: 0.1 } } }))
+assert.equal(loadFalCosts(good)['vendor/x'].tiers.default, 0.1)
+
+console.log('seedCosts.selfcheck ok')

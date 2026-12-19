@@ -14,6 +14,15 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AGENT = path.join(ROOT, 'services/agent');
 
+// Same rule as src/lib/db/localOnly.ts: tests never touch staging/production.
+if (
+  process.env.DATABASE_URL &&
+  !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(process.env.DATABASE_URL).hostname)
+) {
+  console.error('Refusing to run checks: DATABASE_URL points at a non-local database. Unset it and retry.');
+  process.exit(1);
+}
+
 const results = [];
 
 // Drama, billing, and rules checks must exist. A missing file is a failure,

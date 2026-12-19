@@ -1,0 +1,217 @@
+/**
+ * B5 failover: one run, many attempts.
+ * Vendor 1 fails → vendor 2 succeeds → one hold, one charge.
+ * Both vendors return → only the live attempt settles; the late one is ignored.
+ * Input errors never fall back; all-moderation → content_blocked.
+ * Run: npx tsx src/lib/media/failover.ledgercheck.ts
+ */
+import assert from 'node:assert/strict'
+
+process.env.OKVEVO_ENV ??= 'local'
+process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+process.env.FIRESTORE_EMULATOR_HOST ??= 'localhost:0'
+process.env.FAL_KEY ??= 'ledgercheck-key'
+
+const { sql } = await import('@/lib/db/client')
+const { ensureUserAndBilling, getBillingByUserId } = await import('@/lib/db/wallet')
+const { readGatewayJob, reserveFalRun } = await import('@/lib/gateway/debit')
+const { settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
+const { claimMediaJobFinalizing, finishMediaJob } = await import('./jobs')
+const { mediaQuoteSnapshot, quoteMediaModel } = await import('./quote')
+const { listMediaAttempts, planMediaAttempts, resolveAttemptResult } = await import('./attempts')
+type Submitters = import('./attempts').VendorSubmitters
+type SubmitResult = Awaited<ReturnType<Submitters['submit']>>
+
+const stamp = Date.now().toString(16)
+const modelId = `ledger-failover-${stamp}`
+const falPath = `ledger/failover-${stamp}`
+const hfPath = `ledger/hf-failover-${stamp}`
+
+await sql`
+  insert into public.media_models (id, display_name, type, kind, status)
+  values (${modelId}, 'Ledger failover', 'image', 'model', 'active')
+`
+await sql`
+  insert into public.media_model_routes (model_id, vendor, vendor_model_id, available)
+  values (${modelId}, 'fal', ${falPath}, true), (${modelId}, 'higgsfield', ${hfPath}, true)
+`
+await sql`
+  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note)
+  values ('fal', ${falPath}, 'default', 0.10, 'manual', 'ledgercheck'),
+         ('higgsfield', ${hfPath}, 'default', 0.12, 'manual', 'ledgercheck')
+`
+
+let seq = 0
+
+function fakes(
+  results: { fal?: SubmitResult[]; higgsfield?: SubmitResult[] },
+  calls: string[] = []
+): Submitters {
+  return {
+    async submit(vendor, _model, _args, key) {
+      calls.push(`${vendor}:${key}`)
+      const next = results[vendor]?.shift()
+      if (!next) throw new Error(`unexpected ${vendor} submit`)
+      return next
+    },
+    async cancel(vendor, url) {
+      calls.push(`cancel:${vendor}:${url}`)
+    },
+  }
+}
+
+const accepted = (requestId: string): SubmitResult => ({
+  ok: true,
+  requestId,
+  statusUrl: `https://vendor.test/${requestId}/status`,
+  responseUrl: `https://vendor.test/${requestId}`,
+  cancelUrl: `https://vendor.test/${requestId}/cancel`,
+})
+
+async function startRun(submitters: Submitters) {
+  const uid = `failover-${seq}-${stamp}`
+  const runId = `run-${seq++}-${stamp}`
+  await ensureUserAndBilling(sql, uid, {
+    plan: 'starter',
+    planStatus: 'active',
+    allocationBalance: 1000,
+    topUpBalance: 0,
+    currentPeriodEnd: new Date(Date.now() + 30 * 864e5),
+  })
+  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, canonical: true })
+  if ('error' in q) throw new Error(q.error)
+  assert.deepEqual(
+    q.candidates.map((c) => c.vendor),
+    ['fal', 'higgsfield'],
+    'cheapest manual route first'
+  )
+  assert.equal(q.holdCredits, 240, 'hold = highest route price (0.12 × 2 × 1000)')
+  const reserved = await reserveFalRun({
+    uid,
+    runId,
+    bodyHash: `hash-${runId}`,
+    estimatedCredits: q.holdCredits,
+    extra: { runId, endpoint: modelId, falBody: { prompt: 'x' }, priceSnapshot: mediaQuoteSnapshot(q) },
+  })
+  assert.equal(reserved.kind, 'created')
+  const holdId = reserved.holdId
+  await planMediaAttempts(holdId, runId, q)
+  const outcome = await submitReservedHold(uid, runId, holdId, false, false, submitters)
+  return { uid, runId, holdId, outcome }
+}
+
+async function balance(uid: string) {
+  return (await getBillingByUserId(sql, uid))?.allocationBalance
+}
+
+async function settlements(holdId: string) {
+  const [r] = await sql<{ n: number }[]>`
+    select count(*)::int as n from public.media_settlements where job_id = ${holdId}
+  `
+  return r!.n
+}
+
+async function finishMedia(holdId: string) {
+  const won = await claimMediaJobFinalizing(holdId)
+  assert.ok(won, 'media job claimed once')
+  await finishMediaJob(won!, true, 'webhook')
+}
+
+// --- Vendor 1 fails at submit → vendor 2 succeeds → one hold, one charge. ---
+{
+  const calls: string[] = []
+  const { uid, runId, holdId, outcome } = await startRun(
+    fakes(
+      {
+        fal: [{ ok: false, status: 503, message: 'fal submit 503: overloaded' }],
+        higgsfield: [accepted(`hf-a-${stamp}`)],
+      },
+      calls
+    )
+  )
+  assert.deepEqual(outcome, { ok: true, requestId: holdId })
+  assert.deepEqual(calls, [`fal:${runId}:1`, `higgsfield:${runId}:2`], 'idempotency key run_id:attempt_n')
+  assert.equal(await balance(uid), 760, 'held once (240), not re-held on retry')
+
+  const attempts = await listMediaAttempts(holdId)
+  assert.deepEqual(
+    attempts.map((a) => [a.status, a.failure_reason]),
+    [
+      ['failed', 'http_5xx'],
+      ['submitted', null],
+    ]
+  )
+  const job = await readGatewayJob(holdId)
+  assert.equal(job?.status, 'submitted')
+  assert.equal(job?.falRequestId, `hf-a-${stamp}`)
+  assert.equal(job?.endpoint, hfPath)
+
+  await settleFalJob({ requestId: holdId, ok: true })
+  await finishMedia(holdId)
+  assert.equal(await balance(uid), 760, 'one charge at the HF route price (240)')
+  assert.equal(await settlements(holdId), 1)
+  assert.equal((await listMediaAttempts(holdId))[1]!.status, 'succeeded')
+
+  await settleFalJob({ requestId: holdId, ok: true })
+  assert.equal(await balance(uid), 760, 'duplicate result is a no-op')
+}
+
+// --- Both vendors return: attempt 1 failed after accept, attempt 2 took over. ---
+{
+  const { uid, holdId, outcome } = await startRun(fakes({ fal: [accepted(`fal-b-${stamp}`)] }))
+  assert.deepEqual(outcome, { ok: true, requestId: holdId })
+
+  const failedOver = await resolveAttemptResult(
+    { vendor: 'fal', vendorRequestId: `fal-b-${stamp}`, ok: false, failureDetail: 'worker crashed' },
+    fakes({ higgsfield: [accepted(`hf-b-${stamp}`)] })
+  )
+  assert.equal(failedOver.action, 'failed_over')
+  assert.equal((await readGatewayJob(holdId))?.falRequestId, `hf-b-${stamp}`)
+  const [mj] = await sql`select vendor, vendor_request_id, state from public.media_jobs where id = ${holdId}`
+  assert.deepEqual({ ...mj }, { vendor: 'higgsfield', vendor_request_id: `hf-b-${stamp}`, state: 'running' })
+
+  // Late OK from the failed Fal attempt arrives via its alias: ignored, never charged.
+  assert.equal(await settleFalJob({ requestId: `fal-b-${stamp}`, ok: true }), 'ignored')
+  assert.equal(await balance(uid), 760)
+  assert.equal((await readGatewayJob(holdId))?.status, 'submitted', 'late result did not settle the run')
+
+  // The live attempt wins and settles exactly once.
+  await settleFalJob({ requestId: holdId, ok: true })
+  await finishMedia(holdId)
+  assert.equal(await settleFalJob({ requestId: `fal-b-${stamp}`, ok: true }), undefined)
+  assert.equal(await balance(uid), 760)
+  assert.equal(await settlements(holdId), 1)
+  assert.deepEqual(
+    (await listMediaAttempts(holdId)).map((a) => a.status),
+    ['failed', 'succeeded']
+  )
+}
+
+// --- Input error (400): no fallback, hold released once. ---
+{
+  const calls: string[] = []
+  const { uid, holdId, outcome } = await startRun(
+    fakes({ fal: [{ ok: false, status: 400, message: 'fal submit 400: bad prompt' }] }, calls)
+  )
+  assert.equal(outcome.ok, false)
+  assert.equal(calls.length, 1, 'second route never tried on an input error')
+  assert.equal(await balance(uid), 1000)
+  assert.equal((await readGatewayJob(holdId))?.status, 'released')
+  assert.deepEqual(
+    (await listMediaAttempts(holdId)).map((a) => a.status),
+    ['failed', 'abandoned']
+  )
+}
+
+// --- Every route refuses for moderation → content_blocked, credits returned. ---
+{
+  const refused: SubmitResult = { ok: false, status: 422, message: 'content policy violation' }
+  const { uid, holdId, outcome } = await startRun(fakes({ fal: [refused], higgsfield: [{ ...refused }] }))
+  assert.equal(outcome.ok, false)
+  assert.equal(!outcome.ok && outcome.status, 422)
+  assert.equal(await balance(uid), 1000)
+  assert.equal((await readGatewayJob(holdId))?.clientCode, 'content_blocked')
+}
+
+console.log('failover.ledgercheck: ok')
+await sql.end({ timeout: 1 })
