@@ -10,7 +10,8 @@ import { estimateFalItems } from '@/lib/fal/client'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 
-import { estimateHiggsfield, higgsfieldConfigured } from './higgsfieldClient'
+import { higgsfieldConfigured } from './higgsfieldClient'
+import { findHiggsfieldEntry, higgsfieldReferenceCost } from './higgsfieldMap'
 import { referenceArgs, tierKeyFor, TIER_AUDIO_KEYS, TIER_STRING_KEYS, type MediaVendor } from './mediaPrice'
 import { claimMediaSyncLease, releaseMediaSyncLease, saveMediaSyncCheckpoint } from './syncLease'
 
@@ -222,14 +223,11 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
           out.cutShort = true
           break
         }
-        const est = await estimateHiggsfield(r.vendor_model_id)
-        if (!est || !(est.usd > 0)) continue
+        const entry = findHiggsfieldEntry(r.vendor_model_id)
+        const est = entry ? await higgsfieldReferenceCost(entry) : null
+        if (!est) continue
         out.hfPriced += 1
-        tally(await recordCost('higgsfield', r.vendor_model_id, 'default', {
-          costUsd: est.usd,
-          listUsd: est.usd,
-          percentDiscount: 0,
-        }))
+        tally(await recordCost('higgsfield', r.vendor_model_id, 'default', { ...est, percentDiscount: 0 }))
       }
     }
 

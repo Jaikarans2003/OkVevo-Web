@@ -545,6 +545,26 @@ isOneToOne: true
       referencedColumns: ["run_id"]
     }
                   ]
+                },"media_soul_characters": {
+                  Row: {
+                    "created_at": string,"id": string,"model_version": string | null,"name": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"id": string,"model_version"?: string | null,"name"?: string,"user_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"id"?: string,"model_version"?: string | null,"name"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_soul_characters_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "users"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"media_sync_runs": {
                   Row: {
                     "cursor_checkpoint": NonNullable<Json>,"id": string,"locked_until": string,"updated_at": string

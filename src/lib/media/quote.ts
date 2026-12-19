@@ -13,6 +13,7 @@ import {
   referenceScale,
   resolveMediaPrice,
   tierKeyFor,
+  type LiveCost,
   type RoutePrice,
 } from './mediaPrice'
 import { mapCanonicalArgs } from './canonical'
@@ -96,15 +97,16 @@ export async function quoteMediaModel(opts: {
 
   const priced = await Promise.all(
     usable.map(async ({ route, args }) => {
-      const live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
+      let live: LiveCost | null = null
       let scale = referenceScale(model.type, args)
-      // Output length follows the source clip: never price it as the 5 s reference.
-      const clip =
-        model.type === 'video' && args.duration == null && isClipPriced(route.vendor_model_id) ? args.video_url : undefined
-      if (!live && typeof clip === 'string') {
-        const seconds = await sourceClipBilledSeconds(clip, route.vendor_model_id)
+      // Output length follows the source clip and the live estimate ignores it: price the
+      // measured portal upload at the sheet rate, never as the 5 s reference.
+      if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema)) {
+        const seconds = await sourceClipBilledSeconds(args.video_url, route.vendor_model_id)
         if (seconds == null) return 'unreadable_clip' as const
         scale = seconds / REFERENCE_SECONDS
+      } else {
+        live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
       }
       const price = await resolveMediaPrice({
         vendor: route.vendor,
@@ -116,8 +118,10 @@ export async function quoteMediaModel(opts: {
       return price ? { ...price, args } : null
     })
   )
-  if (priced.includes('unreadable_clip')) return { error: UNREADABLE_CLIP_ERROR, status: 400 }
   const prices = priced.filter((p): p is QuoteCandidate => p != null && p !== 'unreadable_clip')
+  if (prices.length === 0 && priced.includes('unreadable_clip')) {
+    return { error: UNREADABLE_CLIP_ERROR, status: 400 }
+  }
   const ordered = orderRoutes(
     prices.map((p) => ({
       vendor: p.vendor,

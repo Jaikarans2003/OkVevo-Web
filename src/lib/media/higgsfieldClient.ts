@@ -124,6 +124,7 @@ export async function submitHiggsfield(
     return { ok: false, status: 401, message: 'Higgsfield key missing' }
   }
   const path = restModelPath.replace(/^\//, '')
+  if (path === SOUL_ID_PATH) return submitSoulId(auth, body)
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? '').trim().replace(/\/$/, '')
   const webhook =
     siteUrl.length > 0
@@ -166,7 +167,49 @@ export async function submitHiggsfield(
   }
 }
 
+export const SOUL_ID_PATH = 'soul-id'
+
+/**
+ * Soul ID trains a character: POST /v1/custom-references. No request_id, no
+ * webhook and no cancel — the media sweeper polls the reference until
+ * completed/failed; the returned id is the character for later Soul jobs.
+ */
+async function submitSoulId(
+  auth: string,
+  body: Record<string, unknown>
+): Promise<Awaited<ReturnType<typeof submitHiggsfield>>> {
+  const urls = Array.isArray(body.image_urls) ? body.image_urls.filter((u): u is string => typeof u === 'string') : []
+  let res: Response
+  try {
+    res = await fetch(`${HF_BASE}/v1/custom-references`, {
+      method: 'POST',
+      headers: { Authorization: auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: body.name,
+        model_version: body.model_version ?? 'v1',
+        input_images: urls.map((image_url) => ({ type: 'image_url', image_url })),
+      }),
+      signal: AbortSignal.timeout(30_000),
+      cache: 'no-store',
+    })
+  } catch (err) {
+    return { ok: false, status: null, ambiguous: true, message: err instanceof Error ? err.message : 'soul id submit failed' }
+  }
+  const text = await res.text()
+  if (!res.ok) return { ok: false, status: res.status, message: `soul id submit ${res.status}: ${text.slice(0, 400)}` }
+  let id: string | undefined
+  try {
+    id = (JSON.parse(text) as { id?: string }).id
+  } catch {
+    id = undefined
+  }
+  if (!id) return { ok: false, status: res.status, ambiguous: true, message: 'soul id submit missing id' }
+  const statusUrl = `${HF_BASE}/v1/custom-references/${id}`
+  return { ok: true, requestId: id, statusUrl, responseUrl: statusUrl, cancelUrl: '' }
+}
+
 export async function cancelHiggsfield(cancelUrl: string): Promise<void> {
+  if (!cancelUrl) return
   await fetch(cancelUrl, {
     method: 'POST',
     headers: { Authorization: higgsfieldAuthHeader() },

@@ -62,7 +62,9 @@ import {
   indexPayloadMedia,
   MediaResolveError,
   resolveMediaArgs,
+  resolveUploadRefs,
 } from '@/lib/fal/mediaResolve';
+import { persistSoulCharacter, soulCharacterDenied } from '@/lib/media/soulCharacters';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
 import { parseFalQueuePath } from '@/lib/fal/queuePath';
 import { applyFalSafetyOff } from '@/lib/fal/safety';
@@ -352,6 +354,20 @@ export async function settleFalJob(opts: {
         condition: 'voice-record-failed',
         id: requestId,
         text: `settled ${endpoint} but clonedVoices write failed`,
+      },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    );
+  }
+  try {
+    await persistSoulCharacter(job.uid, endpoint, args, opts.payload);
+  } catch (err) {
+    console.error('soul character persist failed', err);
+    await sendOpsAlert(
+      {
+        severity: 'HIGH',
+        condition: 'soul-character-record-failed',
+        id: requestId,
+        text: `settled ${endpoint} but media_soul_characters write failed`,
       },
       { nowMs: Date.now(), store: alertStore(sql) }
     );
@@ -988,11 +1004,20 @@ async function handleSubmit(
   // Registry media runs send each route its own quoted body (media_job_attempts).
   let resolvedArgs = args;
   let media: MediaContext | undefined;
+  let plannedQuote = mediaQuote;
   try {
     if (!mediaQuote) {
       const resolved = await resolveMediaArgs(endpoint, args, uid);
       resolvedArgs = resolved.falArgs;
       media = resolved.media;
+    } else {
+      if (await soulCharacterDenied(uid, mediaQuote.candidates.map((c) => c.args))) {
+        return jsonError(403, 'custom_reference_id is not a Soul character owned by this account');
+      }
+      const candidates = await Promise.all(
+        mediaQuote.candidates.map(async (c) => ({ ...c, args: await resolveUploadRefs(c.args, uid) }))
+      );
+      plannedQuote = { ...mediaQuote, candidates };
     }
   } catch (err) {
     if (err instanceof MediaResolveError) return jsonError(400, err.message);
@@ -1104,7 +1129,7 @@ async function handleSubmit(
       return jsonError(202, 'Fal submit outcome unknown; hold kept, not resubmitted');
     }
     holdId = reserved.holdId;
-    if (mediaQuote) await planMediaAttempts(holdId, runId, mediaQuote);
+    if (plannedQuote) await planMediaAttempts(holdId, runId, plannedQuote);
     if (reserved.placement === 'queued') {
       const slot = await slotView(uid, holdId);
       return NextResponse.json(

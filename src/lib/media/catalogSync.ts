@@ -1,7 +1,8 @@
 /**
  * Incremental media catalog sync (B2).
  * Lease-locked; Fal commercial image/video via /v1/models + live pricing.
- * Higgsfield rows from higgsfield-map.json + /estimate.
+ * Higgsfield rows from higgsfield-map.json (type = real output) + /estimate
+ * reference job; a description-only estimate falls back to the sheet cost.
  * Fail-closed: active only if resolve_media_price prices it (live, else stored cost).
  */
 import { falServerKey } from '@/lib/fal/client'
@@ -37,12 +38,12 @@ import {
   type FalOtherEndpoint,
 } from './falDiscover'
 import { higgsfieldConfigured } from './higgsfieldClient'
+import { higgsfieldReferenceCost, loadHiggsfieldMap, type HiggsfieldMapEntry } from './higgsfieldMap'
 import { liveRouteCost, referenceArgs, resolveMediaPrice, type RoutePrice } from './mediaPrice'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
 } from './vendorNames'
-import higgsfieldMapJson from './higgsfield-map.json'
 
 /** Endpoints priced per cron claim (App Hosting ~60s budget + 429 backoff). */
 export const FAL_SYNC_CHUNK = Number(process.env.FAL_SYNC_CHUNK_OVERRIDE || 40) || 40
@@ -59,24 +60,11 @@ export type CatalogSyncResult = {
   done?: boolean
 }
 
-type HiggsfieldMapEntry = {
-  mcp_id: string
-  rest_model_path: string | null
-  kind: 'model' | 'workflow'
-  verified_at?: string
-}
-
 type SyncCheckpoint = {
   phase: 'fal' | 'hf' | 'done'
   i: number
   /** Curated Fal endpoints for this pass. */
   endpoints?: FalDiscoveredEndpoint[]
-}
-
-function loadHiggsfieldMap(): HiggsfieldMapEntry[] {
-  return Array.isArray(higgsfieldMapJson)
-    ? (higgsfieldMapJson as HiggsfieldMapEntry[])
-    : []
 }
 
 function parseCheckpoint(raw: unknown): SyncCheckpoint {
@@ -215,71 +203,124 @@ async function upsertFalEndpoint(
   return status
 }
 
+/** Route row → vendor_input_schema: canonical mapping fields + Higgsfield's schema as-is. */
+function higgsfieldRouteSchema(entry: HiggsfieldMapEntry) {
+  const s = entry.input_schema
+  if (!s) return {}
+  const props = s.properties ?? {}
+  const names = new Set([...Object.keys(props), ...(s.required ?? [])])
+  return {
+    fields: Object.fromEntries(
+      [...names].map((f) => [f, props[f]?.type === 'array' || (!props[f] && f.endsWith('s')) ? 'array' : 'scalar'])
+    ),
+    required: s.required ?? [],
+    json_schema: s,
+  }
+}
+
 async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active' | 'hidden'> {
   const modelId = entry.mcp_id
   const path = entry.rest_model_path
-  const price = path
-    ? await resolveMediaPrice({
-        vendor: 'higgsfield',
-        vendorModelId: path,
-        tierKey: 'default',
-        live: await liveRouteCost('higgsfield', path, { prompt: 'estimate' }),
-      })
-    : null
+  const price =
+    path && !entry.hidden_reason
+      ? await resolveMediaPrice({
+          vendor: 'higgsfield',
+          vendorModelId: path,
+          tierKey: 'default',
+          live: await higgsfieldReferenceCost(entry),
+        })
+      : null
   const available = Boolean(price)
-  const status = available ? 'active' : 'hidden'
-  const hiddenReason = available ? null : 'needs_price'
+  const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : 'needs_price'
 
   await sql`
     insert into public.media_models (
       id, display_name, description, type, kind, modes, status, hidden_reason, updated_at
     ) values (
       ${modelId},
-      ${modelId.replace(/-/g, ' ')},
-      ${stripMediaVendorNames('')},
-      ${'image'},
+      ${stripMediaVendorNames(entry.display_name)},
+      ${''},
+      ${entry.type},
       ${entry.kind},
-      ${['text_to_image']},
-      ${status},
+      ${entry.modes},
+      ${available ? 'active' : 'hidden'},
       ${hiddenReason},
       now()
     )
     on conflict (id) do update set
+      display_name = case
+        when exists (
+          select 1 from public.media_model_routes r where r.model_id = media_models.id and r.vendor = 'fal'
+        ) then media_models.display_name
+        else excluded.display_name
+      end,
+      type = excluded.type,
       kind = excluded.kind,
-      status = excluded.status,
-      hidden_reason = excluded.hidden_reason,
+      modes = case
+        when exists (
+          select 1 from public.media_model_routes r where r.model_id = media_models.id and r.vendor = 'fal'
+        ) then array(select distinct unnest(media_models.modes || excluded.modes))
+        else excluded.modes
+      end,
       updated_at = now()
   `
 
-  const pricingJson = price ? routePricingJson(price) : null
-
-  if (!entry.rest_model_path) {
-    return status
+  if (path) {
+    await sql`
+      insert into public.media_model_routes (
+        model_id, vendor, vendor_model_id, pricing, vendor_input_schema, available, last_checked_at, last_error, updated_at
+      ) values (
+        ${modelId},
+        ${'higgsfield'},
+        ${path},
+        ${price ? sql.json(routePricingJson(price)) : null},
+        ${sql.json(higgsfieldRouteSchema(entry) as never)},
+        ${available},
+        now(),
+        ${hiddenReason},
+        now()
+      )
+      on conflict (vendor, vendor_model_id) do update set
+        model_id = excluded.model_id,
+        pricing = excluded.pricing,
+        vendor_input_schema = excluded.vendor_input_schema,
+        available = excluded.available,
+        last_checked_at = now(),
+        last_error = excluded.last_error,
+        updated_at = now()
+    `
   }
 
-  await sql`
-    insert into public.media_model_routes (
-      model_id, vendor, vendor_model_id, pricing, available, last_checked_at, last_error, updated_at
-    ) values (
-      ${modelId},
-      ${'higgsfield'},
-      ${entry.rest_model_path},
-      ${pricingJson ? sql.json(pricingJson) : null},
-      ${available},
-      now(),
-      ${available ? null : hiddenReason},
-      now()
-    )
-    on conflict (vendor, vendor_model_id) do update set
-      model_id = excluded.model_id,
-      pricing = excluded.pricing,
-      available = excluded.available,
-      last_checked_at = now(),
-      last_error = excluded.last_error,
-      updated_at = now()
+  // Shared models carry a Fal route too: active while any route is available.
+  const [row] = await sql<{ status: 'active' | 'hidden' }[]>`
+    update public.media_models m
+       set status = case when exists (
+             select 1 from public.media_model_routes r where r.model_id = m.id and r.available
+           ) then 'active' else 'hidden' end,
+           hidden_reason = case when exists (
+             select 1 from public.media_model_routes r where r.model_id = m.id and r.available
+           ) then null else ${hiddenReason} end,
+           updated_at = now()
+     where m.id = ${modelId}
+    returning m.status
   `
+  return row?.status ?? 'hidden'
+}
 
-  return status
+/** Higgsfield routes no longer in the bundled map stop routing (e.g. renamed ids). */
+async function retireUnmappedHiggsfield(paths: string[]): Promise<void> {
+  await sql`
+    update public.media_model_routes
+       set available = false, last_error = 'not_in_map', updated_at = now()
+     where vendor = 'higgsfield' and not (vendor_model_id = any(${paths}))
+  `
+  await sql`
+    update public.media_models m
+       set status = 'hidden', hidden_reason = 'not_in_map', updated_at = now()
+     where m.status = 'active'
+       and exists (select 1 from public.media_model_routes r where r.model_id = m.id and r.vendor = 'higgsfield')
+       and not exists (select 1 from public.media_model_routes r where r.model_id = m.id and r.available)
+  `
 }
 
 async function upsertHiddenFal(
@@ -379,6 +420,14 @@ async function falEndpointList(): Promise<{
     })),
     other: [],
   }
+}
+
+async function sheetPricedFalEndpoints(): Promise<Set<string>> {
+  const rows = await sql<{ model_path: string }[]>`
+    select distinct model_path from public.media_vendor_cost_overrides
+     where vendor = 'fal' and valid_from <= now() and (valid_to is null or valid_to > now())
+  `
+  return new Set(rows.map((r) => r.model_path))
 }
 
 /** Re-price routes hidden only because quantity.ts rejected the unit. */
@@ -488,8 +537,11 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
           category: ep.category,
         }))
         const pick = selectCatalog(candidates, policy.maxModels)
-        const keep = new Set(pick.kept.map((k) => k.endpointId))
-        const kept = included.filter((ep) => keep.has(ep.endpointId))
+        // Sheet-priced endpoints are distinct models Karan priced: never superseded, capped or out of policy.
+        const sheetPriced = await sheetPricedFalEndpoints()
+        const keep = new Set([...pick.kept.map((k) => k.endpointId), ...sheetPriced])
+        pick.dropped = pick.dropped.filter((d) => !sheetPriced.has(d.endpointId))
+        const kept = [...included, ...outside].filter((ep) => keep.has(ep.endpointId))
         const priced: FalDiscoveredEndpoint[] = []
         for (const ep of kept) {
           if (!briaTool(ep.endpointId)) {
@@ -600,6 +652,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
           if (status === 'active') upserted += 1
           else hidden += 1
         }
+        await retireUnmappedHiggsfield(hf.flatMap((e) => (e.rest_model_path ? [e.rest_model_path] : [])))
       }
       await saveMediaSyncCheckpoint({ phase: 'done', i: 0 })
       return {

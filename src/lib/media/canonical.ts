@@ -73,6 +73,13 @@ export function mapCanonicalArgs(
 ): CanonicalMapResult {
   const fields = schema?.fields && Object.keys(schema.fields).length ? schema.fields : null
   const has = (f: string) => (fields ? f in fields : false)
+  // Vendor enums differ in case only (MiniMax on Higgsfield: '768P'); send the vendor's spelling.
+  const props = (schema as { json_schema?: { properties?: Record<string, { enum?: unknown[] }> } } | null)?.json_schema
+    ?.properties
+  const vendorCase = (field: string, value: unknown) =>
+    typeof value === 'string'
+      ? (props?.[field]?.enum?.find((o) => typeof o === 'string' && o.toLowerCase() === value.toLowerCase()) ?? value)
+      : value
   const body: Record<string, unknown> = {}
 
   for (const key of Object.keys(args)) {
@@ -85,7 +92,7 @@ export function mapCanonicalArgs(
     const value = args[key]
     if (value === undefined || value === null || value === '') continue
     const field = fields ? synonyms.find(has) : synonyms[0]
-    if (field) body[field] = value
+    if (field) body[field] = vendorCase(field, value)
     else if (key === 'aspect_ratio' && has('image_size') && IMAGE_SIZE_PRESETS[String(value)]) {
       body.image_size = IMAGE_SIZE_PRESETS[String(value)]
     }
