@@ -130,7 +130,7 @@ export function hfRows(rowNum: number, modelPath: string, text: string): SeedRow
   return out
 }
 
-function readXlsxRows(file: string): Map<number, Record<string, string>> {
+export function readXlsxRows(file: string): Map<number, Record<string, string>> {
   const unzip = (entry: string) =>
     execFileSync('unzip', ['-p', file, entry], { maxBuffer: 64 * 1024 * 1024 }).toString('utf8')
   const decode = (s: string) =>

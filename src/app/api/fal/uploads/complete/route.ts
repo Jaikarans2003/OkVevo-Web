@@ -116,7 +116,9 @@ export async function POST(request: NextRequest) {
       }[ext] ?? 'video/mp4';
     try {
       const parsed = await parseBuffer(new Uint8Array(bytes), { mimeType: hint }, { duration: true });
-      durationSeconds = parsed.format.duration ?? null;
+      // Silent video has no audio-derived duration; the track headers still carry it.
+      durationSeconds =
+        Math.max(parsed.format.duration ?? 0, ...parsed.format.trackInfo.map((t) => t.duration ?? 0)) || null;
     } catch {
       durationSeconds = null;
     }

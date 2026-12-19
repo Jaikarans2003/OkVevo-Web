@@ -70,4 +70,12 @@ assert.deepEqual(inputSchemaFromOpenApi(doc, 'm/x'), {
   required: ['prompt'],
 })
 
+const minimax = {
+  fields: { prompt: 'scalar', resolution: 'scalar' },
+  required: ['prompt'],
+  json_schema: { properties: { resolution: { enum: ['480P', '768P'] } } },
+} as Parameters<typeof mapCanonicalArgs>[1]
+assert.deepEqual(mapCanonicalArgs({ prompt: 'x', resolution: '768p' }, minimax), { body: { prompt: 'x', resolution: '768P' } })
+assert.deepEqual(mapCanonicalArgs({ prompt: 'x', resolution: '1080p' }, minimax), { body: { prompt: 'x', resolution: '1080p' } })
+
 console.log('canonical.selfcheck: ok')

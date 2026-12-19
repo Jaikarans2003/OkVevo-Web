@@ -1,6 +1,7 @@
 /**
  * Canonical media catalog for GET /api/gateway/media/models (B3, r6 Decision 14/18).
- * No vendor fields. `credits` = one number: the hold for a reference job
+ * No vendor fields, except `inputs` on workflows: their own input schema
+ * (HF JSON schema), so the agent can ask for the clip / photos they need. `credits` = one number: the hold for a reference job
  * (1 image / 5 s video) = highest route price from resolve_media_price, the
  * same rule as the quote. `sale` from media_price_sale on that route.
  */
@@ -28,6 +29,8 @@ export type MediaCatalogModel = {
   credits: number
   sale: MediaSale | null
   released_at: string | null
+  /** Workflows only: required inputs + JSON schema of the vendor route. */
+  inputs?: unknown
 }
 
 type Row = {
@@ -43,6 +46,7 @@ type Row = {
   now_price_credits: number | null
   sale_ends_at: Date | null
   show_countdown: boolean | null
+  inputs: unknown
 }
 
 export async function listMediaModels(opts: {
@@ -59,6 +63,11 @@ export async function listMediaModels(opts: {
     select
       m.id, m.display_name, m.description, m.type, m.kind, m.modes, m.released_at,
       best.price_credits,
+      (select r.vendor_input_schema -> 'json_schema'
+         from public.media_model_routes r
+        where r.model_id = m.id and r.available and r.vendor_input_schema ? 'json_schema'
+        order by r.vendor = 'higgsfield' desc
+        limit 1) as inputs,
       s.was_price_credits, s.now_price_credits, s.ends_at as sale_ends_at, s.show_countdown
     from public.media_models m
     cross join lateral (
@@ -104,6 +113,7 @@ export async function listMediaModels(opts: {
           }
         : null,
     released_at: row.released_at ? row.released_at.toISOString() : null,
+    ...(row.kind === 'workflow' && row.inputs ? { inputs: row.inputs } : {}),
   }))
 
   const etag = createHash('sha1').update(JSON.stringify(models)).digest('hex')

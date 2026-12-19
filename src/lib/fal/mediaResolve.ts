@@ -130,6 +130,26 @@ export async function resolveMediaArgs(
   return { falArgs, media: built.media };
 }
 
+const UPLOAD_REF = /^drama-upload:\/\/([0-9a-f-]{36})$/;
+
+/** Registry media runs: every drama-upload:// ref in a vendor body → owner-checked signed GET URL. */
+export async function resolveUploadRefs<T>(value: T, uid: string): Promise<T> {
+  if (typeof value === 'string') {
+    const id = UPLOAD_REF.exec(value.trim())?.[1];
+    return (id ? (await resolveUpload(id, uid)).url : value) as T;
+  }
+  if (Array.isArray(value)) {
+    return (await Promise.all(value.map((v) => resolveUploadRefs(v, uid)))) as T;
+  }
+  if (value && typeof value === 'object') {
+    const entries = await Promise.all(
+      Object.entries(value).map(async ([k, v]) => [k, await resolveUploadRefs(v, uid)] as const)
+    );
+    return Object.fromEntries(entries) as T;
+  }
+  return value;
+}
+
 /** Record a settled job's output media so later jobs can reference it by URL. */
 export async function indexPayloadMedia(
   endpoint: string,
