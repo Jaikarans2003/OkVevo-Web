@@ -70,6 +70,27 @@ assert.deepEqual(inputSchemaFromOpenApi(doc, 'm/x'), {
   required: ['prompt'],
 })
 
+// nano-banana-2.1/edit: anyOf alternatives (image_urls | video_url | pdf_url) are not all required.
+const nano = inputSchemaFromOpenApi(
+  {
+    paths: { '/g/nb': { post: { requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Nb' } } } } } } },
+    components: {
+      schemas: {
+        Nb: {
+          required: ['prompt'],
+          properties: { prompt: { type: 'string' }, image_urls: { type: 'array' }, video_url: { type: 'string' }, pdf_url: { type: 'string' } },
+          anyOf: [{ required: ['image_urls'] }, { required: ['video_url'] }, { required: ['pdf_url'] }],
+        },
+      },
+    },
+  },
+  'g/nb'
+)
+assert.deepEqual(nano?.required, ['prompt'])
+assert.deepEqual(mapCanonicalArgs({ prompt: 'p', image_refs: ['https://x/1'], video_refs: ['https://x/v'] }, nano), {
+  body: { prompt: 'p', image_urls: ['https://x/1'], video_url: 'https://x/v' },
+})
+
 const minimax = {
   fields: { prompt: 'scalar', resolution: 'scalar' },
   required: ['prompt'],

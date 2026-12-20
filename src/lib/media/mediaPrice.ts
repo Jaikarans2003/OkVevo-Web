@@ -7,6 +7,7 @@ import { sql } from '@/lib/db/client'
 import { estimateFalItems } from '@/lib/fal/client'
 
 import { estimateHiggsfield } from './higgsfieldClient'
+import { tokenHoldUsd } from './tokenHold'
 
 export type MediaVendor = 'fal' | 'higgsfield'
 export type CostSource = 'live' | 'api' | 'manual' | 'manual_estimate'
@@ -70,12 +71,14 @@ export function referenceScale(
   return Number.isInteger(n) && n > 0 ? n : 1
 }
 
-/** Per-job live vendor cost, cached 5 min by route + params. */
+/** Per-job live vendor cost, cached 5 min by route + params. Per-token Fal routes: worst-case token hold. */
 export async function liveRouteCost(
   vendor: MediaVendor,
   vendorModelId: string,
   args: Record<string, unknown>
 ): Promise<LiveCost | null> {
+  const tokenHold = vendor === 'fal' ? tokenHoldUsd(vendorModelId, args) : null
+  if (tokenHold != null) return { costUsd: tokenHold, listUsd: tokenHold }
   const key = `${vendor}|${vendorModelId}|${JSON.stringify(args)}`
   const hit = liveCache.get(key)
   if (hit && Date.now() - hit.at < LIVE_TTL_MS) return hit.value

@@ -154,16 +154,18 @@ export function inputSchemaFromOpenApi(doc: unknown, endpoint: string): VendorIn
       (k) => Array.isArray(prop[k]) && (prop[k] as Json[]).some((c) => c && typeof c === 'object' && isArray(c))
     )
   }
-  const visit = (node: Json) => {
+  // anyOf / oneOf branches are alternatives (e.g. image_urls | video_url | pdf_url): their
+  // fields count, their required lists do not.
+  const visit = (node: Json, alternative = false) => {
     if (typeof node.$ref === 'string') {
       const next = node.$ref.split('/').pop()
       if (!next || seen.has(next)) return
       seen.add(next)
       const child = schemas[next]
-      if (child) visit(child)
+      if (child) visit(child, alternative)
       return
     }
-    if (Array.isArray(node.required)) {
+    if (!alternative && Array.isArray(node.required)) {
       for (const field of node.required) {
         if (typeof field === 'string') required.add(field)
       }
@@ -176,7 +178,7 @@ export function inputSchemaFromOpenApi(doc: unknown, endpoint: string): VendorIn
     for (const key of ['allOf', 'anyOf', 'oneOf'] as const) {
       if (Array.isArray(node[key])) {
         for (const child of node[key] as unknown[]) {
-          if (child && typeof child === 'object') visit(child as Json)
+          if (child && typeof child === 'object') visit(child as Json, alternative || key !== 'allOf')
         }
       }
     }
