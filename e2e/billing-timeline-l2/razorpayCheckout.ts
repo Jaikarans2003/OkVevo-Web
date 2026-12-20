@@ -15,6 +15,8 @@ const TEST_EMAIL = 'l2-billing@okvevo.test';
 const TEST_MOBILE = '9123456789';
 /** USD Checkout defaults to +91; switch to US so contact validation matches currency. */
 const TEST_MOBILE_US = '2015550123';
+/** waitForFunction takes (fn, arg, options) — a timeout passed as `arg` is silently ignored. */
+const PAYMENT_SUCCESS_TIMEOUT_MS = 120_000;
 
 /** Opens Razorpay Checkout for a subscription on a fresh blank page. */
 export async function openSubscriptionCheckout(
@@ -226,7 +228,9 @@ export async function payWithUpiSuccess(page: Page): Promise<void> {
     await clickClearingContact(page, payButton);
   }
 
-  await page.waitForFunction(() => document.title === 'L2_PAYMENT_SUCCESS', { timeout: 60_000 });
+  await page.waitForFunction(() => document.title === 'L2_PAYMENT_SUCCESS', undefined, {
+    timeout: PAYMENT_SUCCESS_TIMEOUT_MS,
+  });
 }
 
 /** Pay with the Razorpay test card that auto-succeeds in test mode. */
@@ -373,5 +377,7 @@ export async function payWithTestCard(page: Page): Promise<void> {
     }
   }
 
-  await page.waitForFunction(() => document.title === 'L2_PAYMENT_SUCCESS', { timeout: 90_000 });
+  await page.waitForFunction(() => document.title === 'L2_PAYMENT_SUCCESS', undefined, {
+    timeout: PAYMENT_SUCCESS_TIMEOUT_MS,
+  });
 }
