@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 
 import { tierKeyFor } from './mediaPrice'
-import { tierDimensions, tierInputs } from './priceSync'
+import { defaultTierCosts, tierDimensions, tierInputs } from './priceSync'
 
 const endpoint = 'fal-ai/demo/text-to-video'
 const doc = {
@@ -40,6 +40,18 @@ const tiers = tierInputs(dims)
 assert.equal(tiers.length, 8)
 assert.equal(new Set(tiers.map(tierKeyFor)).size, 8, 'every combination has its own tier key')
 assert.ok(tiers.map(tierKeyFor).includes('generate_audio=true,quality=high,resolution=1080p'))
+
+const est = (costUsd: number) => ({ costUsd, listUsd: costUsd, percentDiscount: 0 })
+assert.deepEqual(
+  defaultTierCosts([
+    { path: 'a', tierKey: 'resolution=480p', est: est(0.7) },
+    { path: 'a', tierKey: 'resolution=4k', est: est(7.8) },
+    { path: 'a', tierKey: 'resolution=720p', est: est(1.5) },
+    { path: 'b', tierKey: 'default', est: est(0.1) },
+  ]),
+  [{ path: 'a', est: est(7.8) }],
+  'tiered route without a default gets its highest tier; an existing default is left alone'
+)
 
 assert.deepEqual(tierInputs([]), [{}])
 assert.equal(tierKeyFor({ ...tierInputs([])[0] }), 'default')
