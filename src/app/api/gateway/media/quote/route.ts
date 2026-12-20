@@ -6,6 +6,7 @@ import { QUOTE_TTL_MS } from '@/lib/fal/priceGate'
 import { gatewayIdToken } from '@/lib/gateway/auth'
 import { canAffordCredits } from '@/lib/gateway/debit'
 import { quoteMediaModel } from '@/lib/media/quote'
+import { TOKEN_SPECS } from '@/lib/media/tokenHold'
 import { endCustomerRefFromRequest, orgPublicIdFromRequest } from '@/lib/orgs/orgContext'
 
 export const runtime = 'nodejs'
@@ -18,6 +19,7 @@ function jsonError(status: number, message: string) {
 /**
  * Read-only credit quote for canonical model ids (B8).
  * NEVER reserves or debits. `credits` = the hold: one number, no range.
+ * `upTo` = the hold is a ceiling, not a fixed price (per-token routes settle at actual usage).
  * `affordable` = the caller's wallet covers it (desktop blocks before approval).
  */
 export async function POST(request: NextRequest) {
@@ -67,6 +69,7 @@ export async function POST(request: NextRequest) {
       orgPublicId: orgPublicIdFromRequest(request),
       endCustomerRef: endCustomerRefFromRequest(request),
     }),
+    upTo: quoted.candidates.some((c) => c.vendor === 'fal' && c.vendorModelId in TOKEN_SPECS),
     snapshotId: randomUUID(),
     expiresAt,
     model: quoted.modelId,
