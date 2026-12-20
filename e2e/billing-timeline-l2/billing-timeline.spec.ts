@@ -64,6 +64,12 @@ async function buyAndActivate(
 }
 
 test.describe('billing timeline Layer 2', () => {
+  // Every test here drives Razorpay Checkout, which intermittently hangs.
+  // Each attempt creates its own user + subscription, so one retry is safe.
+  // actionTimeout caps each Checkout step at 2 min instead of the 10 min test timeout.
+  test.describe.configure({ retries: 1 });
+  test.use({ actionTimeout: 120_000 });
+
   test('buy: UPI checkout activates the plan', async ({ page }) => {
     const user = await createTestUser('buy');
     let subscriptionId: string | undefined;

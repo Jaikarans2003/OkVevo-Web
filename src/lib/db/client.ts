@@ -28,6 +28,9 @@ function createSql(): ReturnType<typeof postgres> {
     ssl: local ? false : 'require',
     max: 5,
     idle_timeout: 20,
+    // Default is 30 s. An unreachable pooler must fail the request fast; the
+    // next query opens a new socket (fresh DNS lookup) and retries.
+    connect_timeout: 5,
     // bigint columns here are ms-epoch timestamps, well under
     // Number.MAX_SAFE_INTEGER — parse as number, not postgres.js's default
     // string, so they round-trip like the Firestore numbers they replace.
