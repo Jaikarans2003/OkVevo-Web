@@ -104,6 +104,21 @@ async function falTierDims(endpoint: string): Promise<Dim[]> {
 
 type Observed = { costUsd: number; listUsd: number; percentDiscount: number }
 
+/**
+ * Tiered routes get a `default` row at their highest tier cost, like the sheet seed: requests
+ * naming only some tier inputs fall back to `default`, and the hold must never sit below the bill.
+ */
+export function defaultTierCosts(priced: Array<{ path: string; tierKey: string; est: Observed }>) {
+  const max = new Map<string, Observed>()
+  const hasDefault = new Set(priced.filter((p) => p.tierKey === 'default').map((p) => p.path))
+  for (const p of priced) {
+    if (hasDefault.has(p.path)) continue
+    const cur = max.get(p.path)
+    if (!cur || p.est.costUsd > cur.costUsd) max.set(p.path, p.est)
+  }
+  return [...max].map(([path, est]) => ({ path, est }))
+}
+
 /** Append an api history row when the observed cost differs from the active one. */
 export async function recordCost(
   vendor: MediaVendor,
@@ -208,15 +223,22 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
         })
       )
       out.falItems += items.length
+      const priced: Array<{ path: string; tierKey: string; est: Observed }> = []
+      const unpriced = new Set<string>()
       for (let i = 0; i < items.length; i += BATCH) {
         const batch = items.slice(i, i + BATCH)
         const estimates = await estimateFalItems(batch.map((b) => ({ endpoint: b.path, input: b.input })))
         for (const [j, est] of estimates.entries()) {
-          if (!est) continue
+          if (!est) {
+            unpriced.add(batch[j]!.path)
+            continue
+          }
           out.falPriced += 1
+          priced.push({ path: batch[j]!.path, tierKey: batch[j]!.tierKey, est })
           tally(await recordCost('fal', batch[j]!.path, batch[j]!.tierKey, est))
         }
       }
+      for (const d of defaultTierCosts(priced.filter((p) => !unpriced.has(p.path)))) tally(await recordCost('fal', d.path, 'default', d.est))
       if (hfOn) {
         for (const r of chunk) if (r.vendor === 'higgsfield') await priceHf(r.vendor_model_id)
       }
