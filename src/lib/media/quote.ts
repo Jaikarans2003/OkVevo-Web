@@ -20,6 +20,7 @@ import { mapCanonicalArgs } from './canonical'
 import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
 import { isClipPriced, sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './sourceClip'
+import { capTokenArgs } from './tokenHold'
 
 /** A priced route plus the body that route receives (canonical args mapped per route). */
 export type QuoteCandidate = RoutePrice & { args: Record<string, unknown> }
@@ -88,7 +89,7 @@ export async function quoteMediaModel(opts: {
   )
   const usable = routes.flatMap((route, i) => {
     const m = mapped[i]
-    return 'body' in m ? [{ route, args: m.body }] : []
+    return 'body' in m ? [{ route, args: capTokenArgs(route.vendor_model_id, m.body) }] : []
   })
   if (usable.length === 0) {
     const first = mapped.find((m): m is { error: string } => 'error' in m)
