@@ -7,6 +7,11 @@
 import assert from 'node:assert/strict'
 import net from 'node:net'
 
+setTimeout(() => {
+  console.error('client.selfcheck: FAIL (hung; the pool was not reset)')
+  process.exit(1)
+}, 60_000).unref()
+
 const sockets = new Set<net.Socket>()
 const blackhole = net.createServer((s) => sockets.add(s))
 await new Promise<void>((r) => blackhole.listen(0, '127.0.0.1', r))
@@ -31,4 +36,44 @@ assert.ok(Date.now() - started < 10_000)
 await sql.end({ timeout: 0 })
 for (const s of sockets) s.destroy()
 blackhole.close()
-console.log(`client.selfcheck: ok (CONNECT_TIMEOUT after ${connectMs}ms)`)
+
+// Hang mid-query: the handshake succeeds, then queries never get an answer.
+// /api/health must 503 and drop the pool so the next query opens a fresh socket.
+let opened = 0
+const hung = net.createServer((s) => {
+  opened++
+  sockets.add(s)
+  const ready = Buffer.from([0x5a, 0, 0, 0, 5, 0x49])
+  const msg = (type: string, body = Buffer.alloc(0)) => {
+    const len = Buffer.alloc(4)
+    len.writeInt32BE(body.length + 4)
+    return Buffer.concat([Buffer.from(type), len, body])
+  }
+  let seen = 0
+  s.on('data', () => {
+    seen++
+    if (seen === 1) s.write(Buffer.concat([msg('R', Buffer.alloc(4)), ready]))
+    // postgres.js's own array-type lookup gets an empty result; every later query hangs.
+    if (seen === 2) s.write(Buffer.concat([msg('1'), msg('2'), msg('n'), msg('C', Buffer.from('SELECT 0\0')), ready]))
+  })
+})
+await new Promise<void>((r) => hung.listen(0, '127.0.0.1', r))
+const { resetSql } = await import('./client')
+resetSql()
+process.env.DATABASE_URL = `postgresql://postgres:postgres@127.0.0.1:${(hung.address() as net.AddressInfo).port}/postgres`
+
+const stuck = sql`select 1`.catch((e: unknown) => e)
+started = Date.now()
+const hungRes = await GET()
+assert.equal(hungRes.status, 503)
+assert.ok(Date.now() - started < 10_000)
+assert.ok((await stuck) instanceof Error, 'queued query rejects once the pool is dropped')
+const before = opened
+void sql`select 1`.catch(() => {})
+await new Promise((r) => setTimeout(r, 300))
+assert.ok(opened > before, 'next query opens a fresh socket')
+
+resetSql()
+for (const s of sockets) s.destroy()
+hung.close()
+console.log(`client.selfcheck: ok (CONNECT_TIMEOUT after ${connectMs}ms; hung pool reset)`)
