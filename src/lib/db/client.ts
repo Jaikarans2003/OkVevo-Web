@@ -53,6 +53,17 @@ function getSql(): ReturnType<typeof postgres> {
 }
 
 /**
+ * Drop the pool: queued and in-flight queries reject, the next query opens
+ * fresh sockets. For sockets that hang mid-query (postgres.js has no query
+ * timeout), e.g. after a pooler backend switch.
+ */
+export function resetSql(): void {
+  const old = globalForDb.__okvevoSql
+  globalForDb.__okvevoSql = undefined
+  old?.end({ timeout: 0 }).catch(() => {}) // rejects with CONNECTION_DESTROYED for hung sockets
+}
+
+/**
  * Module-scope client. postgres.js is a callable tagged template — Proxy
  * forwards calls and methods to the lazy instance.
  */
