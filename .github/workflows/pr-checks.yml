@@ -55,6 +55,7 @@ jobs:
               - 'src/lib/orgs/**'
               - 'src/lib/gateway/**'
               - 'src/lib/fal/**'
+              - 'src/lib/media/**'
               - 'src/lib/tavily/**'
               - 'src/app/api/**'
               - 'supabase/**'
