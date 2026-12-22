@@ -1,93 +1,87 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server'
 
-import { auth } from '@/lib/firebase-admin';
-import { randomUUID } from 'node:crypto';
+import { auth } from '@/lib/firebase-admin'
+import { randomUUID } from 'node:crypto'
 
-import { isMeterableEndpoint } from '@/lib/fal/allowlist';
-import { getEndpointPricing } from '@/lib/fal/client';
-import { meterRawUsd } from '@/lib/fal/handleQueue';
-import { MediaResolveError, resolveMediaArgs } from '@/lib/fal/mediaResolve';
-import { QUOTE_TTL_MS, rateCardEntry } from '@/lib/fal/rateCard';
-import { gatewayIdToken } from '@/lib/gateway/auth';
-import { creditsFromUsd } from '@/lib/gateway/pricing';
+import { isMeterableEndpoint } from '@/lib/media/meterable'
+import { getEndpointPricing } from '@/lib/fal/client'
+import { meterRawUsd } from '@/lib/fal/handleQueue'
+import { MediaResolveError, resolveMediaArgs } from '@/lib/fal/mediaResolve'
+import { QUOTE_TTL_MS } from '@/lib/fal/priceGate'
+import { gatewayIdToken } from '@/lib/gateway/auth'
+import { creditsFromUsd } from '@/lib/gateway/pricing'
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
 
 function jsonError(status: number, message: string) {
-  return NextResponse.json({ error: { message } }, { status });
+  return NextResponse.json({ error: { message } }, { status })
 }
 
 /**
- * Read-only credit quote for the approval gate in the Nia tools. Same
- * meterRawUsd + creditsFromUsd as submit, so the number the user approves
- * is the number /billing later debits. NEVER reserves or debits — the hold
- * only happens inside the queue submit handler.
+ * Read-only credit quote for the approval gate. Same meterRawUsd + creditsFromUsd
+ * as submit (live Fal estimate × MARGIN). NEVER reserves or debits.
  */
 export async function POST(request: NextRequest) {
-  const token = gatewayIdToken(request);
-  if (!token) return jsonError(401, 'invalid_token');
-  let uid: string;
+  const token = gatewayIdToken(request)
+  if (!token) return jsonError(401, 'invalid_token')
+  let uid: string
   try {
-    uid = (await auth.verifyIdToken(token)).uid;
+    uid = (await auth.verifyIdToken(token)).uid
   } catch {
-    return jsonError(401, 'invalid_token');
+    return jsonError(401, 'invalid_token')
   }
 
-  let body: Record<string, unknown>;
+  let body: Record<string, unknown>
   try {
-    const text = await request.text();
-    body = text ? JSON.parse(text) : {};
+    const text = await request.text()
+    body = text ? JSON.parse(text) : {}
   } catch {
-    return jsonError(400, 'invalid json');
+    return jsonError(400, 'invalid json')
   }
-  const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
-  if (!endpoint) return jsonError(400, 'missing endpoint');
-  if (!isMeterableEndpoint(endpoint)) {
-    return jsonError(400, `Fal endpoint is not meterable on the OkVevo gateway: ${endpoint}`);
+  const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : ''
+  if (!endpoint) return jsonError(400, 'missing endpoint')
+  if (!(await isMeterableEndpoint(endpoint))) {
+    return jsonError(400, `Fal endpoint is not meterable on the OkVevo gateway: ${endpoint}`)
   }
   const args =
     body.args && typeof body.args === 'object' && !Array.isArray(body.args)
       ? (body.args as Record<string, unknown>)
-      : {};
+      : {}
 
-  const card = rateCardEntry(endpoint);
-  const pricing = card?.source === 'card' ? null : await getEndpointPricing(endpoint);
-  if (!card && !pricing) return jsonError(502, 'Fal pricing unavailable');
+  const pricing = await getEndpointPricing(endpoint)
+  if (!pricing) return jsonError(502, 'Fal pricing unavailable')
 
-  // Same media resolution as submit, so the approved number matches the hold.
-  let media;
-  if (card) {
-    try {
-      media = (await resolveMediaArgs(endpoint, args, uid)).media;
-    } catch (err) {
-      if (err instanceof MediaResolveError) return jsonError(400, err.message);
-      throw err;
-    }
+  let media
+  try {
+    media = (await resolveMediaArgs(endpoint, args, uid)).media
+  } catch (err) {
+    if (err instanceof MediaResolveError) return jsonError(400, err.message)
+    throw err
   }
 
-  let rawUsd: number;
+  let rawUsd: number
   try {
     rawUsd = await meterRawUsd({
       endpoint,
-      unit: pricing?.unit ?? card?.unit ?? '',
-      unitPrice: pricing?.unitPrice ?? 0,
+      unit: pricing.unit,
+      unitPrice: pricing.unitPrice,
       args,
       media,
-    });
+    })
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'cannot meter this request';
-    return jsonError(400, msg);
+    const msg = err instanceof Error ? err.message : 'cannot meter this request'
+    return jsonError(400, msg)
   }
 
-  const { credits } = creditsFromUsd(rawUsd);
-  const expiresAt = new Date(Date.now() + QUOTE_TTL_MS).toISOString();
+  const { credits } = creditsFromUsd(rawUsd)
+  const expiresAt = new Date(Date.now() + QUOTE_TTL_MS).toISOString()
   return NextResponse.json({
     credits,
-    unit: pricing?.unit ?? card?.unit ?? '',
-    unitPrice: pricing?.unitPrice ?? null,
+    unit: pricing.unit,
+    unitPrice: pricing.unitPrice,
     snapshotId: randomUUID(),
     expiresAt,
     estimate: true,
-  });
+  })
 }

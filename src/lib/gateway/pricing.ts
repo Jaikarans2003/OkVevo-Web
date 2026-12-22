@@ -5,6 +5,7 @@
 
 import { env } from '@/config/env';
 
+// Really a markup (price ÷ cost) for chat/Tavily; media markup lives in media_pricing_settings.
 export const MARGIN = 2.0;
 // ponytail: placeholder until Razorpay tiers land (Phase 3.5). Replace then.
 export const PLACEHOLDER_CREDITS_PER_USD = 1000;

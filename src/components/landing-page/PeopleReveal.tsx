@@ -235,10 +235,10 @@ export default function PeopleReveal() {
                             <div className="tile-col" key={colIndex}>
                                 {col.map((person) => (
                                     <article key={person.name} className="person-tile">
-                                        <p className="text-[0.6875rem] tracking-[0.06em] text-[var(--muted)] uppercase">{person.role}</p>
+                                        <p className="text-[0.6875rem] tracking-[0.06em] text-[var(--ok-muted)] uppercase">{person.role}</p>
                                         <p className="mt-1 text-base font-medium">{person.name}</p>
                                         <p className="mt-2 text-sm leading-snug">{person.detail}</p>
-                                        <p className="mt-1 text-xs text-[var(--muted)]">{person.note}</p>
+                                        <p className="mt-1 text-xs text-[var(--ok-muted)]">{person.note}</p>
                                     </article>
                                 ))}
                             </div>

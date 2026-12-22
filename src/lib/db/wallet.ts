@@ -15,7 +15,10 @@ export type DbHandle = TxSql | Sql
 
 export type BillingAccountData = {
   id: string
-  ownerUserId: string
+  ownerUserId: string | null
+  ownerOrgId: string | null
+  accountKind: 'individual' | 'org' | 'super_org'
+  accessMode: 'subscription' | 'prepaid'
   plan: string | null
   planName: string | null
   planStatus: string | null
@@ -29,6 +32,10 @@ export type BillingAccountData = {
   topUpBalance: number
   /** Balance right after the most recent top-up; additional % denominator. */
   topUpReference: number
+  /** Super-org sponsored credits (2b-a). May be negative only when accessMode=prepaid. */
+  sponsoredBalance: number
+  /** Positive sponsored balance after last transfer; sponsored % denominator. */
+  sponsoredReference: number
   allocationGrantedTotal: number
   topUpPurchasedTotal: number
   nextAllocationDate: Date | null
@@ -50,7 +57,10 @@ export function billingRowToData(row: Record<string, unknown> | undefined): Bill
   if (!row) return undefined
   return {
     id: String(row.id),
-    ownerUserId: String(row.owner_user_id),
+    ownerUserId: (row.owner_user_id as string | null) ?? null,
+    ownerOrgId: (row.owner_org_id as string | null) ?? null,
+    accountKind: (row.account_kind as BillingAccountData['accountKind']) ?? 'individual',
+    accessMode: (row.access_mode as BillingAccountData['accessMode']) ?? 'subscription',
     plan: (row.plan as string | null) ?? null,
     planName: (row.plan_name as string | null) ?? null,
     planStatus: (row.plan_status as string | null) ?? null,
@@ -63,6 +73,8 @@ export function billingRowToData(row: Record<string, unknown> | undefined): Bill
     allocationBalance: num(row.allocation_balance),
     topUpBalance: num(row.top_up_balance),
     topUpReference: num(row.top_up_reference),
+    sponsoredBalance: num(row.sponsored_balance),
+    sponsoredReference: num(row.sponsored_reference),
     allocationGrantedTotal: num(row.allocation_granted_total),
     topUpPurchasedTotal: num(row.top_up_purchased_total),
     nextAllocationDate: (row.next_allocation_date as Date | null) ?? null,
@@ -93,13 +105,69 @@ export async function getBillingByUserId(
   return billingRowToData(rows[0] as Record<string, unknown> | undefined)
 }
 
-/** Lazy-create users + billing_accounts rows. For tests, and grantCredits's first-ever grant. */
+export async function getBillingByOrgId(
+  db: DbHandle,
+  orgId: string
+): Promise<BillingAccountData | undefined> {
+  const rows = await db`select * from billing_accounts where owner_org_id = ${orgId}`
+  return billingRowToData(rows[0] as Record<string, unknown> | undefined)
+}
+
+export async function getBillingById(
+  db: DbHandle,
+  id: string
+): Promise<BillingAccountData | undefined> {
+  const rows = await db`select * from billing_accounts where id = ${id}`
+  return billingRowToData(rows[0] as Record<string, unknown> | undefined)
+}
+
+/**
+ * Personal wallet, or the upgraded-org wallet when owner_user_id was cleared (§3.4 / §7.1).
+ */
+export async function loadBillingAccountForUser(
+  db: DbHandle,
+  uid: string
+): Promise<BillingAccountData | undefined> {
+  const personal = await getBillingByUserId(db, uid)
+  if (personal) return personal
+  const rows = await db`select upgraded_org_id from users where id = ${uid}`
+  const orgId = (rows[0]?.upgraded_org_id as string | null) ?? null
+  if (!orgId) return undefined
+  return getBillingByOrgId(db, orgId)
+}
+
+export async function lockBillingById(
+  tx: TxSql,
+  id: string
+): Promise<BillingAccountData | undefined> {
+  const rows = await tx`select * from billing_accounts where id = ${id} for update`
+  return billingRowToData(rows[0] as Record<string, unknown> | undefined)
+}
+
+export async function updateBillingById(
+  tx: TxSql,
+  id: string,
+  patch: Record<string, unknown>
+): Promise<void> {
+  const row = omitUndefined(toBillingRow(patch))
+  if (Object.keys(row).length === 0) return
+  await tx`update billing_accounts set ${tx(row)}, updated_at = now() where id = ${id}`
+}
+
+/**
+ * Lazy-create users + personal billing_accounts.
+ * When users.upgraded_org_id is set, only ensures the users row — never a personal wallet.
+ */
 export async function ensureUserAndBilling(
   db: DbHandle,
   uid: string,
   seed?: Record<string, unknown>
 ): Promise<void> {
   await db`insert into users (id) values (${uid}) on conflict (id) do nothing`
+  const upgraded = await db`
+    select upgraded_org_id from users where id = ${uid}
+  `
+  if (upgraded[0]?.upgraded_org_id) return
   await db`insert into billing_accounts (owner_user_id) values (${uid}) on conflict (owner_user_id) do nothing`
   const patch = seed ? omitUndefined(toBillingRow(seed)) : {}
   if (Object.keys(patch).length > 0) {
@@ -131,8 +199,12 @@ const BILLING_KEY_MAP: Record<string, string> = {
   allocationBalance: 'allocation_balance',
   topUpBalance: 'top_up_balance',
   topUpReference: 'top_up_reference',
+  sponsoredBalance: 'sponsored_balance',
+  sponsoredReference: 'sponsored_reference',
   allocationGrantedTotal: 'allocation_granted_total',
   topUpPurchasedTotal: 'top_up_purchased_total',
+  accessMode: 'access_mode',
+  accountKind: 'account_kind',
   nextAllocationDate: 'next_allocation_date',
   currentPeriodEnd: 'current_period_end',
   cancelAtPeriodEnd: 'cancel_at_period_end',
@@ -154,11 +226,16 @@ function toBillingRow(patch: Record<string, unknown>): Record<string, unknown> {
 
 const JOB_KEY_MAP: Record<string, string> = {
   uid: 'user_id',
+  billingAccountId: 'billing_account_id',
+  orgId: 'org_id',
+  superOrgId: 'super_org_id',
+  endCustomerRef: 'end_customer_ref',
   provider: 'provider',
   estimatedCredits: 'estimated_credits',
   status: 'status',
   heldAllocation: 'held_allocation',
   heldTopUp: 'held_top_up',
+  heldSponsored: 'held_sponsored',
   endpoint: 'endpoint',
   unit: 'unit',
   unitPrice: 'unit_price',
@@ -200,6 +277,7 @@ const JOB_KEY_MAP: Record<string, string> = {
   dispatchedAt: 'dispatched_at',
   settledAt: 'settled_at',
   settledFalUsd: 'settled_fal_usd',
+  requestedModel: 'requested_model',
 }
 
 /** camelCase job patch (GatewayJobFields-shaped) -> snake_case SET/INSERT fragment. Unknown keys drop. */
@@ -316,6 +394,7 @@ function subscriptionPatchToRow(patch: Record<string, unknown>): Record<string, 
 export type RazorpaySubscriptionData = {
   id: string
   userId: string | null
+  billingAccountId: string | null
   status: string | null
   planType: string | null
   chargeCount: number
@@ -328,7 +407,11 @@ function subscriptionRowToData(
   row: (Record<string, unknown> & { user_id?: string | null }) | undefined
 ): RazorpaySubscriptionData | undefined {
   if (!row) return undefined
-  const out: Record<string, unknown> = { id: String(row.id), userId: (row.user_id as string | null) ?? null }
+  const out: Record<string, unknown> = {
+    id: String(row.id),
+    userId: (row.user_id as string | null) ?? null,
+    billingAccountId: (row.billing_account_id as string | null) ?? null,
+  }
   for (const [camel, col] of Object.entries(SUBSCRIPTION_KEY_MAP)) {
     out[camel] = row[col] ?? null
   }
@@ -350,18 +433,28 @@ export async function getRazorpaySubscription(
 }
 
 /**
- * Create-if-missing + patch a razorpay_subscriptions row (was the Firestore dual-write to
- * razorpaySubscriptions + users/{uid}/subscriptions — now a single table, no dual write).
+ * Create-if-missing + patch a razorpay_subscriptions row.
+ * billingAccountId is the wallet SoT for this subscription — never resolved via getBillingByUserId.
  */
 export async function upsertRazorpaySubscription(
   db: DbHandle,
   id: string,
-  uid: string,
+  billingAccountId: string | null,
   patch: Record<string, unknown>
 ): Promise<void> {
-  const billing = await getBillingByUserId(db, uid)
-  await db`insert into razorpay_subscriptions (id, billing_account_id) values (${id}, ${billing?.id ?? null})
-    on conflict (id) do nothing`
+  await db`
+    insert into razorpay_subscriptions (id, billing_account_id)
+    values (${id}, ${billingAccountId})
+    on conflict (id) do nothing
+  `
+  if (billingAccountId) {
+    await db`
+      update razorpay_subscriptions
+      set billing_account_id = coalesce(billing_account_id, ${billingAccountId}),
+          updated_at = now()
+      where id = ${id}
+    `
+  }
   const row = subscriptionPatchToRow(patch)
   if (Object.keys(row).length > 0) {
     await db`update razorpay_subscriptions set ${db(row)}, updated_at = now() where id = ${id}`

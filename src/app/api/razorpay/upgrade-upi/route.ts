@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
 import { sql } from '@/lib/db/client';
+import { withTx } from '@/lib/db/tx';
 import { upsertRazorpaySubscription } from '@/lib/db/wallet';
+import { writeAuditLog } from '@/lib/orgs/auditLog';
 import {
     RAZORPAY_CONFIG,
     getPlanDetailsByPeriod,
@@ -11,8 +13,14 @@ import {
     type SelfServePlanType,
 } from '@/config/razorpay';
 import { uidFromIdToken } from '@/lib/gateway/auth';
-import { isUpdatablePlanStatus, loadUserBillingSoT, razorpayErrorDescription } from '@/lib/billing/userSoT';
+import { isUpdatablePlanStatus, loadBillingSoTByAccountId, razorpayErrorDescription } from '@/lib/billing/userSoT';
 import { isSamePlan, scheduleChangeAt } from '@/lib/billing/planChange';
+import {
+    childPurchaseResponse,
+    orgPublicIdFromRequest,
+    rejectChildOrgPurchase,
+    resolvePayingWallet,
+} from '@/lib/orgs/orgContext';
 
 export const runtime = 'nodejs';
 
@@ -28,6 +36,28 @@ export async function POST(request: NextRequest) {
     const user = await uidFromIdToken(request);
     if (!user) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const paying = await resolvePayingWallet(sql, {
+        userId: user.uid,
+        orgPublicId: orgPublicIdFromRequest(request),
+        email: user.email,
+    });
+    if (!paying.ok) {
+        return NextResponse.json(
+            { error: paying.code, code: paying.code },
+            { status: paying.status }
+        );
+    }
+
+    const childBlock = await rejectChildOrgPurchase(sql, {
+        req: request,
+        userId: user.uid,
+        email: user.email,
+    });
+    if (childBlock.blocked) {
+        const r = childPurchaseResponse(childBlock);
+        return NextResponse.json(r.body, { status: r.status });
     }
 
     try {
@@ -55,7 +85,7 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        const billing = await loadUserBillingSoT(userId);
+        const billing = await loadBillingSoTByAccountId(userId, paying.billingAccountId);
         const oldSubscriptionId = billing.razorpaySubscriptionId;
 
         if (!oldSubscriptionId) {
@@ -123,6 +153,7 @@ export async function POST(request: NextRequest) {
             planType: newPlanType,
             billingPeriod: newBillingPeriod,
             currency: planCurrency,
+            billing_account_id: paying.billingAccountId,
             userEmail: user.email || '',
             userName: user.name || '',
             replacing_subscription_id: oldSubscriptionId,
@@ -144,13 +175,25 @@ export async function POST(request: NextRequest) {
 
         // Link rows only. Downgrade cycle-end cancel + scheduled-change fields land in
         // the webhook on subscription.authenticated (after Checkout auth), not here.
-        await upsertRazorpaySubscription(sql, oldSubscriptionId, userId, {
-            beingReplacedBy: newSubscription.id,
-        });
-        await upsertRazorpaySubscription(sql, newSubscription.id, userId, {
-            replacingSubscriptionId: oldSubscriptionId,
-            planType: newPlanType,
-            ...(when === 'cycle_end' && { willActivateAt: changeScheduledAt }),
+        await withTx(async (tx) => {
+            await upsertRazorpaySubscription(tx, oldSubscriptionId, paying.billingAccountId, {
+                beingReplacedBy: newSubscription.id,
+            });
+            await upsertRazorpaySubscription(tx, newSubscription.id, paying.billingAccountId, {
+                replacingSubscriptionId: oldSubscriptionId,
+                planType: newPlanType,
+                ...(when === 'cycle_end' && { willActivateAt: changeScheduledAt }),
+            });
+            if (paying.orgId) {
+                await writeAuditLog(tx, {
+                    orgId: paying.orgId,
+                    actorUserId: user.uid,
+                    action: 'plan.change',
+                    targetType: 'organization',
+                    targetId: paying.orgId,
+                    metadata: { fromPlan: billing.plan, toPlan: newPlanType },
+                });
+            }
         });
 
         return NextResponse.json({

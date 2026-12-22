@@ -6,10 +6,11 @@ import { withTx } from '@/lib/db/tx';
 import {
   creditTransactionExists,
   insertCreditTransaction,
-  lockBillingByUserId,
+  lockBillingById,
   lockJob,
-  updateBillingByUserId,
+  updateBillingById,
   updateJob,
+  type BillingAccountData,
 } from '@/lib/db/wallet';
 import { applyCapture, omitUndefined, type JobRecord } from '@/lib/gateway/reserve';
 
@@ -27,7 +28,11 @@ function jobFromSnap(data: Record<string, unknown> | undefined): JobRecord | und
   }
   const heldAllocation = readInt(data.heldAllocation);
   const heldTopUp = readInt(data.heldTopUp);
-  const hasSplit = data.heldAllocation !== undefined || data.heldTopUp !== undefined;
+  const heldSponsored = readInt(data.heldSponsored);
+  const hasSplit =
+    data.heldAllocation !== undefined ||
+    data.heldTopUp !== undefined ||
+    data.heldSponsored !== undefined;
   return {
     uid,
     provider: 'fal',
@@ -35,9 +40,20 @@ function jobFromSnap(data: Record<string, unknown> | undefined): JobRecord | und
     status: 'settled',
     heldAllocation: hasSplit ? heldAllocation : estimated,
     heldTopUp: hasSplit ? heldTopUp : 0,
+    ...(hasSplit && heldSponsored !== 0 ? { heldSponsored } : {}),
     settledCredits: typeof data.settledCredits === 'number' ? data.settledCredits : undefined,
     captured: data.captured === true,
   };
+}
+
+async function lockBillingForJob(
+  tx: Parameters<Parameters<typeof withTx>[0]>[0],
+  jobRow: Record<string, unknown> | undefined
+): Promise<BillingAccountData | undefined> {
+  const billingAccountId =
+    typeof jobRow?.billingAccountId === 'string' ? jobRow.billingAccountId : null;
+  if (!billingAccountId) return undefined;
+  return lockBillingById(tx, billingAccountId);
 }
 
 export async function captureCreditsOn(
@@ -57,11 +73,12 @@ export async function captureCreditsOn(
     const jobRow = await lockJob(tx, requestId);
     const job = jobFromSnap(jobRow);
     if (!job) return;
-    const billing = await lockBillingByUserId(tx, job.uid);
+    const billing = await lockBillingForJob(tx, jobRow);
+    if (!billing) return;
     const result = applyCapture(
       {
-        allocationBalance: Number(billing?.allocationBalance || 0),
-        topUpBalance: Number(billing?.topUpBalance || 0),
+        allocationBalance: Number(billing.allocationBalance || 0),
+        topUpBalance: Number(billing.topUpBalance || 0),
       },
       job,
       falCredits
@@ -70,9 +87,12 @@ export async function captureCreditsOn(
       out = { skipped: true, refund: 0, overReserve: false };
       return;
     }
-    await updateBillingByUserId(tx, job.uid, {
+    await updateBillingById(tx, billing.id, {
       allocationBalance: result.balances.allocationBalance,
       topUpBalance: result.balances.topUpBalance,
+      ...(result.balances.sponsoredBalance !== undefined
+        ? { sponsoredBalance: result.balances.sponsoredBalance }
+        : {}),
     });
     await updateJob(tx, requestId, {
       captured: true,
@@ -82,13 +102,19 @@ export async function captureCreditsOn(
       actualCredits: result.settledCredits,
       heldAllocation: result.heldAllocation,
       heldTopUp: result.heldTopUp,
+      ...(result.heldSponsored ? { heldSponsored: result.heldSponsored } : {}),
     });
-    await insertCreditTransaction(tx, txnId, billing!.id, omitUndefined({
+    await insertCreditTransaction(tx, txnId, billing.id, omitUndefined({
       user_id: job.uid,
+      org_id: typeof jobRow?.orgId === 'string' ? jobRow.orgId : null,
+      super_org_id: typeof jobRow?.superOrgId === 'string' ? jobRow.superOrgId : null,
+      end_customer_ref:
+        typeof jobRow?.endCustomerRef === 'string' ? jobRow.endCustomerRef : null,
       type: 'refund',
       amount: result.refund,
       provider: 'fal',
       request_id: requestId,
+      requested_model: typeof jobRow?.requestedModel === 'string' ? jobRow.requestedModel : undefined,
     }));
     out = { skipped: false, refund: result.refund, overReserve: result.overReserve };
   });

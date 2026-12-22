@@ -11,8 +11,16 @@ import {
     type BillingPeriod,
     type SelfServePlanType,
 } from '@/config/razorpay';
+import { loadBillingSoTByAccountId } from '@/lib/billing/userSoT';
+import { sql } from '@/lib/db/client';
+import { upsertRazorpaySubscription } from '@/lib/db/wallet';
 import { uidFromIdToken } from '@/lib/gateway/auth';
-import { loadUserBillingSoT } from '@/lib/billing/userSoT';
+import {
+    childPurchaseResponse,
+    orgPublicIdFromRequest,
+    rejectChildOrgPurchase,
+    resolvePayingWallet,
+} from '@/lib/orgs/orgContext';
 
 /**
  * Create Razorpay Subscription
@@ -27,6 +35,28 @@ export async function POST(request: NextRequest) {
             { success: false, error: 'Unauthorized' },
             { status: 401 }
         );
+    }
+
+    const paying = await resolvePayingWallet(sql, {
+        userId: user.uid,
+        orgPublicId: orgPublicIdFromRequest(request),
+        email: user.email,
+    });
+    if (!paying.ok) {
+        return NextResponse.json(
+            { success: false, error: paying.code, code: paying.code },
+            { status: paying.status }
+        );
+    }
+
+    const childBlock = await rejectChildOrgPurchase(sql, {
+        req: request,
+        userId: user.uid,
+        email: user.email,
+    });
+    if (childBlock.blocked) {
+        const r = childPurchaseResponse(childBlock);
+        return NextResponse.json(r.body, { status: r.status });
     }
 
     try {
@@ -64,7 +94,7 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        const billing = await loadUserBillingSoT(userId);
+        const billing = await loadBillingSoTByAccountId(userId, paying.billingAccountId);
         const requestedCurrency: BillingCurrency = parseBillingCurrency(currencyRaw, 'USD');
         const liveSub =
             !!billing.razorpaySubscriptionId &&
@@ -122,6 +152,7 @@ export async function POST(request: NextRequest) {
                 planType,
                 billingPeriod,
                 currency,
+                billing_account_id: paying.billingAccountId,
                 userEmail: userEmail || '',
                 userName: userName || '',
                 ...(isUpgradeFlow && existingSubscriptionId && {
@@ -136,6 +167,10 @@ export async function POST(request: NextRequest) {
                     affiliateId: couponCode.affiliateId || '',
                 }),
             },
+        });
+
+        await upsertRazorpaySubscription(sql, subscription.id, paying.billingAccountId, {
+            planType,
         });
 
         return NextResponse.json({

@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Razorpay from 'razorpay';
 import { sql } from '@/lib/db/client';
-import { updateBillingByUserId } from '@/lib/db/wallet';
+import { withTx } from '@/lib/db/tx';
+import { updateBillingById } from '@/lib/db/wallet';
+import { writeAuditLog } from '@/lib/orgs/auditLog';
 import { RAZORPAY_CONFIG } from '@/config/razorpay';
 import { uidFromIdToken } from '@/lib/gateway/auth';
-import { isCancellablePlanStatus, loadUserBillingSoT } from '@/lib/billing/userSoT';
+import { isCancellablePlanStatus, loadBillingSoTByAccountId } from '@/lib/billing/userSoT';
+import {
+    childPurchaseResponse,
+    orgPublicIdFromRequest,
+    rejectChildOrgPurchase,
+    resolvePayingWallet,
+} from '@/lib/orgs/orgContext';
 
 export const runtime = 'nodejs';
 
@@ -14,8 +22,30 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const paying = await resolvePayingWallet(sql, {
+        userId: user.uid,
+        orgPublicId: orgPublicIdFromRequest(request),
+        email: user.email,
+    });
+    if (!paying.ok) {
+        return NextResponse.json(
+            { error: paying.code, code: paying.code },
+            { status: paying.status }
+        );
+    }
+
+    const childBlock = await rejectChildOrgPurchase(sql, {
+        req: request,
+        userId: user.uid,
+        email: user.email,
+    });
+    if (childBlock.blocked) {
+        const r = childPurchaseResponse(childBlock);
+        return NextResponse.json(r.body, { status: r.status });
+    }
+
     try {
-        const billing = await loadUserBillingSoT(user.uid);
+        const billing = await loadBillingSoTByAccountId(user.uid, paying.billingAccountId);
         const subscriptionId = billing.razorpaySubscriptionId;
 
         if (!subscriptionId) {
@@ -54,7 +84,19 @@ export async function POST(request: NextRequest) {
         const willCancelAt = billing.currentPeriodEnd
             ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
-        await updateBillingByUserId(sql, user.uid, { cancelAtPeriodEnd: true });
+        await withTx(async (tx) => {
+            await updateBillingById(tx, paying.billingAccountId, { cancelAtPeriodEnd: true });
+            if (paying.orgId) {
+                await writeAuditLog(tx, {
+                    orgId: paying.orgId,
+                    actorUserId: user.uid,
+                    action: 'plan.cancel',
+                    targetType: 'organization',
+                    targetId: paying.orgId,
+                    metadata: { plan: billing.plan, endsAt: willCancelAt.toISOString() },
+                });
+            }
+        });
 
         return NextResponse.json({
             success: true,

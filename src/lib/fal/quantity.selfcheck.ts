@@ -4,7 +4,6 @@
  */
 import assert from 'node:assert/strict';
 
-import { isMeterableEndpoint } from './allowlist.ts';
 import { adjustedUsd, quantity } from './quantity.ts';
 import { parseFalQueuePath } from './queuePath.ts';
 
@@ -29,6 +28,30 @@ const images = quantity({
   metrics: { inference_time: 99 },
 });
 assert.equal(images, 2);
+
+assert.equal(quantity({ unit: 'request', args: {} }), 1);
+assert.equal(quantity({ unit: 'generations', args: {} }), 1);
+assert.equal(quantity({ unit: 'minutes', args: { duration: 30 } }), 0.5);
+let unitsThrew = false;
+try {
+  quantity({ unit: 'units', args: { num_images: 3 } });
+} catch {
+  unitsThrew = true;
+}
+assert.equal(unitsThrew, true, 'units is not one image');
+assert.equal(quantity({ unit: 'videos', args: {} }), 1);
+assert.equal(quantity({ unit: 'input seconds', args: { duration: 4 } }), 4);
+let oneThrew = false;
+try {
+  quantity({ unit: '1', args: {} });
+} catch {
+  oneThrew = true;
+}
+assert.equal(oneThrew, true, 'literal unit 1 is not one image');
+assert.equal(
+  quantity({ unit: '30 frames', args: { num_frames: 60 } }),
+  2
+);
 
 const mp = quantity({
   unit: 'megapixels',
@@ -59,9 +82,6 @@ assert.equal(seedance, Math.floor((720 * 1280 * 169) / 1024) / 1000);
 const wallClockTokens = Math.floor((720 * 1280 * (Math.round(276 * 24) + 1)) / 1024) / 1000;
 assert.notEqual(seedance, wallClockTokens);
 
-assert.equal(isMeterableEndpoint('fal-ai/gpt-image-1.5'), false);
-assert.equal(isMeterableEndpoint('fal-ai/flux-2/klein/9b'), true);
-
 let threw = false;
 try {
   quantity({ unit: 'compute seconds', args: {}, metrics: { inference_time: 276 } });
@@ -70,13 +90,13 @@ try {
 }
 assert.equal(threw, true, 'compute seconds is not consulted for 6a');
 
-threw = false;
+let gptUnitsThrew = false;
 try {
-  quantity({ unit: 'units', endpoint: 'fal-ai/gpt-image-1.5', args: {} });
+  quantity({ unit: 'units', endpoint: 'fal-ai/gpt-image-1.5', args: { num_images: 2 } });
 } catch {
-  threw = true;
+  gptUnitsThrew = true;
 }
-assert.equal(threw, true);
+assert.equal(gptUnitsThrew, true);
 
 const veo = adjustedUsd({
   endpoint: 'fal-ai/veo3.1',

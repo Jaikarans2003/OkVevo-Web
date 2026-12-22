@@ -32,13 +32,13 @@ export default function WhyNia() {
                             return (
                                 <tr key={row.label} className="nia-row border-b border-[var(--line)] last:border-0">
                                     <th className="px-4 py-3 font-normal">{row.label}</th>
-                                    <td className="px-4 py-3 text-[var(--muted)]">
+                                    <td className="px-4 py-3 text-[var(--ok-muted)]">
                                         <MarkCell value={row.general} />
                                     </td>
                                     <td className="bg-[color-mix(in_srgb,var(--nia)_8%,white)] px-4 py-3 font-medium">
                                         <MarkCell value={cell.mark} />
                                         {cell.soon ? (
-                                            <span className="mt-1 block text-xs font-medium tracking-[0.06em] text-[var(--muted)] uppercase">
+                                            <span className="mt-1 block text-xs font-medium tracking-[0.06em] text-[var(--ok-muted)] uppercase">
                                                 {COMING_SOON}
                                             </span>
                                         ) : null}

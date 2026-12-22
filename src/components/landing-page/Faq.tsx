@@ -25,7 +25,7 @@ export default function Faq({ items }: { items: FaqItem[] }) {
             <section id="faq" aria-label="Frequently asked questions" className="mx-auto grid w-full max-w-[1120px] gap-12 px-6 py-24 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] md:gap-16 md:px-8">
                 <div className="md:sticky md:top-28 md:self-start">
                     <h2 className="nia-display nia-h2">FAQ</h2>
-                    <p className="mt-4 max-w-sm text-[1.0625rem] leading-relaxed text-[var(--muted)]">
+                    <p className="mt-4 max-w-sm text-[1.0625rem] leading-relaxed text-[var(--ok-muted)]">
                         She’s a full personal agent. Accounting is her profession, not her limit.
                     </p>
                     <div className="mt-8 flex flex-col gap-3 text-sm">
@@ -48,14 +48,14 @@ export default function Faq({ items }: { items: FaqItem[] }) {
                                     className="flex w-full items-start gap-4 py-5 text-left"
                                     aria-expanded={isOpen}
                                 >
-                                    <span className="mt-0.5 w-8 shrink-0 text-sm tabular-nums text-[var(--muted)]">
+                                    <span className="mt-0.5 w-8 shrink-0 text-sm tabular-nums text-[var(--ok-muted)]">
                                         {String(i + 1).padStart(2, '0')}
                                     </span>
                                     <h3 className="flex-1 text-[17px] font-medium">{item.question}</h3>
-                                    <span className="text-[var(--muted)]">{isOpen ? <Minus size={16} /> : <Plus size={16} />}</span>
+                                    <span className="text-[var(--ok-muted)]">{isOpen ? <Minus size={16} /> : <Plus size={16} />}</span>
                                 </button>
                                 {isOpen ? (
-                                    <p className="pb-5 pl-12 text-[17px] leading-relaxed text-[var(--muted)]">{item.answer}</p>
+                                    <p className="pb-5 pl-12 text-[17px] leading-relaxed text-[var(--ok-muted)]">{item.answer}</p>
                                 ) : null}
                             </div>
                         );

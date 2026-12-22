@@ -10,9 +10,13 @@ import { applyCapture, applyReconcile, applyReserve } from '@/lib/gateway/reserv
 import { creditsFromUsd } from '@/lib/gateway/pricing';
 import {
   billingEventsFrom,
+  CAPTURE_INTERVAL_CRON,
   captureCharge,
   captureLagMs,
+  eventCostUsd,
   falCreditsFromUsd,
+  MEDIA_CAPTURE_TIMEOUT_MS,
+  mediaCaptureOutcome,
   pickEvent,
   shouldSetCapturedFalse,
 } from '@/lib/fal/capture';
@@ -39,6 +43,29 @@ const ev = pickEvent(
 assert.equal(ev?.cost_total, 0.4);
 assert.equal(pickEvent([{ request_id: 'abc', cost_total: 0 }], 'abc'), null);
 assert.equal(pickEvent([{ request_id: 'abc', cost_total: -1 }], 'abc'), null);
+// Decimal-string and nano-USD amounts.
+assert.equal(eventCostUsd({ cost_total: '0.25' }), 0.25);
+assert.equal(eventCostUsd({ cost_estimate_nano_usd: '70000000' }), 0.07);
+assert.equal(eventCostUsd({ cost_total: '0', cost_estimate_nano_usd: 0 }), 0);
+assert.ok(pickEvent([{ request_id: 'abc', cost_total: '0.4' }], 'abc'));
+
+// Media final: never above hold; floor wins over a deep promotion; labels.
+assert.deepEqual(
+  mediaCaptureOutcome({ formulaCredits: 140, floorCredits: 70, holdCredits: 300, honoured: false }),
+  { finalCredits: 140, kind: 'capture' }
+);
+assert.deepEqual(
+  mediaCaptureOutcome({ formulaCredits: 50, floorCredits: 70, holdCredits: 300, honoured: false }),
+  { finalCredits: 70, kind: 'capture' }
+);
+assert.deepEqual(
+  mediaCaptureOutcome({ formulaCredits: 400, floorCredits: 200, holdCredits: 300, honoured: false }),
+  { finalCredits: 300, kind: 'absorbed_cost_overage' }
+);
+assert.deepEqual(
+  mediaCaptureOutcome({ formulaCredits: 400, floorCredits: 200, holdCredits: 300, honoured: true }),
+  { finalCredits: 300, kind: 'honoured_vendor_sale' }
+);
 
 assert.equal(shouldSetCapturedFalse({ provider: 'fal', status: 'settled' }), true);
 assert.equal(shouldSetCapturedFalse({ provider: 'openrouter', status: 'settled' }), false);
@@ -56,7 +83,9 @@ assert.ok(backfillSrc.includes('shouldSetCapturedFalse'), 'backfill must skip wh
 assert.equal(backfillSrc.includes('db.batch('), false, 'backfill must not batch-write over a newer captured flag');
 
 const jobSrc = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'fal-capture-job.ts'), 'utf8');
-assert.ok(jobSrc.includes("where('captured', '==', false)"), 'capture job must query uncaptured rows');
+assert.ok(jobSrc.includes('g.captured = false'), 'capture job must query uncaptured rows');
+assert.ok(!jobSrc.includes('firebase-admin'), 'capture job reads Postgres, not Firestore');
+assert.ok(jobSrc.includes("coalesce(m.vendor, 'fal') = 'fal'"), 'Higgsfield jobs never enter Fal capture');
 assert.ok(jobSrc.includes('captureCreditsOn'), 'capture job must re-read the job via captureCreditsOn');
 assert.ok(jobSrc.includes('billingEventsFrom(await res.json())'), 'capture job must parse billing_events');
 // The image runs dist/capture.mjs; an argv-name guard silently skipped main() there.
@@ -117,5 +146,12 @@ assert.equal(absorb.settledCredits, 800);
 assert.equal(absorb.refund, 0);
 
 assert.equal(captureLagMs(Date.parse('2026-10-10T00:00:00Z'), '2026-10-10T00:12:00Z'), 12 * 60 * 1000);
+
+// Cadence: both ops scripts schedule the capture job at the code's interval, and the
+// media give-up stays ≥ 2× the measured billing-events lag p95 (25 min).
+for (const script of ['scripts/drama-infra.sh', 'scripts/ops-billing-finish.sh']) {
+  assert.ok(readFileSync(path.join(process.cwd(), script), 'utf8').includes(CAPTURE_INTERVAL_CRON), script);
+}
+assert.ok(MEDIA_CAPTURE_TIMEOUT_MS >= 2 * 25 * 60 * 1000);
 
 console.log('capture.selfcheck: ok');

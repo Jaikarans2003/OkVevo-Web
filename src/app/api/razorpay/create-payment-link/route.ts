@@ -4,8 +4,15 @@ import Razorpay from 'razorpay';
 import { RAZORPAY_CONFIG, PLACEHOLDER_CREDITS_PER_USD, parseBillingCurrency } from '@/config/razorpay';
 import { topUpAmountMinorUnits } from '@/lib/billing/currency';
 import { isEntitled } from '@/lib/billing/entitlement';
-import { loadUserBillingSoT, razorpayErrorDescription } from '@/lib/billing/userSoT';
+import { loadBillingSoTByAccountId, razorpayErrorDescription } from '@/lib/billing/userSoT';
+import { sql } from '@/lib/db/client';
 import { uidFromIdToken } from '@/lib/gateway/auth';
+import {
+    childPurchaseResponse,
+    orgPublicIdFromRequest,
+    rejectChildOrgPurchase,
+    resolvePayingWallet,
+} from '@/lib/orgs/orgContext';
 
 export const runtime = 'nodejs';
 
@@ -15,9 +22,30 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const paying = await resolvePayingWallet(sql, {
+        userId: user.uid,
+        orgPublicId: orgPublicIdFromRequest(request),
+        email: user.email,
+    });
+    if (!paying.ok) {
+        return NextResponse.json(
+            { error: paying.code, code: paying.code },
+            { status: paying.status }
+        );
+    }
+
+    const childBlock = await rejectChildOrgPurchase(sql, {
+        req: request,
+        userId: user.uid,
+        email: user.email,
+    });
+    if (childBlock.blocked) {
+        const r = childPurchaseResponse(childBlock);
+        return NextResponse.json(r.body, { status: r.status });
+    }
+
     const uid = user.uid;
     const customerEmail = user.email;
-    const customerName = user.name;
 
     let body: { amountUsd?: unknown };
     try {
@@ -35,7 +63,7 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-        const billing = await loadUserBillingSoT(uid);
+        const billing = await loadBillingSoTByAccountId(uid, paying.billingAccountId);
         if (!isEntitled(billing)) {
             return NextResponse.json(
                 { error: 'plan_not_active', message: 'Subscription is not active' },
@@ -55,9 +83,9 @@ export async function POST(request: NextRequest) {
             amount: amountMinor,
             currency,
             accept_partial: false,
-            description: 'Nia credits top-up',
+            description: 'OkVevo credits top-up',
             customer: {
-                name: customerName,
+                name: 'OkVevo credit top-up',
                 email: customerEmail || `${uid}@users.okvevo.com`,
             },
             notes: {
@@ -65,6 +93,7 @@ export async function POST(request: NextRequest) {
                 purpose: 'nia_add_credits',
                 amountUsd: String(amountUsd),
                 currency,
+                billing_account_id: paying.billingAccountId,
             },
         });
 

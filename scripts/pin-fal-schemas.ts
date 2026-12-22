@@ -1,26 +1,21 @@
 /**
- * Pin Fal's OpenAPI document for every rate-card endpoint into
- * src/lib/fal/schemas/<id with / → __>.json, stamped with its fetch time.
- * The submit guard and the drama adapter build/validate Fal bodies against
- * these copies; the fal-drift cron diffs them against live.
+ * Re-pin Fal OpenAPI docs for every already-pinned schema endpoint.
+ * Live pricing no longer uses a hand rate card — pin targets = schemas on disk.
  *
- * Re-pin after a schema-drift alert:
  *   npx tsx scripts/pin-fal-schemas.ts
- *   cp src/lib/fal/schemas/*.json ../hermes-agent/okvevo/fal-schemas/
- * Then run both repos' contract checks and ship through staging.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-
-import { RATE_CARD_IDS } from '../src/lib/fal/rateCard.ts';
 
 const dir = path.join(import.meta.dirname, '..', 'src', 'lib', 'fal', 'schemas');
 mkdirSync(dir, { recursive: true });
 
-for (const id of RATE_CARD_IDS) {
-  // Same URL as falSchemaUrl() in src/lib/fal/falSchema.ts (not imported:
-  // that module imports the files this script writes).
+const ids = readdirSync(dir)
+  .filter((f) => f.endsWith('.json'))
+  .map((f) => f.replace(/\.json$/, '').replaceAll('__', '/'));
+
+for (const id of ids) {
   const source = `https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=${id}`;
   const res = await fetch(source);
   if (!res.ok) throw new Error(`${id}: HTTP ${res.status}`);

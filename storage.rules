@@ -10,6 +10,13 @@ service firebase.storage {
       allow read, write: if false;
     }
 
+    // Gen-AI media outputs: deny ALL client access. Server Admin SDK +
+    // short-lived signed URLs (15 min) only. Bucket lifecycle deletes this
+    // prefix after 7 days (manual console/gcloud step — plan §10.4).
+    match /media-outputs/{allPaths=**} {
+      allow read, write: if false;
+    }
+
     match /users/{userId}/{allPaths=**} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }

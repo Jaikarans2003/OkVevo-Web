@@ -77,9 +77,10 @@ assert.match(
 );
 
 const debit = src('lib/gateway/debit.ts');
-assert.match(debit, /mode === 'add' \? current\.allocationBalance \+ grantAmount : grantAmount/);
+// 2b-a: allocation SET is lot-aware; ADD still grows allocationBalance by grantAmount.
+assert.match(debit, /if \(mode === 'add'\) \{\s*\n\s*nextAlloc = current\.allocationBalance \+ grantAmount/);
 assert.match(debit, /Spend gate: entitled/);
-assert.match(debit, /!isEntitled\(data\)/);
+assert.match(debit, /accessMode !== 'prepaid' && !isEntitled\(billing\)/);
 
 // --- % floor (19931/20000 is 99.65, never 100) ---
 assert.equal(flooredPct(19_931, 20_000), 99.65);
@@ -91,14 +92,19 @@ assert.equal(remainingPct(60_000, 59_999, 60_000), 99.99);
 assert.equal(formatPctLabel(87.5), '87.5%');
 assert.equal(formatPctLabel(50), '50%');
 
-const billingPage = src('app/billing/[[...slug]]/page.tsx');
-assert.match(billingPage, /Plan remaining/);
-assert.match(billingPage, /Additional remaining/);
-assert.match(billingPage, /formatPctLabel\(clamped\)/);
+const billingPage = src('components/billing/AccountBillingActions.tsx');
+assert.match(src('components/portal/dashboard/personal/BillingBody.tsx'), /AccountBillingActions/);
+assert.match(src('components/portal/dashboard/org/BillingModule.tsx'), /AccountBillingActions/);
+assert.match(billingPage, /Your credits · plan/);
+assert.match(billingPage, /Your credits · additional/);
+assert.match(billingPage, /UsageBar/);
 assert.doesNotMatch(billingPage, /Number\.isInteger\(pct\)/);
 assert.doesNotMatch(billingPage, /allocationBalance\.toLocaleString/);
 assert.doesNotMatch(billingPage, /topUpBalance\.toLocaleString/);
 assert.doesNotMatch(billingPage, /Math\.round\(\(billing\?\.remainingPct/);
+const usageBar = src('components/billing/UsageBar.tsx');
+assert.match(usageBar, /formatPctLabel\(clamped\)/);
+assert.doesNotMatch(usageBar, /Number\.isInteger\(pct\)/);
 
 const creditsService = src('services/CreditsService.ts');
 assert.match(creditsService, /billingSnapshotFromSummary/);
@@ -120,12 +126,15 @@ assert.doesNotMatch(src('lib/api/billingSummary.ts'), /additionalCredits/);
 assert.match(creditsService, /additionalPct/);
 assert.doesNotMatch(creditsService, /additionalCredits/);
 assert.match(billingPage, /additionalPct/);
+assert.match(billingPage, /Cancellation scheduled/);
+assert.match(billingPage, /Won&apos;t renew/);
 assert.doesNotMatch(billingPage, /additionalCredits/);
 assert.match(src('lib/gateway/debit.ts'), /topUpReference:\s*next\.topUpBalance/);
 
 // --- zero tax on checkout + billing surfaces ---
 const taxSurfaces = [
-  'app/billing/[[...slug]]/page.tsx',
+  'app/dashboard/billing/[[...slug]]/page.tsx',
+  'components/billing/AccountBillingActions.tsx',
   'components/landing-page/Pricing.tsx',
   'components/shared/payment/RazorpayCheckout.tsx',
   'components/billing/ChangePlanModal.tsx',
@@ -163,8 +172,6 @@ assert.equal(lookupPlanById('plan_TapXDOpk6VF1qo')?.currency, 'INR');
 assert.equal(lookupPlanById(getRazorpayPlanId('starter', 'monthly', 'USD'))?.currency, 'USD');
 
 // --- cancel: banner now; spend blocked only after Razorpay fires cancelled ---
-assert.match(billingPage, /Cancellation scheduled/);
-assert.match(billingPage, /Won&apos;t renew/);
 const cancelRoute = src('app/api/razorpay/cancel-subscription/route.ts');
 assert.match(cancelRoute, /cancelAtPeriodEnd: true/);
 assert.doesNotMatch(cancelRoute, /planStatus: 'cancelled'/);

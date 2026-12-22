@@ -1,6 +1,6 @@
 /**
  * Billing timeline Layer 2 (plan §14.3). Staging only, Razorpay test mode
- * only (env.ts fails closed on RAZORPAY_KEY_ID). Five scenarios, each with
+ * only (env.ts fails closed on RAZORPAY_KEY_ID). Six scenarios, each with
  * its own fresh subscription and dedicated test user.
  *
  * Plan change = new subscription for every payment method (no
@@ -15,23 +15,36 @@ import {
   changePlan,
   cancelSubscription,
   getBillingSummary,
+  getBillingTransactions,
   pollBillingSummary,
+  upgradeToOrg,
+  applySuperOrg,
+  approveSuperOrg,
+  getJoinCode,
+  joinWithCode,
+  leaveSuperOrg,
 } from './apiClient';
 import { createTestUser, deleteTestUser, ensureServerUser, type TestUser } from './testUsers';
 import { forceCancelSubscription } from './razorpayAdmin';
 import { openSubscriptionCheckout, payWithUpiSuccess, payWithTestCard } from './razorpayCheckout';
+import { L2_ENV } from './env';
 
 /** Buys `planType` via Checkout and waits for the webhook to land as active. */
 async function buyAndActivate(
   page: import('@playwright/test').Page,
   user: TestUser,
   planType: 'starter' | 'pro',
-  payWith: 'upi' | 'card'
+  payWith: 'upi' | 'card',
+  opts: { orgPublicId?: string } = {}
 ): Promise<string> {
   await ensureServerUser(user.idToken);
   // Staging Razorpay test account rejects USD Checkout ("Currency is not
   // supported"). INR also surfaces UPI for the buy scenario.
-  const { json } = await createSubscription(user.idToken, { planType, currency: 'INR' });
+  const { json } = await createSubscription(
+    user.idToken,
+    { planType, currency: 'INR' },
+    { orgPublicId: opts.orgPublicId }
+  );
   if (!json.success || !json.subscriptionId || !json.razorpayKeyId) {
     throw new Error(`create-subscription failed: ${JSON.stringify(json)}`);
   }
@@ -42,11 +55,21 @@ async function buyAndActivate(
   if (payWith === 'upi') await payWithUpiSuccess(page);
   else await payWithTestCard(page);
 
-  await pollBillingSummary(user.idToken, (s) => s.status === 'active' && s.plan === planType);
+  await pollBillingSummary(
+    user.idToken,
+    (s) => s.status === 'active' && s.plan === planType,
+    { orgPublicId: opts.orgPublicId }
+  );
   return json.subscriptionId;
 }
 
 test.describe('billing timeline Layer 2', () => {
+  // Every test here drives Razorpay Checkout, which intermittently hangs.
+  // Each attempt creates its own user + subscription, so one retry is safe.
+  // actionTimeout caps each Checkout step at 2 min instead of the 10 min test timeout.
+  test.describe.configure({ retries: 1 });
+  test.use({ actionTimeout: 120_000 });
+
   test('buy: UPI checkout activates the plan', async ({ page }) => {
     const user = await createTestUser('buy');
     let subscriptionId: string | undefined;
@@ -184,6 +207,223 @@ test.describe('billing timeline Layer 2', () => {
     } finally {
       if (subscriptionId) await forceCancelSubscription(subscriptionId);
       await deleteTestUser(user);
+    }
+  });
+
+  test('org-wallet buy: upgrade then buy with X-OkVevo-Org lands on org wallet', async ({
+    page,
+  }) => {
+    const user = await createTestUser('org-buy');
+    let subscriptionId: string | undefined;
+    try {
+      await ensureServerUser(user.idToken);
+      const { status, json: upgraded } = await upgradeToOrg(user.idToken, 'L2 Org Buy Co');
+      expect(upgraded, `upgrade HTTP ${status}`).toEqual(
+        expect.objectContaining({ success: true })
+      );
+      expect(upgraded.orgPublicId).toBeTruthy();
+      const orgPublicId = upgraded.orgPublicId!;
+
+      subscriptionId = await buyAndActivate(page, user, 'starter', 'card', { orgPublicId });
+
+      const { json: summary } = await getBillingSummary(user.idToken, { orgPublicId });
+      expect(summary.accountKind).toBe('org');
+      expect(summary.status).toBe('active');
+      expect(summary.plan).toBe('starter');
+      expect(summary.razorpaySubscriptionId).toBe(subscriptionId);
+      expect(summary.remainingPct).toBe(100);
+    } finally {
+      if (subscriptionId) await forceCancelSubscription(subscriptionId);
+      await deleteTestUser(user);
+    }
+  });
+
+  test('org-wallet buy without header: upgrade then buy lands on org wallet', async ({
+    page,
+  }) => {
+    const user = await createTestUser('org-buy-nohdr');
+    let subscriptionId: string | undefined;
+    try {
+      await ensureServerUser(user.idToken);
+      const { status, json: upgraded } = await upgradeToOrg(user.idToken, 'L2 Org NoHdr Co');
+      expect(upgraded, `upgrade HTTP ${status}`).toEqual(
+        expect.objectContaining({ success: true })
+      );
+      const orgPublicId = upgraded.orgPublicId!;
+
+      // No X-OkVevo-Org — resolvePayingWallet uses upgraded_org_id.
+      subscriptionId = await buyAndActivate(page, user, 'starter', 'card');
+
+      const { json: summary } = await getBillingSummary(user.idToken, { orgPublicId });
+      expect(summary.accountKind).toBe('org');
+      expect(summary.status).toBe('active');
+      expect(summary.plan).toBe('starter');
+      expect(summary.razorpaySubscriptionId).toBe(subscriptionId);
+      expect(summary.remainingPct).toBe(100);
+
+      const { json: txns } = await getBillingTransactions(user.idToken, { orgPublicId });
+      expect((txns.items ?? []).some((t) => t.type === 'grant')).toBe(true);
+    } finally {
+      if (subscriptionId) await forceCancelSubscription(subscriptionId);
+      await deleteTestUser(user);
+    }
+  });
+
+  test('super-org wallet buy without header after approval', async ({ page }) => {
+    const adminEmail = (process.env.L2_ADMIN_EMAIL ?? '').trim();
+    const adminPassword = (process.env.L2_ADMIN_PASSWORD ?? '').trim();
+    // Fail closed in CI — never skip. Secrets must be set on Environment staging.
+    if (!adminEmail || !adminPassword) {
+      throw new Error(
+        'billing-timeline-l2: missing L2_ADMIN_EMAIL / L2_ADMIN_PASSWORD (must match an email in staging ADMIN_EMAILS)'
+      );
+    }
+
+    const user = await createTestUser('sorg-buy');
+    let subscriptionId: string | undefined;
+    try {
+      await ensureServerUser(user.idToken);
+      // Use a deliverable-looking email for the application validator.
+      const { status: appStatus, json: app } = await applySuperOrg(
+        user.idToken,
+        'L2 super-org please',
+        `${user.uid}@example.com`
+      );
+      expect(app, `contact HTTP ${appStatus}`).toEqual(expect.objectContaining({ ok: true }));
+      expect(app.id).toBeTruthy();
+
+      const adminTokenRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${L2_ENV.firebaseApiKey}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            email: adminEmail,
+            password: adminPassword,
+            returnSecureToken: true,
+          }),
+        }
+      );
+      const adminJson = (await adminTokenRes.json()) as { idToken?: string };
+      expect(adminJson.idToken).toBeTruthy();
+
+      const { status: apprStatus, json: approved } = await approveSuperOrg(
+        adminJson.idToken!,
+        app.id!
+      );
+      expect(approved, `approve HTTP ${apprStatus}`).toEqual(
+        expect.objectContaining({ success: true })
+      );
+      const orgPublicId = approved.orgPublicId!;
+
+      subscriptionId = await buyAndActivate(page, user, 'starter', 'card');
+
+      const { json: summary } = await getBillingSummary(user.idToken, { orgPublicId });
+      expect(summary.accountKind).toBe('super_org');
+      expect(summary.status).toBe('active');
+      expect(summary.plan).toBe('starter');
+      expect(summary.razorpaySubscriptionId).toBe(subscriptionId);
+      expect(summary.remainingPct).toBe(100);
+
+      const { json: txns } = await getBillingTransactions(user.idToken, { orgPublicId });
+      expect((txns.items ?? []).some((t) => t.type === 'grant')).toBe(true);
+    } finally {
+      if (subscriptionId) await forceCancelSubscription(subscriptionId);
+      await deleteTestUser(user);
+    }
+  });
+
+  test('2b-a: accept super-org then leave then buy again', async ({ page }) => {
+    test.setTimeout(600_000);
+    const adminEmail = (process.env.L2_ADMIN_EMAIL ?? '').trim();
+    const adminPassword = (process.env.L2_ADMIN_PASSWORD ?? '').trim();
+    if (!adminEmail || !adminPassword) {
+      throw new Error(
+        'billing-timeline-l2: missing L2_ADMIN_EMAIL / L2_ADMIN_PASSWORD (must match an email in staging ADMIN_EMAILS)'
+      );
+    }
+
+    const orgUser = await createTestUser('2ba-org');
+    const superUser = await createTestUser('2ba-super');
+    let orgSubId: string | undefined;
+    let newSubId: string | undefined;
+    let superSubId: string | undefined;
+    try {
+      await ensureServerUser(orgUser.idToken);
+      await ensureServerUser(superUser.idToken);
+
+      const { json: upgraded } = await upgradeToOrg(orgUser.idToken, 'L2 2ba Org');
+      expect(upgraded.success).toBe(true);
+      const orgPublicId = upgraded.orgPublicId!;
+      orgSubId = await buyAndActivate(page, orgUser, 'starter', 'card', { orgPublicId });
+
+      const { json: app } = await applySuperOrg(
+        superUser.idToken,
+        'L2 2ba super',
+        `${superUser.uid}@example.com`
+      );
+      expect(app.ok).toBe(true);
+
+      const adminTokenRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${L2_ENV.firebaseApiKey}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            email: adminEmail,
+            password: adminPassword,
+            returnSecureToken: true,
+          }),
+        }
+      );
+      const adminJson = (await adminTokenRes.json()) as { idToken?: string };
+      expect(adminJson.idToken).toBeTruthy();
+      const { json: approved } = await approveSuperOrg(adminJson.idToken!, app.id!);
+      expect(approved.success).toBe(true);
+      const superOrgPublicId = approved.orgPublicId!;
+      superSubId = await buyAndActivate(page, superUser, 'starter', 'card', {
+        orgPublicId: superOrgPublicId,
+      });
+
+      const { status: joinMetaStatus, json: joinMeta } = await getJoinCode(
+        superUser.idToken,
+        superOrgPublicId
+      );
+      expect(joinMetaStatus).toBe(200);
+      expect(joinMeta.code).toBeTruthy();
+
+      const { status: acceptStatus, json: accepted } = await joinWithCode(
+        orgUser.idToken,
+        joinMeta.code!,
+        { orgPublicId }
+      );
+      expect(accepted, `join accept-parent HTTP ${acceptStatus}`).toEqual(
+        expect.objectContaining({ success: true, action: 'accept_parent' })
+      );
+
+      const { json: prepaid } = await getBillingSummary(orgUser.idToken, { orgPublicId });
+      expect(prepaid.canPurchase).toBe(false);
+      expect(prepaid.fundedBy).toBeTruthy();
+      expect(prepaid.cancelAtPeriodEnd).toBe(true);
+
+      const { status: leaveStatus, json: left } = await leaveSuperOrg(
+        orgUser.idToken,
+        orgPublicId
+      );
+      expect(left, `leave HTTP ${leaveStatus}`).toEqual(expect.objectContaining({ success: true }));
+
+      newSubId = await buyAndActivate(page, orgUser, 'starter', 'card', { orgPublicId });
+      const { json: afterBuy } = await getBillingSummary(orgUser.idToken, { orgPublicId });
+      expect(afterBuy.canPurchase).toBe(true);
+      expect(afterBuy.plan).toBe('starter');
+      expect(afterBuy.status).toBe('active');
+      expect(afterBuy.razorpaySubscriptionId).toBe(newSubId);
+    } finally {
+      for (const id of [orgSubId, newSubId, superSubId]) {
+        if (id) await forceCancelSubscription(id);
+      }
+      await deleteTestUser(orgUser);
+      await deleteTestUser(superUser);
     }
   });
 });

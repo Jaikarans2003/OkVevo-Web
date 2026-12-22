@@ -3,15 +3,20 @@ import { createHash } from 'node:crypto';
 import { sql } from '@/lib/db/client';
 import { withTx, type TxSql } from '@/lib/db/tx';
 import {
+  type BillingAccountData,
   type DbHandle,
   creditTransactionExists,
   ensureUserAndBilling,
+  getBillingById,
+  getBillingByOrgId,
   getBillingByUserId,
   getJob,
   insertCreditTransaction,
   insertJob,
+  lockBillingById,
   lockBillingByUserId,
   lockJob,
+  updateBillingById,
   updateBillingByUserId,
   updateJob,
 } from '@/lib/db/wallet';
@@ -20,7 +25,14 @@ import { canTransition } from '@/lib/fal/jobMachine';
 
 import { applySpendClose, applySpendRelease, type SpendDaily } from '@/lib/fal/dramaSwitches';
 import { refreshAllocationIfDue } from '@/lib/billing/allocation';
+import {
+  loadAllocationLots,
+  remainingForSubscription,
+  remainingByLot,
+  takeFromLots,
+} from '@/lib/billing/allocationLots';
 import { isEntitled } from '@/lib/billing/entitlement';
+import { writeAuditLog } from '@/lib/orgs/auditLog';
 import { admit, parseQueue, QueueFullError, slotsForPlan } from '@/lib/fal/falQueue';
 import { captureCreditsOn } from '@/lib/gateway/captureCredits';
 import { nextAllocationGrantedTotal, nextTopUpPurchasedTotal } from '@/types/credits';
@@ -41,26 +53,55 @@ import {
   type JobStatus,
   omitUndefined,
 } from '@/lib/gateway/reserve';
+import { computeCreditLimit } from '@/lib/orgs/creditLimit';
+import { resolvePayingWallet } from '@/lib/orgs/orgContext';
 import { tokenCounts, type UsageScan } from '@/lib/gateway/sse';
 
 function readInt(n: unknown): number {
   return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : 0;
 }
 
+/** top_up stays >= 0 (2b-a); keep signed reader for legacy rows pre-migrate. */
+function readTopUp(n: unknown): number {
+  return typeof n === 'number' && Number.isInteger(n) ? n : 0;
+}
+
+/** Sponsored may be negative on prepaid children. */
+function readSponsored(n: unknown): number {
+  return typeof n === 'number' && Number.isInteger(n) ? n : 0;
+}
+
 /**
- * Read two buckets. One-time migrate: legacy creditBalance → topUpBalance
+ * Read buckets. One-time migrate: legacy creditBalance → topUpBalance
  * when both new buckets are absent/zero and creditBalance > 0.
+ * sponsoredBalance omitted when unset/0 so pre-2b-a selfchecks stay identical.
  */
 export function readBalances(data: Record<string, unknown> | undefined): BucketBalances {
   if (!data) return { allocationBalance: 0, topUpBalance: 0 };
   const allocation = readInt(data.allocationBalance);
-  let topUp = readInt(data.topUpBalance);
+  let topUp = readTopUp(data.topUpBalance);
   const legacy = readInt(data.creditBalance);
   // Migrate only when new fields were never seeded (both 0) and legacy remains.
   if (allocation === 0 && topUp === 0 && legacy > 0 && data.topUpBalance === undefined) {
     topUp = legacy;
   }
-  return { allocationBalance: allocation, topUpBalance: topUp };
+  const out: BucketBalances = { allocationBalance: allocation, topUpBalance: topUp };
+  if (data.sponsoredBalance !== undefined && data.sponsoredBalance !== 0) {
+    out.sponsoredBalance = readSponsored(data.sponsoredBalance);
+  }
+  return out;
+}
+
+/** Persist bucket balances; only write sponsored when the pure path set it. */
+function billingBalancePatch(balances: BucketBalances): Record<string, number> {
+  const patch: Record<string, number> = {
+    allocationBalance: balances.allocationBalance,
+    topUpBalance: balances.topUpBalance,
+  };
+  if (balances.sponsoredBalance !== undefined) {
+    patch.sponsoredBalance = balances.sponsoredBalance;
+  }
+  return patch;
 }
 
 function readPlanStatus(data: Record<string, unknown> | undefined): string | null {
@@ -92,8 +133,12 @@ export function jobFromSnap(data: Record<string, unknown> | undefined): JobRecor
   }
   const heldAllocation = readInt(data.heldAllocation);
   const heldTopUp = readInt(data.heldTopUp);
+  const heldSponsored = readInt(data.heldSponsored);
   // Legacy jobs without hold split: treat entire hold as allocation
-  const hasSplit = data.heldAllocation !== undefined || data.heldTopUp !== undefined;
+  const hasSplit =
+    data.heldAllocation !== undefined ||
+    data.heldTopUp !== undefined ||
+    data.heldSponsored !== undefined;
   return {
     uid,
     provider,
@@ -101,6 +146,7 @@ export function jobFromSnap(data: Record<string, unknown> | undefined): JobRecor
     status,
     heldAllocation: hasSplit ? heldAllocation : estimated,
     heldTopUp: hasSplit ? heldTopUp : 0,
+    ...(hasSplit && heldSponsored !== 0 ? { heldSponsored } : {}),
     settledCredits: typeof data.settledCredits === 'number' ? data.settledCredits : undefined,
     captured: data.captured === true,
   };
@@ -136,6 +182,45 @@ export class PlanConcurrencyError extends Error {
     super('plan concurrency limit');
     this.name = 'PlanConcurrencyError';
   }
+}
+
+export class OrgAccessDeniedError extends Error {
+  readonly code: 'org_access_denied' | 'org_not_found';
+  constructor(code: 'org_access_denied' | 'org_not_found' = 'org_access_denied') {
+    super(code);
+    this.name = 'OrgAccessDeniedError';
+    this.code = code;
+  }
+}
+
+/** Child orgs use the super-org's plan slots (§5.4); prepaid always admits. */
+async function slotsForPayingWallet(
+  tx: TxSql,
+  billing: BillingAccountData
+): Promise<ReturnType<typeof slotsForPlan>> {
+  if (billing.accessMode === 'prepaid' && billing.ownerOrgId) {
+    const parentRows = await tx`
+      select parent_id from organizations where id = ${billing.ownerOrgId}
+    `;
+    const parentId = parentRows[0]?.parent_id as string | undefined;
+    if (parentId) {
+      const parentBilling = await getBillingByOrgId(tx, parentId);
+      return slotsForPlan(parentBilling?.plan, 'active');
+    }
+    return slotsForPlan(billing.plan, 'active');
+  }
+  return slotsForPlan(billing.plan, readPlanStatus(billing));
+}
+
+/** Lock the wallet stamped on the job — never re-resolve by job.uid (§5.1). */
+async function lockBillingForJob(
+  tx: TxSql,
+  jobRow: Record<string, unknown> | undefined
+): Promise<BillingAccountData | undefined> {
+  const billingAccountId =
+    typeof jobRow?.billingAccountId === 'string' ? jobRow.billingAccountId : null;
+  if (!billingAccountId) return undefined;
+  return lockBillingById(tx, billingAccountId);
 }
 
 /**
@@ -271,6 +356,25 @@ export type GatewayJobFields = {
 /** Chat/Tavily reserved-hold TTL (plan: > chat maxDuration 800s). Fal uses its own sweeps. */
 export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
 
+/** Read-only: would a hold of `credits` fit the paying wallet now? Same bucket rule as reserveCredits; no lock, no write. */
+export async function canAffordCredits(opts: {
+  uid: string;
+  credits: number;
+  orgPublicId?: string | null;
+  endCustomerRef?: string | null;
+}): Promise<boolean> {
+  const paying = await resolvePayingWallet(sql, {
+    userId: opts.uid,
+    orgPublicId: opts.orgPublicId,
+    endCustomerRef: opts.endCustomerRef,
+  });
+  if (!paying.ok) return false;
+  const billing = await getBillingById(sql, paying.billingAccountId);
+  if (!billing) return false;
+  const creditLimit = await computeCreditLimit(sql, billing.id);
+  return applyReserve(readBalances(billing), undefined, opts.credits, opts.uid, 'fal', creditLimit).ok;
+}
+
 /**
  * Decrement buckets (FIFO) and write gateway_jobs/{requestId} as reserved.
  * Spend gate: entitled (active + before currentPeriodEnd). No grace.
@@ -281,39 +385,58 @@ export async function reserveCredits(opts: {
   provider: GatewayProvider;
   estimatedCredits: number;
   extra?: Record<string, unknown>;
+  orgPublicId?: string | null;
+  endCustomerRef?: string | null;
+  email?: string | null;
+  emailVerified?: boolean;
 }): Promise<void> {
   const { uid, requestId, provider, estimatedCredits, extra } = opts;
   if (!uid || !requestId) throw new Error('uid and requestId required');
 
   await withTx(async (tx) => {
     const spend = readSpendForHold(extra);
-    const billing = await lockBillingByUserId(tx, uid);
+    const paying = await resolvePayingWallet(tx, {
+      userId: uid,
+      orgPublicId: opts.orgPublicId,
+      endCustomerRef: opts.endCustomerRef,
+      email: opts.email,
+      emailVerified: opts.emailVerified,
+    });
+    if (!paying.ok) throw new OrgAccessDeniedError(paying.code);
+    const billing = await lockBillingById(tx, paying.billingAccountId);
+    if (!billing) throw new OrgAccessDeniedError('org_access_denied');
     const holds = await listOpenHolds(tx, uid);
     const jobRow = await lockJob(tx, requestId);
-    const data = billing;
-    if (!isEntitled(data)) {
+    // ponytail: creditLimit recompute per reserve; cache on wallet if hot.
+    const creditLimit = await computeCreditLimit(tx, billing.id);
+    if (billing.accessMode !== 'prepaid' && !isEntitled(billing)) {
       throw new PlanNotActiveError();
     }
     if (provider === 'openrouter' && holds) {
-      const plan = slotsForPlan(data?.plan, readPlanStatus(data));
+      const plan = await slotsForPayingWallet(tx, billing);
       if (plan.admit && chatConcurrencyBlocked(holds.openChat, plan.slots)) {
         throw new PlanConcurrencyError();
       }
     }
-    const balances = readBalances(data);
+    const balances = readBalances(billing);
     const result = applyReserve(
       balances,
       jobFromSnap(jobRow),
       estimatedCredits,
       uid,
-      provider
+      provider,
+      creditLimit
     );
     if (!result.ok) {
       if (result.reason === 'duplicate') return;
       if (
         holds &&
         denialForFailedReserve({
-          spendable: balances.allocationBalance + balances.topUpBalance,
+          spendable:
+            balances.allocationBalance +
+            balances.topUpBalance +
+            (balances.sponsoredBalance ?? 0) +
+            creditLimit,
           estimated: estimatedCredits,
           inFlightHeld: holds.held,
         }) === 'in_flight_budget_exhausted'
@@ -323,20 +446,21 @@ export async function reserveCredits(opts: {
       throw new InsufficientCreditsError();
     }
     await applySpendHold(tx, spend);
-    await updateBillingByUserId(tx, uid, {
-      allocationBalance: result.balances.allocationBalance,
-      topUpBalance: result.balances.topUpBalance,
-    });
+    await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     const holdExpiresAt =
       provider === 'openrouter' || provider === 'tavily'
         ? new Date(Date.now() + CHAT_HOLD_TTL_MS)
         : undefined;
-    await insertJob(tx, requestId, uid, billing!.id, {
+    await insertJob(tx, requestId, uid, billing.id, {
       uid,
+      orgId: paying.orgId,
+      superOrgId: paying.superOrgId,
+      endCustomerRef: paying.endCustomerRef,
       provider,
       estimatedCredits: result.job.estimatedCredits,
       heldAllocation: result.job.heldAllocation,
       heldTopUp: result.job.heldTopUp,
+      ...(result.job.heldSponsored ? { heldSponsored: result.job.heldSponsored } : {}),
       status: 'reserved',
       ...(holdExpiresAt ? { holdExpiresAt } : {}),
       ...(extra ?? {}),
@@ -479,6 +603,10 @@ export async function reserveFalRun(opts: {
   bodyHash: string;
   estimatedCredits: number;
   extra?: Record<string, unknown>;
+  orgPublicId?: string | null;
+  endCustomerRef?: string | null;
+  email?: string | null;
+  emailVerified?: boolean;
 }): Promise<{
   kind: 'created' | 'continue' | 'replay' | 'unknown';
   holdId: string;
@@ -502,43 +630,57 @@ export async function reserveFalRun(opts: {
       };
     }
     const holdId = crypto.randomUUID();
-    const billing = await lockBillingByUserId(tx, opts.uid);
+    const paying = await resolvePayingWallet(tx, {
+      userId: opts.uid,
+      orgPublicId: opts.orgPublicId,
+      endCustomerRef: opts.endCustomerRef,
+      email: opts.email,
+      emailVerified: opts.emailVerified,
+    });
+    if (!paying.ok) throw new OrgAccessDeniedError(paying.code);
+    const billing = await lockBillingById(tx, paying.billingAccountId);
+    if (!billing) throw new OrgAccessDeniedError('org_access_denied');
     const jobRow = await lockJob(tx, holdId);
     const queue = await lockQueue(tx, opts.uid);
-    const data = billing;
-    if (!isEntitled(data)) throw new PlanNotActiveError();
-    const plan = slotsForPlan(data?.plan, readPlanStatus(data));
+    // ponytail: creditLimit recompute per reserve; cache on wallet if hot.
+    const creditLimit = await computeCreditLimit(tx, billing.id);
+    if (billing.accessMode !== 'prepaid' && !isEntitled(billing)) {
+      throw new PlanNotActiveError();
+    }
+    const plan = await slotsForPayingWallet(tx, billing);
     if (!plan.admit) throw new PlanNotActiveError();
     const admitted = admit(parseQueue(queue), holdId, plan.slots);
     if (!admitted.ok) throw new QueueFullError();
     const result = applyReserve(
-      readBalances(data),
+      readBalances(billing),
       jobFromSnap(jobRow),
       opts.estimatedCredits,
       opts.uid,
-      'fal'
+      'fal',
+      creditLimit
     );
     if (!result.ok) {
       if (result.reason === 'duplicate') throw new IdempotencyConflictError();
       throw new InsufficientCreditsError();
     }
     await applySpendHold(tx, spend);
-    await updateBillingByUserId(tx, opts.uid, {
-      allocationBalance: result.balances.allocationBalance,
-      topUpBalance: result.balances.topUpBalance,
-    });
+    await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     await upsertQueue(tx, opts.uid, {
       running: admitted.state.running,
       queued: admitted.state.queued,
       queuedCount: admitted.state.queued.length,
       needsSubmit: admitted.placement === 'running' || queue?.needsSubmit === true,
     });
-    await insertJob(tx, holdId, opts.uid, billing!.id, {
+    await insertJob(tx, holdId, opts.uid, billing.id, {
       uid: opts.uid,
+      orgId: paying.orgId,
+      superOrgId: paying.superOrgId,
+      endCustomerRef: paying.endCustomerRef,
       provider: 'fal',
       estimatedCredits: result.job.estimatedCredits,
       heldAllocation: result.job.heldAllocation,
       heldTopUp: result.job.heldTopUp,
+      ...(result.job.heldSponsored ? { heldSponsored: result.job.heldSponsored } : {}),
       status: 'queued',
       queuePosition: admitted.position,
       ...(opts.extra ?? {}),
@@ -627,9 +769,14 @@ export async function commitFalSubmitted(opts: {
     if (opts.falRequestId !== opts.holdId) {
       const aliasRow = await lockJob(tx, opts.falRequestId);
       if (!aliasRow) {
-        const billing = await getBillingByUserId(tx, opts.uid);
-        if (billing) {
-          await insertJob(tx, opts.falRequestId, opts.uid, billing.id, { aliasOf: opts.holdId });
+        const billingAccountId =
+          typeof job?.billingAccountId === 'string' ? job.billingAccountId : null;
+        if (billingAccountId) {
+          await insertJob(tx, opts.falRequestId, opts.uid, billingAccountId, {
+            aliasOf: opts.holdId,
+            ...(typeof job?.orgId === 'string' ? { orgId: job.orgId } : {}),
+            ...(typeof job?.superOrgId === 'string' ? { superOrgId: job.superOrgId } : {}),
+          });
         }
       }
     }
@@ -806,23 +953,22 @@ export async function reconcileCredits(opts: {
     // touches the day row (even reservedFalUsd 0) to match the Firestore original.
     const spendCurrent = spendDay ? await lockSpendDaily(tx, spendDay) : undefined;
 
-    const billing = await lockBillingByUserId(tx, job.uid);
-    const data = billing;
+    const billing = await lockBillingForJob(tx, jobData);
+    if (!billing) return;
     // Limits are checked only at reserve. Admitted work is always charged (§5.1),
-    // even if the plan lapsed mid-call.
-    const result = applyReconcile(readBalances(data), job, actualCredits);
+    // even if the plan lapsed mid-call. creditLimit still floors prepaid settle.
+    const creditLimit = await computeCreditLimit(tx, billing.id);
+    const result = applyReconcile(readBalances(billing), job, actualCredits, creditLimit);
     if (result.skipped) return;
 
-    await updateBillingByUserId(tx, job.uid, {
-      allocationBalance: result.balances.allocationBalance,
-      topUpBalance: result.balances.topUpBalance,
-    });
+    await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     await updateJob(tx, requestId, {
       status: 'settled',
       captured: false,
       actualCredits: result.debitAmount,
       heldAllocation: result.heldAllocation,
       heldTopUp: result.heldTopUp,
+      ...(result.heldSponsored ? { heldSponsored: result.heldSponsored } : {}),
     });
     if (spendDay) {
       const closed = applySpendClose(spendCurrent, {
@@ -842,20 +988,82 @@ export async function reconcileCredits(opts: {
 
     if (result.debitAmount <= 0) return;
 
-    const amount = clampDebitAmount(result.walletDebit, result.walletDebit);
-    await insertCreditTransaction(tx, requestId, billing!.id, omitUndefined({
+    const common = omitUndefined({
       user_id: job.uid,
-      type: 'debit',
-      amount,
+      org_id: typeof jobData?.orgId === 'string' ? jobData.orgId : null,
+      super_org_id: typeof jobData?.superOrgId === 'string' ? jobData.superOrgId : null,
+      end_customer_ref:
+        typeof jobData?.endCustomerRef === 'string' ? jobData.endCustomerRef : null,
       absorbed: result.absorbed,
       provider,
       model: opts.model,
+      requested_model: typeof jobData?.requestedModel === 'string' ? jobData.requestedModel : undefined,
       prompt_tokens: opts.promptTokens,
       completion_tokens: opts.completionTokens,
       cost_usd: opts.costUsd,
       price_usd: opts.priceUsd,
       request_id: requestId,
-    }));
+    });
+
+    // Bucketed debits (null bucket historically counted as allocation — split for 2b-a).
+    if (result.heldAllocation > 0) {
+      const lots = await loadAllocationLots(tx, billing.id);
+      const restoredAlloc = billing.allocationBalance + job.heldAllocation;
+      const rem = remainingByLot(lots, restoredAlloc);
+      const slices = takeFromLots(rem, result.heldAllocation);
+      if (slices.length === 0) {
+        await insertCreditTransaction(tx, requestId, billing.id, {
+          ...common,
+          type: 'debit',
+          amount: result.heldAllocation,
+          bucket: 'allocation',
+        });
+      } else {
+        let i = 0;
+        for (const slice of slices) {
+          i += 1;
+          const id = i === 1 ? requestId : `${requestId}:alloc:${i}`;
+          await insertCreditTransaction(tx, id, billing.id, {
+            ...common,
+            type: 'debit',
+            amount: slice.amount,
+            bucket: 'allocation',
+            razorpay_subscription_id: slice.subscriptionId,
+          });
+        }
+      }
+    }
+    if (result.heldTopUp > 0) {
+      await insertCreditTransaction(tx, `${requestId}:top_up`, billing.id, {
+        ...common,
+        type: 'debit',
+        amount: result.heldTopUp,
+        bucket: 'top_up',
+      });
+    }
+    if (result.heldSponsored > 0) {
+      await insertCreditTransaction(tx, `${requestId}:sponsored`, billing.id, {
+        ...common,
+        type: 'debit',
+        amount: result.heldSponsored,
+        bucket: 'sponsored',
+      });
+    }
+    // Legacy path: wallet debit with no hold split recorded.
+    if (
+      result.heldAllocation === 0 &&
+      result.heldTopUp === 0 &&
+      result.heldSponsored === 0 &&
+      result.walletDebit > 0
+    ) {
+      const amount = clampDebitAmount(result.walletDebit, result.walletDebit);
+      await insertCreditTransaction(tx, requestId, billing.id, {
+        ...common,
+        type: 'debit',
+        amount,
+        bucket: 'allocation',
+      });
+    }
   });
 }
 
@@ -905,15 +1113,13 @@ export async function releaseCredits(
       if (idemRow?.submitStarted === true) return false;
       unsentIdemId = idemId;
     }
-    const billing = await lockBillingByUserId(tx, job.uid);
+    const billing = await lockBillingForJob(tx, jobRow);
+    if (!billing) return false;
     const spend = await loadSpendRelease(tx, jobRow);
     const result = applyRelease(readBalances(billing), job);
     if (result.skipped) return false;
     writeSpendRelease(tx, spend);
-    await updateBillingByUserId(tx, job.uid, {
-      allocationBalance: result.balances.allocationBalance,
-      topUpBalance: result.balances.topUpBalance,
-    });
+    await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     await updateJob(tx, requestId, { status: 'released', ...(opts?.patch ?? {}) });
     if (unsentIdemId) await updateIdemRow(tx, unsentIdemId, { phase: 'released', submitStarted: true });
     return true;
@@ -924,10 +1130,14 @@ export type GrantBucket = 'allocation' | 'topUp';
 
 /**
  * allocation grants SET (default) or ADD (`mode: 'add'`); topUp grants ADD.
+ * Allocation SET with razorpaySubscriptionId replaces only that subscription's lot.
  * Idempotent when requestId is provided (credit_transactions/{requestId}).
  */
 export async function grantCredits(opts: {
-  uid: string;
+  /** Individual wallet owner. Required unless `billingAccountId` is set (org wallets). */
+  uid?: string;
+  /** Org / upgraded wallet id. When set, skips ensureUserAndBilling + owner_user_id lock. */
+  billingAccountId?: string;
   amount: number;
   reason: string;
   bucket: GrantBucket;
@@ -936,11 +1146,19 @@ export async function grantCredits(opts: {
   userPatch?: Record<string, unknown>;
   /** allocation only. `set` (default) replaces the bucket; `add` is an upgrade delta. */
   mode?: 'set' | 'add';
+  /** Allocation lot stamp (Razorpay subscription id). */
+  razorpaySubscriptionId?: string | null;
+  /** Allocation lot expiry (= subscription current_period_end). */
+  expiresAt?: Date | null;
+  /** Written in this transaction only when the wallet belongs to an org. */
+  planAudit?: { action: string; metadata?: Record<string, unknown> };
 }): Promise<{ allocationBalance: number; topUpBalance: number; requestId: string }> {
-  const { uid, reason, bucket, userPatch } = opts;
+  const { reason, bucket, userPatch } = opts;
+  const uid = opts.uid;
+  const billingAccountId = opts.billingAccountId;
   const mode = opts.mode ?? 'set';
   const amount = opts.amount;
-  if (!uid) throw new Error('uid required');
+  if (!uid && !billingAccountId) throw new Error('uid or billingAccountId required');
   if (!Number.isInteger(amount) || amount < 0) {
     throw new Error('amount must be a non-negative integer');
   }
@@ -957,14 +1175,21 @@ export async function grantCredits(opts: {
 
   return withTx(async (tx) => {
     if (await creditTransactionExists(tx, requestId)) {
-      const billing = await getBillingByUserId(tx, uid);
+      const billing = billingAccountId
+        ? await lockBillingById(tx, billingAccountId)
+        : await getBillingByUserId(tx, uid!);
       const b = readBalances(billing);
       return { ...b, requestId };
     }
 
-    // Firestore parity: the first-ever grant for a brand-new user creates its wallet row.
-    await ensureUserAndBilling(tx, uid);
-    const billing = await lockBillingByUserId(tx, uid);
+    let billing;
+    if (billingAccountId) {
+      billing = await lockBillingById(tx, billingAccountId);
+    } else {
+      // Firestore parity: the first-ever grant for a brand-new user creates its wallet row.
+      await ensureUserAndBilling(tx, uid!);
+      billing = await lockBillingByUserId(tx, uid!);
+    }
     if (!billing) throw new Error('billing account missing after ensure');
 
     // Cron reads due rows without a lock, then SETs here. Re-check on the locked
@@ -988,25 +1213,70 @@ export async function grantCredits(opts: {
     }
 
     const current = readBalances(billing);
-    const next: BucketBalances =
-      bucket === 'allocation'
-        ? {
-            allocationBalance:
-              mode === 'add' ? current.allocationBalance + grantAmount : grantAmount,
-            topUpBalance: current.topUpBalance,
-          }
-        : {
-            allocationBalance: current.allocationBalance,
-            topUpBalance: current.topUpBalance + grantAmount,
-          };
+    const lotSubId =
+      opts.razorpaySubscriptionId ??
+      billing.razorpaySubscriptionId ??
+      null;
+    const lotExpires =
+      opts.expiresAt ??
+      (bucket === 'allocation' ? billing.currentPeriodEnd : null);
 
-    await updateBillingByUserId(tx, uid, {
+    let debtRecovered = 0;
+    let grantLedgerAmount = grantAmount;
+    if (bucket === 'topUp' && current.topUpBalance < 0 && grantAmount > 0) {
+      // Legacy repay (pre-2b-a negative top_up). New debt lives on sponsored.
+      debtRecovered = Math.min(grantAmount, -current.topUpBalance);
+      grantLedgerAmount = grantAmount - debtRecovered;
+    }
+
+    let nextAlloc = current.allocationBalance;
+    let nextTopUp = current.topUpBalance;
+    if (bucket === 'allocation') {
+      if (mode === 'add') {
+        nextAlloc = current.allocationBalance + grantAmount;
+      } else if (lotSubId) {
+        const lots = await loadAllocationLots(tx, billing.id);
+        if (lots.length === 0) {
+          // No stamped lots yet — legacy full SET.
+          nextAlloc = grantAmount;
+        } else {
+          const lotRem = remainingForSubscription(
+            lots,
+            current.allocationBalance,
+            lotSubId
+          );
+          nextAlloc = current.allocationBalance - lotRem + grantAmount;
+          if (lotRem > 0) {
+            await insertCreditTransaction(tx, `${requestId}:expire_lot`, billing.id, {
+              user_id: billing.ownerUserId ?? uid ?? null,
+              org_id: billing.ownerOrgId,
+              type: 'expire',
+              amount: lotRem,
+              bucket: 'allocation',
+              request_id: requestId,
+              reason: `${reason}.lot_replace`,
+              razorpay_subscription_id: lotSubId,
+            });
+          }
+        }
+      } else {
+        nextAlloc = grantAmount;
+      }
+    } else {
+      nextTopUp = current.topUpBalance + grantAmount;
+    }
+
+    const next: BucketBalances = {
+      allocationBalance: nextAlloc,
+      topUpBalance: nextTopUp,
+    };
+
+    const balancePatch = {
       allocationBalance: next.allocationBalance,
       topUpBalance: next.topUpBalance,
       ...(bucket === 'topUp'
         ? {
-            // Additional % bar resets to 100% of the post-purchase balance.
-            topUpReference: next.topUpBalance,
+            topUpReference: next.topUpBalance > 0 ? next.topUpBalance : billing.topUpReference,
             topUpPurchasedTotal: nextTopUpPurchasedTotal(
               readInt(billing.topUpPurchasedTotal),
               grantAmount,
@@ -1014,7 +1284,6 @@ export async function grantCredits(opts: {
             ),
           }
         : {
-            // Spend must not touch this field — missing stays on creditsIncluded until seed/next grant.
             allocationGrantedTotal: nextAllocationGrantedTotal(
               mode,
               readInt(billing.allocationGrantedTotal),
@@ -1023,17 +1292,54 @@ export async function grantCredits(opts: {
             ),
           }),
       ...(patch ?? {}),
-    });
+    };
+    if (billingAccountId) {
+      await updateBillingById(tx, billing.id, balancePatch);
+    } else {
+      await updateBillingByUserId(tx, uid!, balancePatch);
+    }
 
-    if (grantAmount > 0 || mode === 'add') {
+    if (bucket === 'topUp' && debtRecovered > 0) {
+      await insertCreditTransaction(tx, `${requestId}:debt`, billing.id, {
+        user_id: billing.ownerUserId ?? uid ?? null,
+        org_id: billing.ownerOrgId,
+        type: 'debt_recovery',
+        amount: debtRecovered,
+        bucket: 'top_up',
+        request_id: requestId,
+        reason: `${reason}.debt`,
+      });
+    }
+
+    if (grantLedgerAmount > 0 || (mode === 'add' && bucket === 'allocation')) {
+      const expiresAt =
+        bucket === 'topUp'
+          ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
+          : lotExpires;
       await insertCreditTransaction(tx, requestId, billing.id, {
-        user_id: uid,
+        user_id: billing.ownerUserId ?? uid ?? null,
+        org_id: billing.ownerOrgId,
         type: 'grant',
-        amount: grantAmount,
+        amount: grantLedgerAmount > 0 ? grantLedgerAmount : grantAmount,
         bucket: bucket === 'topUp' ? 'top_up' : 'allocation',
         request_id: requestId,
         reason,
         mode,
+        ...(expiresAt ? { expires_at: expiresAt } : {}),
+        ...(bucket === 'allocation' && lotSubId
+          ? { razorpay_subscription_id: lotSubId }
+          : {}),
+      });
+    }
+
+    if (opts.planAudit && billing.ownerOrgId) {
+      await writeAuditLog(tx, {
+        orgId: billing.ownerOrgId,
+        actorUserId: 'system',
+        action: opts.planAudit.action,
+        targetType: 'organization',
+        targetId: billing.ownerOrgId,
+        metadata: opts.planAudit.metadata,
       });
     }
 

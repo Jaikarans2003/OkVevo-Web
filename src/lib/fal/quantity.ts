@@ -170,6 +170,45 @@ export function quantity(input: QuantityInput): number {
     return imageCount(args, input.payload);
   }
 
+  // Flat per-call units — quantity is always 1 request.
+  if (unit === 'request' || unit === 'requests' || unit === 'generation' || unit === 'generations') {
+    return 1;
+  }
+
+  if (unit === 'minutes') {
+    const seconds = outputDurationSeconds(args, input.payload);
+    if (seconds == null) {
+      throw new QuantityError('minutes unit needs output duration');
+    }
+    return seconds / 60;
+  }
+
+  // One billed video. Fal's live unit string, not a guessed category.
+  if (unit === 'videos') {
+    const n = Number(args.num_videos ?? args.num_outputs);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    return 1;
+  }
+
+  // Source-clip length. Same duration field as output seconds; missing → throw.
+  if (unit === 'input seconds') {
+    const seconds = outputDurationSeconds(args, input.payload);
+    if (seconds == null) {
+      throw new QuantityError('input seconds unit needs duration');
+    }
+    return seconds;
+  }
+
+  // "30 frames" / "16 frames": unit_price is per pack of N frames.
+  const framePack = /^(\d+)\s*frames$/.exec(unit);
+  if (framePack) {
+    const pack = Number(framePack[1]);
+    if (!Number.isFinite(pack) || pack <= 0) {
+      throw new QuantityError(`bad frame pack: ${input.unit}`);
+    }
+    return videoFrames(args, input.payload) / pack;
+  }
+
   if (unit === 'megapixels' || unit === 'processed megapixels') {
     if (isLtxVideo(endpoint) || endpoint.includes('seedvr/upscale/video')) {
       const { width, height } = videoDims(args, input.payload);
@@ -203,7 +242,8 @@ export function quantity(input: QuantityInput): number {
     throw new QuantityError('compute seconds is not meterable in 6a');
   }
 
-  if (unit === 'units' || unit === 'credits') {
+  // "units" and the literal unit "1" are not one image. Callers use historical price.
+  if (unit === 'units' || unit === '1' || unit === 'credits') {
     throw new QuantityError(`refusing to guess quantity for unit=${input.unit}`);
   }
 

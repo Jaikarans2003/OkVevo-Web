@@ -47,7 +47,10 @@ for (const rel of ROUTES) {
 }
 
 const clientFiles = [
-  'app/billing/[[...slug]]/page.tsx',
+  'app/dashboard/billing/[[...slug]]/page.tsx',
+  'components/billing/AccountBillingActions.tsx',
+  'components/portal/dashboard/personal/BillingBody.tsx',
+  'components/portal/dashboard/org/BillingModule.tsx',
   'lib/billing/userSoT.ts',
   'services/CreditsService.ts',
 ];
@@ -58,16 +61,26 @@ for (const rel of clientFiles) {
   }
 }
 
-const billingPage = src('app/billing/[[...slug]]/page.tsx');
-assert.match(billingPage, /Current Plan/, 'billing shows Current Plan card');
-assert.match(billingPage, /Upgrade available/, 'billing shows Upgrade available card');
-assert.match(billingPage, /Plan remaining/, 'billing shows Plan remaining bar');
-assert.match(billingPage, /Additional remaining/, 'billing shows Additional remaining bar');
-assert.match(billingPage, /Change Plan/, 'billing has Change Plan');
-assert.match(billingPage, /Cancel Subscription/, 'billing has Cancel Subscription');
-assert.match(billingPage, /Add Credits/, 'billing keeps Add Credits');
-assert.match(billingPage, /Recent Transactions/, 'billing keeps Recent Transactions');
-assert.match(billingPage, /changeSubscriptionPlan/, 'Change Plan uses Phase 2 update route');
+const redirect = src('app/dashboard/billing/[[...slug]]/page.tsx');
+assert.match(redirect, /router\.replace/, 'old billing URL redirects into the dashboard');
+const billingPage = src('components/billing/AccountBillingActions.tsx');
+assert.match(src('components/portal/dashboard/personal/BillingBody.tsx'), /AccountBillingActions/);
+assert.match(src('components/portal/dashboard/org/BillingModule.tsx'), /AccountBillingActions/);
+assert.match(billingPage, /Current Plan/, 'billing shows current plan');
+assert.match(billingPage, /Upgrade available/, 'billing shows upgrade');
+assert.match(billingPage, /Your credits · plan/, 'billing shows plan credits');
+assert.match(billingPage, /Your credits · additional/, 'billing shows additional credits');
+assert.match(billingPage, /Change Plan/, 'billing can change plan');
+assert.match(billingPage, /Cancel Subscription/, 'billing can cancel');
+assert.match(billingPage, /Add Credits/, 'billing can add credits');
+assert.doesNotMatch(billingPage, /Recent Transactions/, 'transactions list removed from billing actions');
+const usageLedger = src('components/portal/dashboard/UsageLedger.tsx');
+assert.match(usageLedger, /TableHead>Date</, 'usage ledger shows Date column');
+assert.match(usageLedger, /TableHead>Type</, 'usage ledger shows Type column');
+assert.match(usageLedger, /TableHead>Model</, 'usage ledger shows Model column');
+assert.match(usageLedger, /From \/ To/, 'usage ledger shows From / To column');
+assert.match(usageLedger, /TableHead className="text-right">Credits</, 'usage ledger shows Credits column');
+assert.match(billingPage, /changeSubscriptionPlan/, 'plan change uses changeSubscriptionPlan');
 assert.doesNotMatch(billingPage, /getUserSubscription/, 'billing reads users\/{uid} snapshot only');
 assert.doesNotMatch(billingPage, /Recent Payment/, 'legacy Recent Payment card removed');
 assert.doesNotMatch(billingPage, /\bGST\b|\btax\b|\bTax\b/, 'no tax line on billing');
@@ -77,16 +90,22 @@ assert.doesNotMatch(
   'billing must floor remaining %, not round'
 );
 assert.doesNotMatch(billingPage, /Number\.isInteger\(pct\)/, 'UsageBar must accept two-decimal pct');
-assert.match(billingPage, /formatPctLabel/, 'UsageBar labels with formatPctLabel');
+const usageBar = src('components/billing/UsageBar.tsx');
+assert.match(billingPage, /UsageBar/, 'billing renders UsageBar');
+assert.match(usageBar, /formatPctLabel/, 'UsageBar labels with formatPctLabel');
+assert.doesNotMatch(usageBar, /Number\.isInteger\(pct\)/, 'UsageBar must accept two-decimal pct');
+assert.match(billingPage, /\/api\/razorpay\/cancel-subscription/, 'cancel posts to cancel-subscription');
+assert.match(billingPage, /showCancelModal && canPurchase/, 'prepaid wallets do not get the cancel dialog');
+assert.match(billingPage, /showChangeModal && canPurchase/, 'prepaid wallets do not get the change dialog');
 assert.match(
   billingPage,
-  /\/api\/razorpay\/cancel-subscription/,
-  'billing cancel posts to cancel-subscription'
+  /authedFetch|Authorization: `Bearer \$\{idToken\}`/,
+  'billing calls use the ID token'
 );
 assert.match(
-  billingPage,
-  /Authorization: `Bearer \$\{idToken\}`/,
-  'billing mutations send the ID token'
+  src('lib/api/browser.ts'),
+  /Authorization.*Bearer \$\{idToken\}/,
+  'authedFetch attaches Bearer ID token'
 );
 assert.doesNotMatch(
   billingPage,
@@ -97,7 +116,8 @@ assert.doesNotMatch(
 const changeClient = src('lib/billing/changeSubscription.ts');
 assert.match(changeClient, /\/api\/razorpay\/upgrade-upi/, 'plan change uses new-subscription route');
 assert.doesNotMatch(changeClient, /upi_upgrade_required/, 'no card→UPI fallback');
-assert.match(changeClient, /content-type/, 'plan change parses JSON only when the body is JSON');
+assert.match(changeClient, /authedFetch/, 'plan change uses authedFetch (org header)');
+assert.match(changeClient, /content-type|contentType/, 'plan change parses JSON only when the body is JSON');
 assert.doesNotMatch(changeClient, /userId/, 'plan change client must not send userId');
 
 const updateRoute = src('app/api/razorpay/update-subscription/route.ts');
@@ -135,8 +155,8 @@ assert.doesNotMatch(creditsService, /firebase\/firestore/);
 const checkout = src('components/shared/payment/RazorpayCheckout.tsx');
 assert.match(
   checkout,
-  /create-subscription[\s\S]*Authorization: `Bearer \$\{idToken\}`/,
-  'checkout must send the ID token'
+  /authedFetch\(user,\s*'\/api\/razorpay\/create-subscription'/,
+  'checkout must send the ID token via authedFetch'
 );
 assert.doesNotMatch(
   checkout,

@@ -2,9 +2,31 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { env } from '@/config/env';
 import { sql } from '@/lib/db/client';
-import { getBillingByUserId, getJob } from '@/lib/db/wallet';
+import {
+  getBillingById,
+  getBillingByOrgId,
+  getBillingByUserId,
+  getJob,
+  updateJob,
+  type BillingAccountData,
+} from '@/lib/db/wallet';
+import { isEntitled } from '@/lib/billing/entitlement';
 import { auth } from '@/lib/firebase-admin';
-import { isMeterableEndpoint } from '@/lib/fal/allowlist';
+import { isMeterableEndpoint } from '@/lib/media/meterable';
+import {
+  insertMediaJobRunning,
+  resolveModelIdForVendor,
+} from '@/lib/media/jobs';
+import { mediaQuoteSnapshot, type MediaQuoteResult } from '@/lib/media/quote';
+import {
+  abandonSubmittedAttempt,
+  defaultSubmitters,
+  hasMediaAttempts,
+  planMediaAttempts,
+  resolveAttemptResult,
+  runMediaAttempts,
+  type VendorSubmitters,
+} from '@/lib/media/attempts';
 import {
   classifyFalSubmitError,
   estimateUnitPriceCost,
@@ -34,12 +56,15 @@ import {
   slotWaitMessage,
   slotsForPlan,
   spendAlertCrossed,
+  type SlotDecision,
 } from '@/lib/fal/falQueue';
 import {
   indexPayloadMedia,
   MediaResolveError,
   resolveMediaArgs,
+  resolveUploadRefs,
 } from '@/lib/fal/mediaResolve';
+import { persistSoulCharacter, soulCharacterDenied } from '@/lib/media/soulCharacters';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
 import { parseFalQueuePath } from '@/lib/fal/queuePath';
 import { applyFalSafetyOff } from '@/lib/fal/safety';
@@ -67,6 +92,7 @@ import {
   getIdemRow,
   getQueue,
   InsufficientCreditsError,
+  OrgAccessDeniedError,
   PlanNotActiveError,
   claimFalSubmit,
   commitFalSubmitted,
@@ -81,16 +107,17 @@ import {
   reserveFalRun,
 } from '@/lib/gateway/debit';
 import { omitUndefined } from '@/lib/gateway/reserve';
+import {
+  endCustomerRefFromRequest,
+  orgPublicIdFromRequest,
+} from '@/lib/orgs/orgContext';
 import { creditsFromUsd } from '@/lib/gateway/pricing';
 import {
   MAX_JOB_CREDITS,
-  rateCardEntry,
-  resolveRateCard,
   submitPriceGate,
-  settleFromSnapshot,
   type MediaContext,
   type PriceSnapshot,
-} from '@/lib/fal/rateCard';
+} from '@/lib/fal/priceGate';
 import { alertStore } from '@/lib/ops/alertStore';
 import { sendOpsAlert, utcDay, utcHour } from '@/lib/ops/alert';
 import {
@@ -105,13 +132,14 @@ import {
   speechVoiceId,
   speechVoiceOwnershipDenied,
 } from '@/lib/fal/voiceOwnership';
-import { falBodyErrors, fieldErrorText } from '@/lib/fal/falSchema';
+import { falBodyErrors, fieldErrorText, PINNED_SCHEMAS } from '@/lib/fal/falSchema';
 
 /**
  * Singular media keys no wired endpoint accepts (schemas use the *_urls
  * arrays or named slots). Rejected before any hold with the right shape named.
  */
 const SINGULAR_MEDIA_KEYS = ['video_url'] as const;
+const CONTENT_BLOCKED_MESSAGE = 'Every route refused this prompt (content moderation). Credits returned.';
 
 function jsonError(status: number, message: string) {
   return NextResponse.json({ error: { message } }, { status });
@@ -137,6 +165,10 @@ async function uidFromRequest(request: NextRequest): Promise<string | null> {
   }
 }
 
+/**
+ * Live Fal meter only (B2): quantity → estimate API, else unitPrice × qty.
+ * Hand rateCard / settleFromSnapshot removed — quote == vendor × MARGIN.
+ */
 export async function meterRawUsd(opts: {
   endpoint: string;
   unit: string;
@@ -145,71 +177,83 @@ export async function meterRawUsd(opts: {
   payload?: unknown;
   metrics?: unknown;
   nowMs?: number;
-  /** Server-measured reference media (drama rate-card jobs). */
   media?: MediaContext;
-  /** Settle passes the stored snapshot and must not re-fetch. */
+  /** When set, prefer stored unitPrice (no re-fetch) with live quantity. */
   snapshot?: PriceSnapshot;
 }): Promise<number> {
-  if (opts.snapshot) {
-    return settleFromSnapshot({
-      snapshot: opts.snapshot,
-      args: opts.args,
-      payload: opts.payload,
-      media: opts.media,
-      nowMs: opts.nowMs ?? Date.parse(opts.snapshot.fetchedAt),
-    });
-  }
-  if (rateCardEntry(opts.endpoint)) {
-    const nowMs = opts.nowMs ?? Date.now();
-    const live = isCardOnly(opts.endpoint)
-      ? null
-      : opts.unitPrice > 0
-        ? opts.unitPrice
-        : null;
-    const resolved = resolveRateCard({
-      endpoint: opts.endpoint,
-      args: opts.args,
-      payload: opts.payload,
-      media: opts.media,
-      liveUnitPrice: live,
-      liveFetchedAtMs: live != null ? nowMs : null,
-      nowMs,
-    });
-    if (resolved.alert) console.error(resolved.alert);
-    return resolved.rawUsd;
-  }
+  const unit = opts.snapshot?.unit || opts.unit;
+  const unitPrice =
+    opts.snapshot && opts.snapshot.unitPrice > 0 ? opts.snapshot.unitPrice : opts.unitPrice;
   const qty = quantity({
-    unit: opts.unit,
+    unit,
     endpoint: opts.endpoint,
     args: opts.args,
     payload: opts.payload,
     metrics: opts.metrics,
   });
-  const estimated = await estimateUnitPriceCost(opts.endpoint, qty);
-  if (estimated != null) return estimated;
+  if (!opts.snapshot) {
+    const estimated = await estimateUnitPriceCost(opts.endpoint, qty);
+    if (estimated != null) return estimated;
+  }
   return adjustedUsd({
     endpoint: opts.endpoint,
     args: opts.args,
-    unitPrice: opts.unitPrice,
+    unitPrice,
     qty,
   });
 }
 
-function isCardOnly(endpoint: string): boolean {
-  return rateCardEntry(endpoint)?.source === 'card';
-}
-
+/**
+ * 'ignored' / 'failed_over' mean the run is not finished: callers must not
+ * finish its media_jobs row (a late result from an old attempt, or the next
+ * route was submitted under the same hold).
+ */
 export async function settleFalJob(opts: {
   requestId: string;
   ok: boolean;
   payload?: unknown;
   metrics?: unknown;
-}): Promise<void> {
+  /** Vendor error text/payload; used to spot content moderation. */
+  failureDetail?: unknown;
+  userCancel?: boolean;
+}): Promise<'ignored' | 'failed_over' | void> {
   const job = await readGatewayJob(opts.requestId);
   if (!job || job.status !== 'submitted') return;
   const requestId = job.id;
+  let contentBlocked = false;
+  if (await hasMediaAttempts(requestId)) {
+    const liveRequestId = job.falRequestId ?? '';
+    if (opts.requestId !== requestId && opts.requestId !== liveRequestId) return 'ignored';
+    const vendor = (job.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor ?? 'fal';
+    if (opts.userCancel) {
+      await sql`
+        update public.media_job_attempts set status = 'abandoned', failure_reason = 'user_cancel', updated_at = now()
+         where hold_id = ${requestId} and status in ('planned', 'submitting', 'submitted')
+      `;
+    } else {
+      const r = await resolveAttemptResult({
+        vendor,
+        vendorRequestId: liveRequestId,
+        ok: opts.ok,
+        failureDetail: opts.failureDetail,
+      });
+      if (r.action !== 'settle') return r.action === 'ignore' ? 'ignored' : 'failed_over';
+      contentBlocked = r.contentBlocked;
+    }
+  }
   if (!opts.ok) {
-    const released = await releaseCredits(requestId, { from: ['submitted'] });
+    const released = await releaseCredits(requestId, {
+      from: ['submitted'],
+      ...(contentBlocked
+        ? {
+            patch: {
+              releaseReason: 'fal_not_accepted',
+              clientCode: 'content_blocked',
+              clientMessage: CONTENT_BLOCKED_MESSAGE,
+            },
+          }
+        : {}),
+    });
     if (released) await finishSlot(job.uid, job.holdId || requestId);
     return;
   }
@@ -218,51 +262,74 @@ export async function settleFalJob(opts: {
   const unitPrice = job.unitPrice ?? 0;
   const args = job.submitArgs ?? {};
   let actual = job.estimatedCredits;
+  const mediaQuote = (job.priceSnapshot as PriceSnapshot | undefined)?.media;
   try {
-    const rawUsd = await meterRawUsd({
-      endpoint,
-      unit,
-      unitPrice,
-      args,
-      payload: opts.payload,
-      metrics: opts.metrics,
-      media: job.media,
-      snapshot: job.priceSnapshot as PriceSnapshot | undefined,
-    });
-    actual = Math.min(creditsFromUsd(rawUsd).credits, job.estimatedCredits);
-    if (creditsFromUsd(rawUsd).credits > job.estimatedCredits) {
-      // Formula landed above the reserve: the user is never charged more
-      // than approved — OkVevo absorbs the difference and flags it.
-      const day = utcDay(Date.now());
-      await sendOpsAlert(
-        {
-          severity: 'HIGH',
-          condition: 'fal-over-reserve',
-          id: opts.requestId,
-          text: `settle formula ${creditsFromUsd(rawUsd).credits} credits exceeds reserve ${job.estimatedCredits} on ${endpoint}; absorbed`,
-        },
-        { nowMs: Date.now(), store: alertStore(sql) }
-      );
-      await sql`
-        insert into spend_daily (day, over_reserve_events) values (${day}, 1)
-        on conflict (day) do update set over_reserve_events = spend_daily.over_reserve_events + 1
-      `;
-    }
-    await reconcileCredits({
-      requestId,
-      actualCredits: actual,
-      provider: 'fal',
-      model: endpoint,
-      costUsd: creditsFromUsd(rawUsd).costUsd,
-      priceUsd: rawUsd,
-    });
-    await patchGatewayJob(requestId, {
-      settledAt: new Date(),
-      settledCredits: actual,
-      settledFalUsd: rawUsd,
-    });
-    if (rateCardEntry(endpoint) && opts.payload !== undefined) {
-      await indexPayloadMedia(endpoint, opts.payload, args, job.uid, requestId);
+    if (mediaQuote) {
+      // Fal: provisional charge = hold; the capture job books the final from
+      // billing-events. Higgsfield: its live quote is final now.
+      const final = mediaQuote.vendor === 'higgsfield';
+      if (final) actual = Math.min(mediaQuote.priceCredits, job.estimatedCredits);
+      await reconcileCredits({
+        requestId,
+        actualCredits: actual,
+        provider: 'fal',
+        model: endpoint,
+        priceUsd: mediaQuote.vendorCostUsd,
+      });
+      await patchGatewayJob(requestId, {
+        settledAt: new Date(),
+        settledCredits: actual,
+        ...(final ? { captured: true, capturedAt: new Date() } : {}),
+      });
+      if (opts.payload !== undefined) {
+        await indexPayloadMedia(endpoint, opts.payload, args, job.uid, requestId);
+      }
+    } else {
+      const rawUsd = await meterRawUsd({
+        endpoint,
+        unit,
+        unitPrice,
+        args,
+        payload: opts.payload,
+        metrics: opts.metrics,
+        media: job.media,
+        snapshot: job.priceSnapshot as PriceSnapshot | undefined,
+      });
+      actual = Math.min(creditsFromUsd(rawUsd).credits, job.estimatedCredits);
+      if (creditsFromUsd(rawUsd).credits > job.estimatedCredits) {
+        // Formula landed above the reserve: the user is never charged more
+        // than approved — OkVevo absorbs the difference and flags it.
+        const day = utcDay(Date.now());
+        await sendOpsAlert(
+          {
+            severity: 'HIGH',
+            condition: 'fal-over-reserve',
+            id: opts.requestId,
+            text: `settle formula ${creditsFromUsd(rawUsd).credits} credits exceeds reserve ${job.estimatedCredits} on ${endpoint}; absorbed`,
+          },
+          { nowMs: Date.now(), store: alertStore(sql) }
+        );
+        await sql`
+          insert into spend_daily (day, over_reserve_events) values (${day}, 1)
+          on conflict (day) do update set over_reserve_events = spend_daily.over_reserve_events + 1
+        `;
+      }
+      await reconcileCredits({
+        requestId,
+        actualCredits: actual,
+        provider: 'fal',
+        model: endpoint,
+        costUsd: creditsFromUsd(rawUsd).costUsd,
+        priceUsd: rawUsd,
+      });
+      await patchGatewayJob(requestId, {
+        settledAt: new Date(),
+        settledCredits: actual,
+        settledFalUsd: rawUsd,
+      });
+      if (opts.payload !== undefined) {
+        await indexPayloadMedia(endpoint, opts.payload, args, job.uid, requestId);
+      }
     }
   } catch (err) {
     if (err instanceof QuantityError) {
@@ -291,8 +358,61 @@ export async function settleFalJob(opts: {
       { nowMs: Date.now(), store: alertStore(sql) }
     );
   }
+  try {
+    await persistSoulCharacter(job.uid, endpoint, args, opts.payload);
+  } catch (err) {
+    console.error('soul character persist failed', err);
+    await sendOpsAlert(
+      {
+        severity: 'HIGH',
+        condition: 'soul-character-record-failed',
+        id: requestId,
+        text: `settled ${endpoint} but media_soul_characters write failed`,
+      },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    );
+  }
   if (opts.payload !== undefined) {
-    await patchGatewayJob(requestId, { payload: opts.payload });
+    let payload: unknown = opts.payload;
+    try {
+      const { copyVendorOutputToStorage, extractOutputUrls } = await import(
+        '@/lib/media/outputStorage'
+      );
+      const urls = extractOutputUrls(opts.payload);
+      const mediaOutputs: Array<{ path: string; signedUrl: string; expiresAt: string }> = [];
+      for (let i = 0; i < urls.length; i++) {
+        mediaOutputs.push(
+          await copyVendorOutputToStorage({
+            runId: requestId,
+            sourceUrl: urls[i]!,
+            index: i,
+          })
+        );
+      }
+      if (
+        mediaOutputs.length > 0 &&
+        opts.payload &&
+        typeof opts.payload === 'object' &&
+        !Array.isArray(opts.payload)
+      ) {
+        payload = {
+          ...(opts.payload as Record<string, unknown>),
+          okvevo_media_outputs: mediaOutputs,
+        };
+      }
+    } catch (copyErr) {
+      console.error('media output copy failed', copyErr);
+      await sendOpsAlert(
+        {
+          severity: 'HIGH',
+          condition: 'media-output-copy-failed',
+          id: requestId,
+          text: `settled ${endpoint} but media-outputs copy failed`,
+        },
+        { nowMs: Date.now(), store: alertStore(sql) }
+      );
+    }
+    await patchGatewayJob(requestId, { payload });
   }
   await finishSlot(job.uid, job.holdId || requestId);
 }
@@ -410,19 +530,107 @@ async function cancelAtFal(holdId: string, cancelUrl: string, statusUrl: string)
   if (!statusUrl) return false;
   const { json } = await falQueueGet(statusUrl);
   if (falOutcome(json) !== 'failed') return false;
-  await settleFalJob({ requestId: holdId, ok: false });
+  await settleFalJob({ requestId: holdId, ok: false, userCancel: true });
   return (await readGatewayJob(holdId))?.status === 'released';
+}
+
+/**
+ * B5: one hold, many attempts. Tries each planned route in order; releases the
+ * hold once only when no route accepted the job.
+ */
+async function submitMediaRun(
+  uid: string,
+  runId: string,
+  holdId: string,
+  heldCredits: number,
+  follow: boolean,
+  submitters: VendorSubmitters
+): Promise<SubmitOutcome> {
+  const outcome = (await hasMediaAttempts(holdId))
+    ? await runMediaAttempts(holdId, submitters)
+    : ({ kind: 'exhausted', contentBlocked: false, message: 'media attempts missing' } as const);
+  if (outcome.kind === 'busy') {
+    return { ok: false, status: 202, message: 'Fal submit already in progress for this run' };
+  }
+  if (outcome.kind !== 'submitted') {
+    const contentBlocked = outcome.kind === 'exhausted' && outcome.contentBlocked;
+    const clientMessage = contentBlocked
+      ? CONTENT_BLOCKED_MESSAGE
+      : outcome.kind === 'rejected'
+        ? outcome.message.slice(0, 400)
+        : FAL_NOT_ACCEPTED_MESSAGE;
+    await releaseCredits(holdId, {
+      from: ['dispatching'],
+      patch: {
+        releaseReason: 'fal_not_accepted',
+        clientMessage,
+        ...(contentBlocked ? { clientCode: 'content_blocked' } : {}),
+      },
+    });
+    await markFalRun(uid, runId, { phase: 'released' });
+    if (follow) {
+      await finishSlot(uid, holdId);
+      await dispatchQueued(uid);
+    }
+    if (outcome.kind === 'rejected') return { ok: false, status: outcome.status, message: clientMessage };
+    return { ok: false, status: contentBlocked ? 422 : 502, message: clientMessage };
+  }
+  const a = outcome.attempt;
+  await updateJob(sql, holdId, { endpoint: a.vendor_model_id, priceSnapshot: a.price_snapshot });
+  const committed = await commitFalSubmitted({
+    holdId,
+    uid,
+    runId,
+    falRequestId: a.vendor_request_id!,
+    falStatusUrl: a.status_url ?? '',
+    falResponseUrl: a.response_url ?? a.status_url ?? '',
+    falCancelUrl: a.cancel_url ?? '',
+  });
+  if (!committed.ok) {
+    await abandonSubmittedAttempt(a, submitters);
+    return { ok: false, status: 499, message: 'cancelled' };
+  }
+  const quote = a.price_snapshot.media;
+  try {
+    const jobRow = await getJob(sql, holdId);
+    const billingAccountId =
+      typeof jobRow?.billingAccountId === 'string' ? jobRow.billingAccountId : null;
+    if (quote && billingAccountId) {
+      await insertMediaJobRunning({
+        id: holdId,
+        runId,
+        userId: uid,
+        billingAccountId,
+        modelId: quote.modelId,
+        vendor: a.vendor,
+        vendorRequestId: a.vendor_request_id!,
+        approvedCredits: heldCredits,
+        heldCredits,
+        quote,
+        payload: { status_url: a.status_url, cancel_url: a.cancel_url, endpoint: a.vendor_model_id },
+      });
+    }
+  } catch (err) {
+    console.error('media_jobs insert after media submit failed', holdId, err);
+  }
+  if (committed.cancelRequested && a.vendor === 'fal' && a.cancel_url) {
+    if (await cancelAtFal(holdId, a.cancel_url, a.status_url ?? '')) {
+      return { ok: false, status: 499, message: 'cancelled' };
+    }
+  }
+  return { ok: true, requestId: holdId };
 }
 
 const UNKNOWN_RELEASE_HINT =
   'Check the Fal dashboard usage page for its window, then scripts/drama-release-hold.ts.';
 
-async function submitReservedHold(
+export async function submitReservedHold(
   uid: string,
   runId: string,
   holdId: string,
   _keepHoldId: boolean,
-  follow: boolean
+  follow: boolean,
+  submitters: VendorSubmitters = defaultSubmitters
 ): Promise<SubmitOutcome> {
   const ready = await claimQueuedToDispatching(uid, runId, holdId);
   if (!ready) {
@@ -462,6 +670,9 @@ async function submitReservedHold(
     }
     return { ok: false, status: 202, message: 'Fal submit already in progress for this run' };
   }
+  if ((job.priceSnapshot as PriceSnapshot | undefined)?.source === 'media_quote') {
+    return submitMediaRun(uid, runId, holdId, job.estimatedCredits, follow, submitters);
+  }
   try {
     const submitted = await submitFalQueue(endpoint, falBody);
     const committed = await commitFalSubmitted({
@@ -482,6 +693,36 @@ async function submitReservedHold(
         }
       }
       return { ok: false, status: 499, message: 'cancelled' };
+    }
+    try {
+      const quote = (job.priceSnapshot as PriceSnapshot | undefined)?.media;
+      const modelId = quote?.modelId ?? (await resolveModelIdForVendor('fal', endpoint));
+      const jobRow = await getJob(sql, holdId);
+      const billingAccountId =
+        typeof jobRow?.billingAccountId === 'string' ? jobRow.billingAccountId : null;
+      if (modelId && billingAccountId) {
+        await insertMediaJobRunning({
+          id: holdId,
+          runId,
+          userId: uid,
+          billingAccountId,
+          modelId,
+          vendor: 'fal',
+          vendorRequestId: submitted.request_id,
+          approvedCredits:
+            typeof job.estimatedCredits === 'number' ? job.estimatedCredits : null,
+          heldCredits:
+            typeof job.estimatedCredits === 'number' ? job.estimatedCredits : null,
+          quote,
+          payload: {
+            status_url: submitted.status_url,
+            cancel_url: submitted.cancel_url,
+            endpoint,
+          },
+        });
+      }
+    } catch (err) {
+      console.error('media_jobs insert after fal submit failed', holdId, err);
     }
     if (committed.cancelRequested && submitted.cancel_url) {
       if (await cancelAtFal(holdId, submitted.cancel_url, submitted.status_url)) {
@@ -671,17 +912,21 @@ export async function alertDailySpend(
 async function handleSubmit(
   uid: string,
   endpoint: string,
-  body: unknown
+  body: unknown,
+  spendCtx: {
+    orgPublicId: string | null;
+    endCustomerRef: string | null;
+  },
+  mediaQuote?: MediaQuoteResult
 ): Promise<Response> {
-  if (!isMeterableEndpoint(endpoint)) {
+  if (!mediaQuote && !(await isMeterableEndpoint(endpoint))) {
     return jsonError(400, `Fal endpoint is not meterable on the OkVevo gateway: ${endpoint}`);
   }
   if (!falServerKey()) {
     return jsonError(500, 'FAL_KEY missing');
   }
-  const card = rateCardEntry(endpoint);
-  const pricing = card?.source === 'card' ? null : await getEndpointPricing(endpoint);
-  if (!card && !pricing) {
+  const pricing = mediaQuote ? null : await getEndpointPricing(endpoint);
+  if (!mediaQuote && !pricing) {
     return jsonError(502, 'Fal pricing unavailable');
   }
   const args = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
@@ -690,10 +935,10 @@ async function handleSubmit(
   const day = utcDay(nowMs);
   const alertUsd = dailySpendAlertUsd(process.env);
 
-  if (card && SINGULAR_MEDIA_KEYS.some((key) => args[key] != null)) {
+  if (!mediaQuote && SINGULAR_MEDIA_KEYS.some((key) => args[key] != null)) {
     return jsonError(400, 'use the *_urls array media keys on a reference-to-video endpoint');
   }
-  if (card && args.audio_url != null && endpoint !== VOICE_CLONE_ENDPOINT) {
+  if (!mediaQuote && args.audio_url != null && endpoint !== VOICE_CLONE_ENDPOINT) {
     return jsonError(
       400,
       endpoint === SPEECH_ENDPOINT
@@ -756,25 +1001,34 @@ async function handleSubmit(
 
   // Signed URLs are minted only after the request hash. Replay and conflict
   // returned above, so a retry does not mint a URL or open a hold.
+  // Registry media runs send each route its own quoted body (media_job_attempts).
   let resolvedArgs = args;
   let media: MediaContext | undefined;
-  if (card) {
-    try {
+  let plannedQuote = mediaQuote;
+  try {
+    if (!mediaQuote) {
       const resolved = await resolveMediaArgs(endpoint, args, uid);
       resolvedArgs = resolved.falArgs;
       media = resolved.media;
-    } catch (err) {
-      if (err instanceof MediaResolveError) return jsonError(400, err.message);
-      throw err;
+    } else {
+      if (await soulCharacterDenied(uid, mediaQuote.candidates.map((c) => c.args))) {
+        return jsonError(403, 'custom_reference_id is not a Soul character owned by this account');
+      }
+      const candidates = await Promise.all(
+        mediaQuote.candidates.map(async (c) => ({ ...c, args: await resolveUploadRefs(c.args, uid) }))
+      );
+      plannedQuote = { ...mediaQuote, candidates };
     }
+  } catch (err) {
+    if (err instanceof MediaResolveError) return jsonError(400, err.message);
+    throw err;
   }
   const submitArgs = pickSubmitArgs(resolvedArgs);
   const resolvedMediaArgs = pickMediaArgs(resolvedArgs);
   const falRequest = applyFalSafetyOff(endpoint, { ...submitArgs, ...resolvedMediaArgs });
 
-  // The exact body Fal will receive must match Fal's pinned input schema
-  // before pricing or any hold; Fal would reject it after the hold otherwise.
-  if (card) {
+  // Pinned schema endpoints only (drama / reference jobs). Others rely on Fal 400.
+  if (PINNED_SCHEMAS[endpoint]) {
     const fieldErrors = falBodyErrors(endpoint, falRequest);
     if (fieldErrors.length) {
       return NextResponse.json(
@@ -787,35 +1041,34 @@ async function handleSubmit(
   let rawUsd = 0;
   let snapshot: PriceSnapshot | undefined;
   let estimated = 0;
-  if (!skipLimits) {
+  if (!skipLimits && mediaQuote) {
+    snapshot = mediaQuoteSnapshot(mediaQuote);
+    rawUsd = snapshot.rawUsd;
+    estimated = mediaQuote.holdCredits;
+  } else if (!skipLimits && pricing) {
     try {
-      if (rateCardEntry(endpoint)) {
-        const live = isCardOnly(endpoint) ? null : pricing?.unitPrice ?? null;
-        const resolved = resolveRateCard({
-          endpoint,
-          args: submitArgs,
-          media,
-          liveUnitPrice: live,
-          liveFetchedAtMs: live != null ? nowMs : null,
-          nowMs,
-        });
-        if (resolved.alert) console.error(resolved.alert);
-        rawUsd = resolved.rawUsd;
-        snapshot = resolved.snapshot;
-      } else {
-        if (!pricing) return jsonError(502, 'Fal pricing unavailable');
-        rawUsd = await meterRawUsd({
-          endpoint,
-          unit: pricing.unit,
-          unitPrice: pricing.unitPrice,
-          args: submitArgs,
-        });
-      }
+      rawUsd = await meterRawUsd({
+        endpoint,
+        unit: pricing.unit,
+        unitPrice: pricing.unitPrice,
+        args: submitArgs,
+        media,
+      });
+      snapshot = {
+        endpoint,
+        unit: pricing.unit,
+        unitPrice: pricing.unitPrice,
+        source: 'live',
+        fetchedAt: new Date(nowMs).toISOString(),
+        rawUsd,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'cannot meter this request';
       return jsonError(400, msg);
     }
     estimated = creditsFromUsd(rawUsd).credits;
+  }
+  if (!skipLimits) {
     if (!(rawUsd > 0) || estimated <= 0) {
       return jsonError(400, 'unpriced Fal request — estimate is not a positive price');
     }
@@ -823,19 +1076,20 @@ async function handleSubmit(
     if (estimated > MAX_JOB_CREDITS) {
       return jsonError(400, `job exceeds MAX_JOB_CREDITS (${MAX_JOB_CREDITS})`);
     }
-    // approved_credits is required only for drama-skill (rate-card) jobs.
-    const gate = submitPriceGate(estimated, approved, runId, !!card);
+    // approved_credits required when the client sends a quote (desktop approval).
+    const gate = submitPriceGate(estimated, approved, runId, approved != null);
     if (gate === 'price_exceeded') {
       return jsonError(409, 'price is higher than the approved estimate; confirm again');
     }
     if (gate === 'approved_required') {
-      return jsonError(400, 'approved_credits is required for drama-skill jobs');
+      return jsonError(400, 'approved_credits is required');
     }
   }
   const extra = skipLimits
     ? undefined
     : omitUndefined({
     endpoint,
+    requestedModel: endpoint,
     unit: snapshot?.unit ?? pricing?.unit,
     unitPrice: snapshot?.unitPrice ?? pricing?.unitPrice,
     submitArgs,
@@ -859,6 +1113,8 @@ async function handleSubmit(
       bodyHash,
       estimatedCredits: estimated,
       extra,
+      orgPublicId: spendCtx.orgPublicId,
+      endCustomerRef: spendCtx.endCustomerRef,
     });
     if (reserved.kind === 'replay' && reserved.falRequestId) {
       const slot = await slotView(uid, reserved.holdId);
@@ -873,6 +1129,7 @@ async function handleSubmit(
       return jsonError(202, 'Fal submit outcome unknown; hold kept, not resubmitted');
     }
     holdId = reserved.holdId;
+    if (plannedQuote) await planMediaAttempts(holdId, runId, plannedQuote);
     if (reserved.placement === 'queued') {
       const slot = await slotView(uid, holdId);
       return NextResponse.json(
@@ -911,6 +1168,12 @@ async function handleSubmit(
       })
     );
   } catch (err) {
+    if (err instanceof OrgAccessDeniedError) {
+      return NextResponse.json(
+        { error: { message: err.code, code: err.code } },
+        { status: 403 }
+      );
+    }
     if (err instanceof PlanNotActiveError) {
       return jsonError(403, 'plan not active');
     }
@@ -927,7 +1190,41 @@ async function handleSubmit(
   }
 }
 
-async function handleStatus(uid: string, requestId: string): Promise<Response> {
+/** Read-side mirror of debit.ts slotsForPayingWallet: prepaid child orgs ride the super-org's plan. */
+export async function slotsForPayingWalletRead(billing: BillingAccountData): Promise<SlotDecision> {
+  if (billing.accessMode === 'prepaid' && billing.ownerOrgId) {
+    const parentRows = await sql`select parent_id from organizations where id = ${billing.ownerOrgId}`;
+    const parentId = parentRows[0]?.parent_id as string | undefined;
+    if (parentId) {
+      const parentBilling = await getBillingByOrgId(sql, parentId);
+      return slotsForPlan(parentBilling?.plan, 'active');
+    }
+    return slotsForPlan(billing.plan, 'active');
+  }
+  return slotsForPlan(billing.plan, billing.planStatus);
+}
+
+/**
+ * W2f: the queued-poll release gate now mirrors the reserve eligibility rule
+ * (reserveFalRun: prepaid or entitled, and the paying wallet's plan admits)
+ * for the wallet that PAID for the job (billing_account_id) — previously the
+ * caller's personal plan gated this, releasing org-paid queued jobs when the
+ * caller's own plan lapsed. Legacy rows without a stamped wallet keep the
+ * old personal-wallet behavior. Exported for the W2g dispatch-sweep gate
+ * (releaseInactiveQueued in dispatch.ts decides per job with the same rule).
+ */
+export async function payingWalletEligible(uid: string, requestId: string): Promise<boolean> {
+  const data = await getJob(sql, requestId);
+  const billingAccountId = typeof data?.billingAccountId === 'string' ? data.billingAccountId : '';
+  const billing = billingAccountId
+    ? await getBillingById(sql, billingAccountId)
+    : await getBillingByUserId(sql, uid);
+  if (!billing) return false;
+  if (billing.accessMode !== 'prepaid' && !isEntitled(billing)) return false;
+  return (await slotsForPayingWalletRead(billing)).admit;
+}
+
+export async function handleStatus(uid: string, requestId: string): Promise<Response> {
   const job = await readGatewayJob(requestId);
   if (!job || job.uid !== uid) return jsonError(404, 'unknown Fal job');
 
@@ -951,13 +1248,13 @@ async function handleStatus(uid: string, requestId: string): Promise<Response> {
   }
 
   if (job.status === 'queued' || job.status === 'dispatching') {
-    if (job.status === 'queued') {
-      const billing = await getBillingByUserId(sql, uid);
-      const decision = slotsForPlan(billing?.plan, billing?.planStatus);
-      if (!decision.admit) {
-        await releaseInactiveQueued(uid);
-        return jsonError(403, PLAN_INACTIVE_MESSAGE);
-      }
+    if (job.status === 'queued' && !(await payingWalletEligible(uid, requestId))) {
+      // Release only this job; the refund follows the wallet that paid for it
+      // (releaseCredits → lockBillingForJob), not the caller's personal wallet.
+      await releaseCredits(requestId, {
+        patch: { releaseReason: 'plan_inactive', clientMessage: PLAN_INACTIVE_MESSAGE },
+      });
+      return jsonError(403, PLAN_INACTIVE_MESSAGE);
     }
     const slot = await slotView(uid, job.holdId || job.id);
     const waiting = job.status === 'queued';
@@ -974,6 +1271,12 @@ async function handleStatus(uid: string, requestId: string): Promise<Response> {
     return NextResponse.json(withSlot({ ...SETTLED_STATUS_BODY }, { ...slot, state: 'done', queuePosition: 0 }));
   }
 
+  if ((job.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor === 'higgsfield') {
+    const slot = await slotView(uid, job.holdId || job.id);
+    return NextResponse.json(
+      withSlot({ status: 'IN_PROGRESS', logs: [] }, { ...slot, state: 'running', queuePosition: 0 })
+    );
+  }
   const url = job.falStatusUrl;
   if (!url) return jsonError(502, 'missing Fal status url');
   const { status, json } = await falQueueGet(url);
@@ -997,7 +1300,13 @@ async function handleStatus(uid: string, requestId: string): Promise<Response> {
     });
   }
   if (outcome === 'failed') {
-    await settleFalJob({ requestId, ok: false });
+    const settled = await settleFalJob({ requestId, ok: false, failureDetail: json });
+    if (settled === 'failed_over' || settled === 'ignored') {
+      const slot = await slotView(uid, job.holdId || job.id);
+      return NextResponse.json(
+        withSlot({ status: 'IN_PROGRESS', logs: [] }, { ...slot, state: 'running', queuePosition: 0 })
+      );
+    }
     if (status >= 200 && status < 300) {
       // FAILED/ERROR is not a status fal_client._parse_status accepts — never
       // proxy it with a 2xx or the SDK poller dies on ValueError. Surface it
@@ -1061,7 +1370,8 @@ export async function handleCancel(uid: string, requestId: string): Promise<Resp
 
 export async function handleFalQueue(
   request: NextRequest,
-  path: string[]
+  path: string[],
+  mediaQuote?: MediaQuoteResult
 ): Promise<Response> {
   const uid = await uidFromRequest(request);
   if (!uid) {
@@ -1085,7 +1395,16 @@ export async function handleFalQueue(
       } catch {
         return jsonError(400, 'invalid json');
       }
-      return await handleSubmit(uid, parsed.endpoint, body);
+      return await handleSubmit(
+        uid,
+        parsed.endpoint,
+        body,
+        {
+          orgPublicId: orgPublicIdFromRequest(request),
+          endCustomerRef: endCustomerRefFromRequest(request),
+        },
+        mediaQuote
+      );
     }
 
     if (parsed.kind === 'status' && request.method === 'GET') {

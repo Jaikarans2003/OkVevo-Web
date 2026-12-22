@@ -3,9 +3,7 @@ import Razorpay from 'razorpay';
 import { sql } from '@/lib/db/client';
 import { withTx } from '@/lib/db/tx';
 import {
-    getBillingByUserId,
     getRazorpaySubscription,
-    updateBillingByUserId,
     upsertRazorpaySubscription,
     type RazorpaySubscriptionData,
 } from '@/lib/db/wallet';
@@ -74,8 +72,39 @@ function shouldUpdateStatus(currentStatus: string | undefined | null, newStatus:
     return newPriority > currentPriority;
 }
 
-async function patchUserBilling(uid: string, data: Record<string, unknown>): Promise<void> {
-    await updateBillingByUserId(sql, uid, data);
+async function patchUserBilling(
+    uid: string,
+    data: Record<string, unknown>,
+    billingAccountId?: string | null,
+    planAudit?: { action: string; reason: string }
+): Promise<void> {
+    const { getBillingById, updateBillingById, updateBillingByUserId } = await import('@/lib/db/wallet');
+    const { resolvePayingWallet } = await import('@/lib/orgs/orgContext');
+    const { withTx } = await import('@/lib/db/tx');
+    const { writeAuditLog } = await import('@/lib/orgs/auditLog');
+    await withTx(async (tx) => {
+        let id = typeof billingAccountId === 'string' && billingAccountId ? billingAccountId : null;
+        if (!id) {
+            const paying = await resolvePayingWallet(tx, { userId: uid });
+            if (paying.ok) id = paying.billingAccountId;
+        }
+        const billing = id ? await getBillingById(tx, id) : undefined;
+        if (billing) {
+            await updateBillingById(tx, billing.id, data);
+            if (planAudit && billing.ownerOrgId) {
+                await writeAuditLog(tx, {
+                    orgId: billing.ownerOrgId,
+                    actorUserId: 'system',
+                    action: planAudit.action,
+                    targetType: 'organization',
+                    targetId: billing.ownerOrgId,
+                    metadata: { plan: billing.plan, reason: planAudit.reason },
+                });
+            }
+            return;
+        }
+        await updateBillingByUserId(tx, uid, data);
+    });
 }
 
 /**
@@ -86,7 +115,7 @@ async function patchUserBilling(uid: string, data: Record<string, unknown>): Pro
 async function cancelReplacedSubscriptionAtCycleEnd(opts: {
     oldSubId: string;
     newSubId: string;
-    userId: string;
+    billingAccountId: string | null;
     willCancelAt: Date;
 }): Promise<'cancelled' | 'already'> {
     const existing = await getRazorpaySubscription(sql, opts.oldSubId);
@@ -100,7 +129,7 @@ async function cancelReplacedSubscriptionAtCycleEnd(opts: {
     });
     await razorpay.subscriptions.cancel(opts.oldSubId, 1);
 
-    await upsertRazorpaySubscription(sql, opts.oldSubId, opts.userId, {
+    await upsertRazorpaySubscription(sql, opts.oldSubId, opts.billingAccountId, {
         cancelAtCycleEnd: true,
         cancelledAt: new Date(),
         beingReplacedBy: opts.newSubId,
@@ -109,10 +138,38 @@ async function cancelReplacedSubscriptionAtCycleEnd(opts: {
     return 'cancelled';
 }
 
-async function loadWebhookUser(uid: string) {
-    const billing = await getBillingByUserId(sql, uid);
-    const data = (billing ?? {}) as unknown as Record<string, unknown>;
-    return { data, billing: userBillingFromData(uid, data) };
+/**
+ * Webhook wallet order (subscription row → notes id as-is → resolvePayingWallet).
+ * Never calls ensureUserAndBilling. Notes id is not checked against the no-header wallet.
+ */
+async function loadWebhookUser(
+    uid: string,
+    notesBillingAccountId?: string | null,
+    subscriptionId?: string | null
+) {
+    const { getBillingById, getRazorpaySubscription } = await import('@/lib/db/wallet');
+    const { resolvePayingWallet } = await import('@/lib/orgs/orgContext');
+
+    let account;
+    if (typeof subscriptionId === 'string' && subscriptionId) {
+        const sub = await getRazorpaySubscription(sql, subscriptionId);
+        if (sub?.billingAccountId) {
+            account = await getBillingById(sql, sub.billingAccountId);
+        }
+    }
+    if (!account && typeof notesBillingAccountId === 'string' && notesBillingAccountId) {
+        account = await getBillingById(sql, notesBillingAccountId);
+    }
+    if (!account) {
+        const paying = await resolvePayingWallet(sql, { userId: uid });
+        if (paying.ok) account = await getBillingById(sql, paying.billingAccountId);
+    }
+    const data = (account ?? {}) as unknown as Record<string, unknown>;
+    return {
+        data,
+        billing: userBillingFromData(uid, data),
+        billingAccountId: account?.id ?? null,
+    };
 }
 
 function pointerDecision(
@@ -265,7 +322,7 @@ export async function POST(request: NextRequest) {
                         // Only seed coupon fields if not already written
                         if (rows[0]?.coupon_code) return;
 
-                        await upsertRazorpaySubscription(tx, subscription.id, userId, {
+                        await upsertRazorpaySubscription(tx, subscription.id, (notes.billing_account_id as string) || null, {
                             couponCode: notes.couponCode,
                             couponType: notes.couponType || '',
                             affiliateId: notes.affiliateId || '',
@@ -281,7 +338,7 @@ export async function POST(request: NextRequest) {
                     notes.schedule_change_at === 'cycle_end'
                 ) {
                     const oldSubId = notes.replacing_subscription_id as string;
-                    const webhookUser = await loadWebhookUser(userId);
+                    const webhookUser = await loadWebhookUser(userId, notes.billing_account_id, subscription.id);
                     const willCancelAt =
                         typeof subscription.start_at === 'number'
                             ? new Date(subscription.start_at * 1000)
@@ -291,13 +348,13 @@ export async function POST(request: NextRequest) {
 
                     // DB first — then the irreversible Razorpay cancel (same order as
                     // upgrade cancel-after-activation grant).
-                    await updateBillingByUserId(sql, userId, {
+                    await patchUserBilling(userId, {
                         hasScheduledChanges: true,
                         scheduledChangeAt: willCancelAt,
                         scheduledPlanId: subscription.plan_id || null,
                         scheduledPlanType: planType,
-                    });
-                    await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                    }, webhookUser.billingAccountId);
+                    await upsertRazorpaySubscription(sql, subscription.id, webhookUser.billingAccountId, {
                         replacingSubscriptionId: oldSubId,
                         planType,
                         willActivateAt: willCancelAt,
@@ -307,7 +364,7 @@ export async function POST(request: NextRequest) {
                         const outcome = await cancelReplacedSubscriptionAtCycleEnd({
                             oldSubId,
                             newSubId: subscription.id,
-                            userId,
+                            billingAccountId: webhookUser.billingAccountId,
                             willCancelAt,
                         });
                         console.log(
@@ -371,11 +428,11 @@ export async function POST(request: NextRequest) {
                     updates.discountAmount = notes.discountAmount || '0';
                 }
 
-                await upsertRazorpaySubscription(sql, subscription.id, userId, updates);
+                await upsertRazorpaySubscription(sql, subscription.id, (notes.billing_account_id as string) || null, updates);
 
                 console.log(`✅ Subscription activated: ${subscription.id}${currentStatus && !shouldUpdateStatus(currentStatus, 'active') ? ' (status not updated)' : ''}`);
 
-                const webhookUser = await loadWebhookUser(userId);
+                const webhookUser = await loadWebhookUser(userId, notes.billing_account_id, subscription.id);
                 const activatedDecision = pointerDecision(
                     userId,
                     subscription.id,
@@ -398,12 +455,16 @@ export async function POST(request: NextRequest) {
 
                     await grantCredits({
                         uid: userId,
+                        billingAccountId: webhookUser.billingAccountId ?? undefined,
                         amount: planMeta.creditsIncluded,
                         reason: 'subscription.activated',
                         bucket: 'allocation',
                         mode: addFullGrant ? 'add' : 'set',
                         // Include current_start so paused/halted → activated recovery can SET again.
                         requestId: `sub_activated_${subscription.id}_${subscription.current_start || '0'}`,
+                        razorpaySubscriptionId: subscription.id,
+                        expiresAt: periodEnd ?? null,
+                        planAudit: { action: 'plan.activated', metadata: { plan: planMeta.plan } },
                         userPatch: {
                             planStatus: 'active',
                             plan: planMeta.plan,
@@ -442,10 +503,10 @@ export async function POST(request: NextRequest) {
                         const outcome = await cancelReplacedSubscriptionAtCycleEnd({
                             oldSubId,
                             newSubId: subscription.id,
-                            userId,
+                            billingAccountId: webhookUser.billingAccountId,
                             willCancelAt,
                         });
-                        await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                        await upsertRazorpaySubscription(sql, subscription.id, webhookUser.billingAccountId, {
                             replacingSubscriptionId: oldSubId,
                             willActivateAt: willCancelAt,
                         });
@@ -484,7 +545,7 @@ export async function POST(request: NextRequest) {
                             select charge_count from razorpay_subscriptions where id = ${subscription.id} for update
                         `;
                         cycleNumber = (Number(rows[0]?.charge_count) || 0) + 1;
-                        await upsertRazorpaySubscription(tx, subscription.id, userId, {
+                        await upsertRazorpaySubscription(tx, subscription.id, (notes.billing_account_id as string) || null, {
                             chargeCount: cycleNumber,
                             lastPaymentId: payment?.id,
                             lastPaymentAmount: payment?.amount,
@@ -500,7 +561,7 @@ export async function POST(request: NextRequest) {
 
                 const planMeta = resolvePlanMeta(subscription);
                 const periodEnd = unixToDate(subscription.current_end);
-                const webhookUser = await loadWebhookUser(userId);
+                const webhookUser = await loadWebhookUser(userId, notes.billing_account_id, subscription.id);
                 const chargedDecision = pointerDecision(
                     userId,
                     subscription.id,
@@ -518,7 +579,7 @@ export async function POST(request: NextRequest) {
                 if (periodEnd) statusPatch.currentPeriodEnd = periodEnd;
                 if (instrument) statusPatch.paymentMethod = instrument;
                 if (Object.keys(statusPatch).length > 0) {
-                    await patchUserBilling(userId, statusPatch);
+                    await patchUserBilling(userId, statusPatch, webhookUser.billingAccountId);
                 }
 
                 const refreshPatch = refreshAllocationIfDue({
@@ -533,13 +594,17 @@ export async function POST(request: NextRequest) {
                 if (refreshPatch) {
                     await grantCredits({
                         uid: userId,
+                        billingAccountId: webhookUser.billingAccountId ?? undefined,
                         amount: refreshPatch.allocationBalance,
                         reason: 'subscription.charged',
                         bucket: 'allocation',
                         requestId: `sub_charged_${subscription.id}_${cycleNumber}`,
+                        razorpaySubscriptionId: subscription.id,
+                        expiresAt: periodEnd ?? null,
                         userPatch: {
                             nextAllocationDate: refreshPatch.nextAllocationDate,
                             planStatus: 'active',
+                            razorpaySubscriptionId: subscription.id,
                             ...(periodEnd && { currentPeriodEnd: periodEnd }),
                             ...(instrument && { paymentMethod: instrument }),
                         },
@@ -560,7 +625,7 @@ export async function POST(request: NextRequest) {
                     return NextResponse.json({ success: false }, { status: 400 });
                 }
 
-                const webhookUser = await loadWebhookUser(userId);
+                const webhookUser = await loadWebhookUser(userId, notes.billing_account_id, subscription.id);
                 const updatedDecision = pointerDecision(
                     userId,
                     subscription.id,
@@ -575,7 +640,7 @@ export async function POST(request: NextRequest) {
                     await patchUserBilling(userId, {
                         hasScheduledChanges: true,
                         ...(scheduledAt && { scheduledChangeAt: scheduledAt }),
-                    });
+                    }, webhookUser.billingAccountId);
                     console.log(`📅 Plan change scheduled: ${subscription.id}`);
                     break;
                 }
@@ -609,11 +674,14 @@ export async function POST(request: NextRequest) {
 
                 await grantCredits({
                     uid: userId,
+                    billingAccountId: webhookUser.billingAccountId ?? undefined,
                     amount: grant,
                     reason: 'subscription.updated',
                     bucket: 'allocation',
                     mode: 'add',
                     requestId,
+                    razorpaySubscriptionId: subscription.id,
+                    expiresAt: unixToDate(subscription.current_end) ?? null,
                     userPatch: {
                         plan: planMeta.plan,
                         planName: planMeta.planName,
@@ -649,7 +717,7 @@ export async function POST(request: NextRequest) {
                 const gracePeriodEnds = new Date();
                 gracePeriodEnds.setDate(gracePeriodEnds.getDate() + GRACE_PERIOD_DAYS);
 
-                await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'pending',
                     gracePeriodEndsAt: gracePeriodEnds,
                 });
@@ -667,14 +735,17 @@ export async function POST(request: NextRequest) {
                     return NextResponse.json({ success: false }, { status: 400 });
                 }
 
-                await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'halted',
                     haltedAt: new Date(),
                 });
 
-                const haltedUser = await loadWebhookUser(userId);
+                const haltedUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
                 if (pointerDecision(userId, subscription.id, 'halted', haltedUser.billing, subscription.notes).apply) {
-                    await patchUserBilling(userId, { planStatus: 'halted' });
+                    await patchUserBilling(userId, { planStatus: 'halted' }, haltedUser.billingAccountId, {
+                        action: 'plan.ended',
+                        reason: 'subscription.halted',
+                    });
                 }
 
                 console.log(`🛑 Subscription halted: ${subscription.id}`);
@@ -690,16 +761,19 @@ export async function POST(request: NextRequest) {
                     return NextResponse.json({ success: false }, { status: 400 });
                 }
 
-                await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'cancelled',
                     cancelledAt: new Date(),
                 });
 
-                const cancelledUser = await loadWebhookUser(userId);
+                const cancelledUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
                 if (pointerDecision(userId, subscription.id, 'cancelled', cancelledUser.billing, subscription.notes).apply) {
                     await patchUserBilling(userId, {
                         planStatus: 'cancelled',
                         cancelAtPeriodEnd: false,
+                    }, cancelledUser.billingAccountId, {
+                        action: 'plan.ended',
+                        reason: 'subscription.cancelled',
                     });
                 }
 
@@ -716,14 +790,14 @@ export async function POST(request: NextRequest) {
                     return NextResponse.json({ success: false }, { status: 400 });
                 }
 
-                await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'paused',
                     pausedAt: new Date(),
                 });
 
-                const pausedUser = await loadWebhookUser(userId);
+                const pausedUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
                 if (pointerDecision(userId, subscription.id, 'paused', pausedUser.billing, subscription.notes).apply) {
-                    await patchUserBilling(userId, { planStatus: 'paused' });
+                    await patchUserBilling(userId, { planStatus: 'paused' }, pausedUser.billingAccountId);
                 }
 
                 console.log(`⏸️ Subscription paused: ${subscription.id}`);
@@ -739,16 +813,16 @@ export async function POST(request: NextRequest) {
                     return NextResponse.json({ success: false }, { status: 400 });
                 }
 
-                await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'active',
                     resumedAt: new Date(),
                 });
 
-                const resumedUser = await loadWebhookUser(userId);
+                const resumedUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
                 if (pointerDecision(userId, subscription.id, 'resumed', resumedUser.billing, subscription.notes).apply) {
                     const planStatus = planStatusForSubscriptionEvent('resumed');
                     if (planStatus) {
-                        await patchUserBilling(userId, { planStatus });
+                        await patchUserBilling(userId, { planStatus }, resumedUser.billingAccountId);
                     }
                 }
 
@@ -770,17 +844,20 @@ export async function POST(request: NextRequest) {
                     ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
                     : null;
 
-                await upsertRazorpaySubscription(sql, subscription.id, userId, {
+                await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'completed',
                     completedAt: new Date(),
                     ...(expiresAt && { expiresAt }),
                 });
 
-                const completedUser = await loadWebhookUser(userId);
+                const completedUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
                 if (pointerDecision(userId, subscription.id, 'completed', completedUser.billing, subscription.notes).apply) {
                     const planStatus = planStatusForSubscriptionEvent('completed');
                     if (planStatus) {
-                        await patchUserBilling(userId, { planStatus });
+                        await patchUserBilling(userId, { planStatus }, completedUser.billingAccountId, {
+                            action: 'plan.ended',
+                            reason: 'subscription.completed',
+                        });
                     }
                 }
 
@@ -849,9 +926,9 @@ export async function POST(request: NextRequest) {
                     updates.status = 'active';
                 }
 
-                await upsertRazorpaySubscription(sql, subscriptionId, userId, updates);
+                const invoiceUser = await loadWebhookUser(userId, null, subscriptionId);
+                await upsertRazorpaySubscription(sql, subscriptionId, invoiceUser.billingAccountId, updates);
 
-                const invoiceUser = await loadWebhookUser(userId);
                 const instrument = normalizePaymentMethod(paymentMethod);
                 if (
                     instrument &&
@@ -859,7 +936,7 @@ export async function POST(request: NextRequest) {
                 ) {
                     await patchUserBilling(userId, {
                         paymentMethod: instrument,
-                    });
+                    }, invoiceUser.billingAccountId);
                 }
 
                 // Pro Team shared-pool reset (proOrganisations) is a dead product
@@ -897,7 +974,7 @@ export async function POST(request: NextRequest) {
                 const gracePeriodEnds = new Date();
                 gracePeriodEnds.setDate(gracePeriodEnds.getDate() + GRACE_PERIOD_DAYS);
 
-                await upsertRazorpaySubscription(sql, subscriptionId, userId, {
+                await upsertRazorpaySubscription(sql, subscriptionId, null, {
                     gracePeriodEndsAt: gracePeriodEnds,
                     lastPaymentFailure: {
                         paymentId: payment?.id || 'unknown',
@@ -947,11 +1024,11 @@ export async function POST(request: NextRequest) {
                           ? payNotes.uid
                           : null;
                 if (capturedUid && capturedSubId && capturedMethod) {
-                    const capturedUser = await loadWebhookUser(capturedUid);
+                    const capturedUser = await loadWebhookUser(capturedUid, payment.notes?.billing_account_id);
                     if (capturedUser.billing.razorpaySubscriptionId === capturedSubId) {
                         await patchUserBilling(capturedUid, {
                             paymentMethod: capturedMethod,
-                        });
+                        }, capturedUser.billingAccountId);
                     }
                 }
 
@@ -962,8 +1039,13 @@ export async function POST(request: NextRequest) {
                         : payment.amount / 100;
                     const credits = Math.round(amountUsd * PLACEHOLDER_CREDITS_PER_USD);
                     if (Number.isFinite(credits) && credits > 0) {
+                        const topUpUser = await loadWebhookUser(
+                            payNotes.uid,
+                            payNotes.billing_account_id
+                        );
                         await grantCredits({
                             uid: payNotes.uid,
+                            billingAccountId: topUpUser.billingAccountId ?? undefined,
                             amount: credits,
                             reason: 'nia_add_credits',
                             bucket: 'topUp',

@@ -7,6 +7,8 @@ import postgres from 'postgres'
 
 import { isLocalMode, localDefault, required } from '@/config/env'
 
+import { assertLocalDatabaseUrl, isTestEntry } from './localOnly'
+
 const globalForDb = globalThis as typeof globalThis & {
   __okvevoSql?: ReturnType<typeof postgres>
 }
@@ -20,11 +22,15 @@ function createSql(): ReturnType<typeof postgres> {
         process.env
       )
     : required('DATABASE_URL', process.env)
+  if (isTestEntry()) assertLocalDatabaseUrl(url)
   return postgres(url, {
     prepare: false,
     ssl: local ? false : 'require',
     max: 5,
     idle_timeout: 20,
+    // Default is 30 s. An unreachable pooler must fail the request fast; the
+    // next query opens a new socket (fresh DNS lookup) and retries.
+    connect_timeout: 5,
     // bigint columns here are ms-epoch timestamps, well under
     // Number.MAX_SAFE_INTEGER — parse as number, not postgres.js's default
     // string, so they round-trip like the Firestore numbers they replace.

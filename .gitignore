@@ -4,6 +4,7 @@ graphify-out/
 .graphify_*.json
 
 # Local dev / reference (not shipped)
+.local/
 .cursor/
 .downloads/
 .verification/
@@ -53,6 +54,9 @@ services/agent/.env
 .env.test.local
 .env.production.local
 .ops-billing-secrets.env
+# Vendor price sheets (private costs; seed script reads them from ~/Downloads)
+*.xlsx
+OkVevo fal costs.json
 
 # Example templates are safe to commit
 !.env.example
@@ -103,3 +107,7 @@ infrastructure/cdk.out/
 infrastructure/cdk.out-*/
 infrastructure/dist/
 *adminsdk*.json
+.staging-org-smoke-state.json
+
+# Agent coordination files (orchestrator-worker; never committed)
+.cursor/coordination/

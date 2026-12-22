@@ -11,6 +11,11 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 process.env.OKVEVO_ENV ??= 'local'
+// Same rule as src/lib/db/localOnly.ts: tests never touch staging/production.
+if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(process.env.DATABASE_URL).hostname)) {
+  console.error('Refusing to run tests: DATABASE_URL points at a non-local database. Unset it and retry.')
+  process.exit(1)
+}
 
 function walk(dir, out = []) {
   if (!fs.existsSync(dir)) return out

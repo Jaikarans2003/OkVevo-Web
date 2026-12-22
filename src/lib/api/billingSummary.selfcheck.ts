@@ -13,6 +13,9 @@ import type { BillingAccountData } from '@/lib/db/wallet'
 const base: BillingAccountData = {
   id: 'ba-1',
   ownerUserId: 'u1',
+  ownerOrgId: null,
+  accountKind: 'individual',
+  accessMode: 'subscription',
   plan: 'starter',
   planName: 'Starter',
   planStatus: 'active',
@@ -25,6 +28,8 @@ const base: BillingAccountData = {
   allocationBalance: 15_000,
   topUpBalance: 500,
   topUpReference: 1_000,
+  sponsoredBalance: 0,
+  sponsoredReference: 0,
   allocationGrantedTotal: 20_000,
   topUpPurchasedTotal: 1_000,
   nextAllocationDate: null,
@@ -44,10 +49,19 @@ assert.equal(summary.entitled, true)
 assert.equal(summary.status, 'active')
 assert.equal(summary.remainingPct, 75)
 assert.equal(summary.additionalPct, 50)
+assert.equal(summary.sponsoredPct, 0)
+assert.equal(summary.overdrawnPct, 0)
 assert.equal(summary.accountKind, 'individual')
 assert.equal(summary.canPurchase, true)
 assert.equal(summary.fundedBy, null)
 assert.equal(summary.additionalNextExpiry, null)
+assert.equal(
+  billingSummaryFromAccount(
+    { ...base, ownerUserId: null, ownerOrgId: 'o1', accountKind: 'org', accessMode: 'prepaid' },
+    now
+  ).canPurchase,
+  false
+)
 assert.equal('allocationBalance' in summary, false)
 assert.equal('topUpBalance' in summary, false)
 assert.equal('additionalCredits' in summary, false)
@@ -136,16 +150,18 @@ assert.equal(futureSched.canCancelScheduledChange, false)
 assert.equal(summary.canCancelScheduledChange, false)
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const billingPage = fs.readFileSync(
-  path.join(root, 'app/billing/[[...slug]]/page.tsx'),
-  'utf8'
-)
-assert.doesNotMatch(
-  billingPage,
-  /Cancel change/,
-  'billing UI must not offer cancel scheduled (Razorpay cycle-end cancel is irreversible)'
-)
-assert.doesNotMatch(billingPage, /cancel-scheduled-change/)
+for (const rel of [
+  'app/dashboard/billing/[[...slug]]/page.tsx',
+  'components/billing/AccountBillingActions.tsx',
+]) {
+  const billingPage = fs.readFileSync(path.join(root, rel), 'utf8')
+  assert.doesNotMatch(
+    billingPage,
+    /Cancel change/,
+    `${rel} must not offer cancel scheduled (Razorpay cycle-end cancel is irreversible)`
+  )
+  assert.doesNotMatch(billingPage, /cancel-scheduled-change/)
+}
 for (const rel of [
   'app/api/me/route.ts',
   'app/api/billing/summary/route.ts',

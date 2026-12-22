@@ -176,7 +176,7 @@ env:
       - RUNTIME
 
   - variable: ADMIN_EMAILS
-    value: admin@okvevo.com
+    value: prod.okvevo@gmail.com
     availability:
       - RUNTIME
 
@@ -188,6 +188,22 @@ env:
 
   - variable: FAL_KEY
     secret: FAL_KEY
+    availability:
+      - RUNTIME
+
+  - variable: HF_API_KEY_ID
+    secret: HF_API_KEY_ID
+    availability:
+      - RUNTIME
+
+  - variable: HF_API_KEY_SECRET
+    secret: HF_API_KEY_SECRET
+    availability:
+      - RUNTIME
+
+  # Standard Webhooks signing secret (whsec_…) from Higgsfield Console → Settings.
+  - variable: HF_WEBHOOK_SECRET
+    secret: HF_WEBHOOK_SECRET
     availability:
       - RUNTIME
 

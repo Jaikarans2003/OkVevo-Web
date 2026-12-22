@@ -18,7 +18,7 @@ const submitEnd = queueSrc.indexOf('async function handleStatus');
 assert.ok(submitStart >= 0 && submitEnd > submitStart, 'handleSubmit not found');
 const submitBody = queueSrc.slice(submitStart, submitEnd);
 
-const meterableIdx = submitBody.indexOf('!isMeterableEndpoint(endpoint)');
+const meterableIdx = submitBody.indexOf('isMeterableEndpoint(endpoint)');
 const reserveIdx = submitBody.indexOf('reserveFalRun(');
 const unpricedIdx = submitBody.indexOf('unpriced Fal request');
 const capIdx = submitBody.indexOf('MAX_JOB_CREDITS');
@@ -54,9 +54,10 @@ assert.ok(submitBody.includes('await alertDailySpend('), 'daily spend is an aler
 assert.ok(queueSrc.includes("condition: 'daily-spend'"), 'daily spend alert condition missing');
 assert.ok(submitBody.includes("placement === 'queued'"), 'a submit over the slot limit is accepted as queued');
 assert.ok(
-  submitBody.includes('submitPriceGate(estimated, approved, runId, !!card)'),
-  'approved_credits is required only for rate-card (drama-skill) jobs'
+  submitBody.includes('submitPriceGate(estimated, approved, runId, approved != null)'),
+  'approved_credits gate when the client sent a quote (live pricing cutover)'
 );
+assert.ok(!submitBody.includes('rateCardEntry'), 'handleSubmit must not use rateCardEntry');
 
 // The quote route is read-only: no reserve/debit/reconcile imports at all.
 const quoteSrc = readFileSync(
