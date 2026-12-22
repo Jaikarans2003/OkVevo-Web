@@ -7,6 +7,9 @@
  *   npx tsx scripts/seed-media-vendor-cost-overrides.ts [--file <xlsx>] [--fal-costs <json>]          # dry-run
  *   npx tsx scripts/seed-media-vendor-cost-overrides.ts [--file <xlsx>] [--fal-costs <json>] --apply  # write
  *
+ * A price that is not a plain sheet row (hand edit, or a sheet row with a " | " correction
+ * note) is kept and listed as a warning. Add --replace-corrections to overwrite them.
+ *
  * Both files are private vendor costs and stay outside git (default: ~/Downloads).
  * DATABASE_URL picks the target (local Supabase when unset). Staging first.
  */
@@ -202,6 +205,29 @@ export function planSeed(
   return { seed, hidden, liveOnly }
 }
 
+type ExistingRow = { vendor: string; model_path: string; tier_key: string; cost_usd: string; source: string; note: string | null }
+
+/** Plain sheet rows only: corrections append " | <reason>" to the sheet note. */
+export function isPlainSheetNote(note: string | null): boolean {
+  return !!note?.startsWith('sheet-') && !note.includes(' | ')
+}
+
+/** Rows to write, and corrections the sheet would overwrite (kept unless replaceCorrections). */
+export function planWrites(seed: SeedRow[], existing: ExistingRow[], replaceCorrections = false) {
+  const current = new Map(existing.map((r) => [`${r.vendor}|${r.model_path}|${r.tier_key}`, r]))
+  const differs = (r: SeedRow, e: ExistingRow) => Number(e.cost_usd) !== r.cost_usd || e.source !== r.source
+  const corrections: Array<{ row: SeedRow; current: ExistingRow }> = []
+  const todo = seed.filter((r) => {
+    const e = current.get(`${r.vendor}|${r.model_path}|${r.tier_key}`)
+    if (!e) return true
+    if (!differs(r, e)) return false
+    if (isPlainSheetNote(e.note)) return true
+    corrections.push({ row: r, current: e })
+    return replaceCorrections
+  })
+  return { todo, corrections }
+}
+
 function argValue(flag: string): string | undefined {
   const i = process.argv.indexOf(flag)
   return i >= 0 ? process.argv[i + 1] : undefined
@@ -216,24 +242,13 @@ async function main() {
   const local = url.includes('127.0.0.1') || url.includes('localhost')
   const sql = postgres(url, { prepare: false, ssl: local ? false : 'require', max: 1 })
   try {
-    const existing = await sql<
-      { vendor: string; model_path: string; tier_key: string; cost_usd: string; source: string; note: string | null }[]
-    >`
+    const replaceCorrections = process.argv.includes('--replace-corrections')
+    const existing = await sql<ExistingRow[]>`
       select vendor, model_path, tier_key, cost_usd, source, note
         from public.media_vendor_cost_overrides
        where valid_to is null
     `
-    const current = new Map(existing.map((r) => [`${r.vendor}|${r.model_path}|${r.tier_key}`, r]))
-    // Rows edited by hand (Table Editor, vendor-confirmed rates) win over the sheet.
-    const handEdited = seed.filter((r) => {
-      const e = current.get(`${r.vendor}|${r.model_path}|${r.tier_key}`)
-      return e && !e.note?.startsWith('sheet-') && (Number(e.cost_usd) !== r.cost_usd || e.source !== r.source)
-    })
-    const todo = seed.filter((r) => {
-      const e = current.get(`${r.vendor}|${r.model_path}|${r.tier_key}`)
-      if (e && !e.note?.startsWith('sheet-')) return false
-      return !e || Number(e.cost_usd) !== r.cost_usd || e.source !== r.source
-    })
+    const { todo, corrections } = planWrites(seed, existing, replaceCorrections)
     const happyWan = seed.filter((r) => r.vendor === 'fal' && r.model_path.startsWith('alibaba/happy-wan/'))
 
     console.log(
@@ -246,7 +261,8 @@ async function main() {
           manual: seed.filter((r) => r.source === 'manual').length,
           manual_estimate: seed.filter((r) => r.source === 'manual_estimate').length,
           happy_wan_honoured_tiers: happyWan.length,
-          hand_edited_kept: handEdited.length,
+          corrections_found: corrections.length,
+          corrections: replaceCorrections ? 'REPLACED by sheet' : 'kept',
           hidden,
           live_estimate_only: liveOnly,
         },
@@ -257,8 +273,11 @@ async function main() {
     for (const r of todo) {
       console.log(`${r.vendor}\t${r.model_path}\t${r.tier_key}\t$${r.cost_usd}\t${r.source}\trow ${r.sheet_row}`)
     }
-    for (const r of handEdited) {
-      console.log(`kept hand edit (sheet says $${r.cost_usd})\t${r.vendor}\t${r.model_path}\t${r.tier_key}\trow ${r.sheet_row}`)
+    for (const { row: r, current: e } of corrections) {
+      console.warn(
+        `WARNING ${replaceCorrections ? 'replacing' : 'kept'} correction $${Number(e.cost_usd)} (sheet says $${r.cost_usd})\t` +
+          `${r.vendor}\t${r.model_path}\t${r.tier_key}\trow ${r.sheet_row}`
+      )
     }
     if (!apply) return
 
