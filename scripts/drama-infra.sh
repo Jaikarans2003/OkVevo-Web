@@ -437,7 +437,9 @@ monitoring_step() {
 CAPTURE_SA_NAME="nia-fal-capture"
 CAPTURE_SA="${CAPTURE_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 CAPTURE_JOB="nia-fal-capture"
-CAPTURE_SCHEDULER="nia-fal-capture"
+CAPTURE_SCHEDULER="okvevo-media-capture"
+# Scheduler has no rename; apply pauses then deletes the old timer name.
+CAPTURE_LEGACY_SCHEDULER="nia-fal-capture"
 CAPTURE_CRON="*/10 * * * *"
 
 capture_step() {
@@ -536,18 +538,26 @@ print("\n".join(sorted(accessors)))
 
   local uri
   uri="https://${LOCATION}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${PROJECT}/jobs/${CAPTURE_JOB}:run"
+  local legacy=0
+  if gcloud scheduler jobs describe "$CAPTURE_LEGACY_SCHEDULER" --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
+    legacy=1
+    run gcloud scheduler jobs pause "$CAPTURE_LEGACY_SCHEDULER" --project="$PROJECT" --location="$LOCATION" --quiet
+  fi
   if gcloud scheduler jobs describe "$CAPTURE_SCHEDULER" --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
     run gcloud scheduler jobs update http "$CAPTURE_SCHEDULER" \
       --project="$PROJECT" --location="$LOCATION" \
       --schedule="$CAPTURE_CRON" --time-zone=Etc/UTC \
       --uri="$uri" --http-method=POST \
-      --oauth-service-account-email="$CAPTURE_SA"
+      --oauth-service-account-email="$CAPTURE_SA" --clear-headers
   else
     run gcloud scheduler jobs create http "$CAPTURE_SCHEDULER" \
       --project="$PROJECT" --location="$LOCATION" \
       --schedule="$CAPTURE_CRON" --time-zone=Etc/UTC \
       --uri="$uri" --http-method=POST \
       --oauth-service-account-email="$CAPTURE_SA"
+  fi
+  if (( legacy )); then
+    run gcloud scheduler jobs delete "$CAPTURE_LEGACY_SCHEDULER" --project="$PROJECT" --location="$LOCATION" --quiet
   fi
   log "capture interval $CAPTURE_CRON (poll 10m; media gives up at 60m; G3 lag p95≈25m)"
 }
@@ -570,7 +580,7 @@ EOF
 if [[ "$MODE" == "rollback" ]]; then
   lifecycle_rollback
   log "rollback does not revert storage.rules (deny-all on drama-inputs/ is safer to keep)"
-  log "rollback does not delete nia-fal-drift (owned by ops-billing-finish.sh)"
+  log "rollback does not delete okvevo-media-cost-drift (owned by ops-billing-finish.sh)"
   log "rollback does not delete FAL_BILLING_KEY"
   if gcloud scheduler jobs describe "$CAPTURE_SCHEDULER" --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
     run gcloud scheduler jobs delete "$CAPTURE_SCHEDULER" --project="$PROJECT" --location="$LOCATION" --quiet
@@ -589,7 +599,7 @@ signing_note
 monitoring_step
 
 if [[ -n "$ORIGIN" ]]; then
-  log "scheduler nia-fal-drift is owned by scripts/ops-billing-finish.sh --origin $ORIGIN"
+  log "scheduler okvevo-media-cost-drift is owned by scripts/ops-billing-finish.sh --origin $ORIGIN"
 else
   log "scheduler: pass --origin to document the target; job itself is created by ops-billing-finish.sh"
 fi

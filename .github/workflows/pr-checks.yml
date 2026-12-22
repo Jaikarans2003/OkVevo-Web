@@ -132,7 +132,8 @@ jobs:
                    src/lib/ops/alert.selfcheck.ts \
                    src/lib/gateway/reserve.selfcheck.ts \
                    src/lib/billing/fxDrift.selfcheck.ts \
-                   src/lib/billing/ledgerInvariant.selfcheck.ts; do
+                   src/lib/billing/ledgerInvariant.selfcheck.ts \
+                   src/lib/media/seedCosts.selfcheck.ts; do
             echo "==> $f"
             npx tsx "$f"
           done
