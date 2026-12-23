@@ -12,37 +12,18 @@ import {
   findMediaJobByVendorRequestId,
   finishMediaJob,
 } from '@/lib/media/jobs'
-import { verifyHiggsfieldWebhook } from '@/lib/media/verifyHiggsfieldWebhook'
+import { vendors } from '@/lib/media/vendors'
 
 export const runtime = 'nodejs'
 
 export async function POST(req: NextRequest) {
   const rawBody = Buffer.from(await req.arrayBuffer())
-  const auth = verifyHiggsfieldWebhook(
-    {
-      id: req.headers.get('webhook-id'),
-      timestamp: req.headers.get('webhook-timestamp'),
-      signature: req.headers.get('webhook-signature'),
-    },
-    rawBody
-  )
-  if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const event = await vendors.higgsfield.readWebhook(req.headers, rawBody)
+  if (!event.ok) {
+    return NextResponse.json({ error: event.error }, { status: event.status })
   }
 
-  let event: {
-    request_id?: string
-    status?: string
-    error?: string | null
-    payload?: unknown
-  }
-  try {
-    event = JSON.parse(rawBody.toString('utf8'))
-  } catch {
-    return NextResponse.json({ error: 'invalid json' }, { status: 400 })
-  }
-
-  const vendorRequestId = event.request_id?.trim() || ''
+  const vendorRequestId = event.requestId
   if (!vendorRequestId) return NextResponse.json({ ok: true })
 
   let job: Awaited<ReturnType<typeof findMediaJobByVendorRequestId>>
@@ -63,11 +44,10 @@ export async function POST(req: NextRequest) {
   const won = await claimMediaJobFinalizing(job.id)
   if (!won) return NextResponse.json({ ok: true })
 
-  const status = String(event.status ?? '').toLowerCase()
-  const ok = status === 'completed'
-  const failed = status === 'failed' || status === 'nsfw' || status === 'canceled'
+  const status = String(event.failureDetail)
+  const ok = event.state === 'success'
 
-  if (!ok && !failed) {
+  if (event.state === 'pending') {
     await sql`
       update public.media_jobs
          set state = 'running', updated_at = now()

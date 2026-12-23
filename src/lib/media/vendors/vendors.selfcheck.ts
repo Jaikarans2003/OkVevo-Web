@@ -3,6 +3,7 @@
  * Run: npx tsx src/lib/media/vendors/vendors.selfcheck.ts
  */
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
 
 import { vendorBranchLines } from '../../../../scripts/check-vendor-names.mjs'
 
@@ -85,6 +86,28 @@ replies = { [FAL_CANCEL]: { json: {} }, [FAL_STATUS]: { json: { status: 'CANCELL
 assert.equal(await vendors.fal.cancelAndConfirm(FAL_CANCEL, FAL_STATUS), true)
 assert.deepEqual(calls, [`PUT ${FAL_CANCEL}`, `GET ${FAL_STATUS}`])
 assert.equal(await vendors.fal.cancelAndConfirm(FAL_CANCEL, ''), false)
+
+// Higgsfield webhook: signed delivery → state; bad signature refused; bad JSON 400.
+process.env.HF_WEBHOOK_SECRET = `whsec_${Buffer.from('selfcheck-webhook').toString('base64')}`
+const hfHook = (body: string, sign = true) => {
+  const ts = String(Math.floor(Date.now() / 1000))
+  const sig = createHmac('sha256', Buffer.from('selfcheck-webhook'))
+    .update(`msg_1.${ts}.${body}`)
+    .digest('base64')
+  const headers = new Headers({ 'webhook-id': 'msg_1', 'webhook-timestamp': ts, 'webhook-signature': `v1,${sign ? sig : 'AAAA'}` })
+  return vendors.higgsfield.readWebhook(headers, Buffer.from(body))
+}
+assert.deepEqual(await hfHook(JSON.stringify({ request_id: ' r1 ', status: 'NSFW' })), {
+  ok: true,
+  requestId: 'r1',
+  state: 'failed',
+  payload: undefined,
+  failureDetail: 'nsfw',
+})
+assert.equal(((await hfHook(JSON.stringify({ request_id: 'r1', status: 'completed', payload: 1 }))) as { state: string }).state, 'success')
+assert.equal(((await hfHook(JSON.stringify({ request_id: 'r1', status: 'in_progress' }))) as { state: string }).state, 'pending')
+assert.deepEqual(await hfHook('{}', false), { ok: false, status: 401, error: 'invalid webhook signature' })
+assert.deepEqual(await hfHook('not json'), { ok: false, status: 400, error: 'invalid json' })
 
 // Vendor-name guard: branches outside vendors/ fail, job categories and SQL do not.
 assert.deepEqual(
