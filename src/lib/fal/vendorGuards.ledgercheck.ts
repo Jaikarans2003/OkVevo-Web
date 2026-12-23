@@ -33,6 +33,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input)
   const auth = new Headers(init?.headers).get('authorization') ?? ''
   calls.push({ url, method: init?.method ?? 'GET', auth })
+  const status = (routes[url] as { httpStatus?: number } | undefined)?.httpStatus
+  if (status) return new Response('vendor error', { status })
   if (url in routes) return Response.json(routes[url])
   return new Response('not found', { status: 404 })
 }) as typeof fetch
@@ -168,19 +170,37 @@ falKeyOnlyOnFalHosts()
   falKeyOnlyOnFalHosts()
 }
 
-// --- fal-drift never polls a Higgsfield job with fal's key. ---
+// --- fal-drift never polls a Higgsfield job; one with no media_jobs row (no sweeper) still alerts. ---
+await sql`
+  insert into public.media_models (id, display_name, type, kind, status)
+  values (${`ledger-guard-${stamp}`}, 'Ledger guard', 'image', 'model', 'active')
+  on conflict (id) do nothing
+`
 {
   const { uid, billingId } = await user()
-  const id = `${uid}-drift`
-  const statusUrl = `https://api.higgsfield.ai/requests/${id}/status`
-  await insertJob(sql, id, uid, billingId, {
-    ...jobBase,
-    status: 'submitted',
-    priceSnapshot: hfSnapshot,
-    falRequestId: `hf-${id}`,
-    falStatusUrl: statusUrl,
-    createdAt: new Date(Date.now() - 6 * 3600_000),
-    dispatchedAt: new Date(Date.now() - 6 * 3600_000),
+  const old = new Date(Date.now() - 6 * 3600_000)
+  const swept = `${uid}-drift-swept`
+  const orphan = `${uid}-drift-orphan`
+  for (const id of [swept, orphan]) {
+    await insertJob(sql, id, uid, billingId, {
+      ...jobBase,
+      status: 'submitted',
+      priceSnapshot: hfSnapshot,
+      falRequestId: `hf-${id}`,
+      falStatusUrl: `https://api.higgsfield.ai/requests/${id}/status`,
+      createdAt: old,
+      dispatchedAt: old,
+    })
+  }
+  await insertMediaJobRunning({
+    id: swept,
+    runId: `run-${swept}`,
+    userId: uid,
+    billingAccountId: billingId,
+    modelId: `ledger-guard-${stamp}`,
+    vendor: 'higgsfield',
+    vendorRequestId: `hf-${swept}`,
+    payload: { status_url: `https://api.higgsfield.ai/requests/${swept}/status` },
   })
   routes = {}
   const before = calls.length
@@ -190,8 +210,54 @@ falKeyOnlyOnFalHosts()
       headers: { authorization: 'Bearer cron-ledgercheck' },
     })
   )
-  assert.ok(!calls.slice(before).some((c) => c.url === statusUrl), 'fal-drift skipped the HF job')
+  assert.ok(!calls.slice(before).some((c) => c.url.includes(uid)), 'fal-drift never calls out for HF jobs')
+  const alerted = async (id: string) =>
+    (await sql`select 1 from public.ops_alerts where id like ${`falDrift-hold-unknown-${id}-%`}`).length > 0
+  assert.equal(await alerted(swept), false, 'HF job the sweeper owns: no alert')
+  assert.equal(await alerted(orphan), true, 'HF job with no media_jobs row: HIGH hold-unknown, not silent')
   falKeyOnlyOnFalHosts()
+}
+
+// --- Sweeper: fal COMPLETED but the result fetch errors → not settled, retried next sweep. ---
+{
+  const { uid, billingId } = await user()
+  const holdId = `${uid}-sweep-err`
+  const falId = `fal-${holdId}`
+  const statusUrl = `https://queue.fal.run/m/requests/${falId}/status`
+  const responseUrl = `https://queue.fal.run/m/requests/${falId}`
+  routes = {
+    [statusUrl]: { status: 'COMPLETED', response_url: responseUrl },
+    [responseUrl]: { httpStatus: 503 },
+  }
+  await insertJob(sql, holdId, uid, billingId, {
+    ...jobBase,
+    status: 'submitted',
+    priceSnapshot: snapshotFor('fal'),
+    falRequestId: falId,
+    falStatusUrl: statusUrl,
+    falResponseUrl: responseUrl,
+  })
+  await insertJob(sql, falId, uid, billingId, { ...jobBase, status: 'submitted', aliasOf: holdId })
+  await insertMediaJobRunning({
+    id: holdId,
+    runId: `run-${holdId}`,
+    userId: uid,
+    billingAccountId: billingId,
+    modelId: `ledger-guard-${stamp}`,
+    vendor: 'fal',
+    vendorRequestId: falId,
+    payload: { status_url: statusUrl },
+  })
+  await sql`update public.media_jobs set updated_at = now() - interval '20 minutes' where id = ${holdId}`
+  await sweeper.POST(
+    new NextRequest('http://localhost/api/cron/media-sweeper', {
+      method: 'POST',
+      headers: { authorization: 'Bearer cron-ledgercheck' },
+    })
+  )
+  assert.equal((await readGatewayJob(holdId))?.status, 'submitted', 'an error reply is never settled as the file')
+  const [mj] = await sql`select state from public.media_jobs where id = ${holdId}`
+  assert.equal(mj?.state, 'running', 'job stays open for the next sweep')
 }
 
 // --- Sweeper finishing a fal job saves the result (response_url), not the status reply. ---
@@ -215,11 +281,6 @@ falKeyOnlyOnFalHosts()
     falResponseUrl: responseUrl,
   })
   await insertJob(sql, falId, uid, billingId, { ...jobBase, status: 'submitted', aliasOf: holdId })
-  await sql`
-    insert into public.media_models (id, display_name, type, kind, status)
-    values (${`ledger-guard-${stamp}`}, 'Ledger guard', 'image', 'model', 'active')
-    on conflict (id) do nothing
-  `
   await insertMediaJobRunning({
     id: holdId,
     runId: `run-${holdId}`,

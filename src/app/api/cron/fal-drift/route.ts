@@ -73,8 +73,9 @@ export async function POST(request: NextRequest) {
   for (const row of submittedRows) {
     const id = row.id as string;
     const data = gatewayJobRowToData(row as Record<string, unknown>);
-    // Higgsfield jobs are polled by the media sweeper with Higgsfield's key.
-    if ((data?.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor === 'higgsfield') continue;
+    // Higgsfield jobs are polled by the media sweeper (Higgsfield's key), which only sees media_jobs rows.
+    const higgsfield = (data?.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor === 'higgsfield';
+    if (higgsfield && (await sql`select 1 from public.media_jobs where id = ${id}`).length > 0) continue;
     const created = (data?.createdAt as Date | undefined)?.getTime() ?? nowMs;
     const dispatchedAtMs = (data?.dispatchedAt as Date | undefined)?.getTime() ?? null;
     if (
@@ -89,14 +90,16 @@ export async function POST(request: NextRequest) {
       continue;
     }
     submittedOld += 1;
-    const url = typeof data?.falStatusUrl === 'string' ? data.falStatusUrl : '';
+    const url = !higgsfield && typeof data?.falStatusUrl === 'string' ? data.falStatusUrl : '';
     if (!url) {
       sweep.alerted += 1;
       await alertOnce(
         'HIGH',
         'hold-unknown',
         id,
-        `submitted hold ${id} has no Fal status url; not resubmitted`,
+        higgsfield
+          ? `submitted Higgsfield hold ${id} has no media job row; no sweeper polls it`
+          : `submitted hold ${id} has no Fal status url; not resubmitted`,
         nowMs
       );
       continue;

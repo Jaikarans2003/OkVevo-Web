@@ -632,8 +632,8 @@ async function submitMediaRun(
   } catch (err) {
     console.error('media_jobs insert after media submit failed', holdId, err);
   }
-  if (committed.cancelRequested && a.vendor === 'fal' && a.cancel_url) {
-    if (await cancelAtVendor(holdId, 'fal', a.cancel_url, a.status_url ?? '')) {
+  if (committed.cancelRequested && a.cancel_url) {
+    if (await cancelAtVendor(holdId, a.vendor, a.cancel_url, a.status_url ?? '')) {
       return { ok: false, status: 499, message: 'cancelled' };
     }
   }

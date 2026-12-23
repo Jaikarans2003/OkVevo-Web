@@ -78,7 +78,9 @@ export async function POST(request: NextRequest) {
         // The status reply has no file; the result lives at response_url.
         if (ok) {
           if (!st?.response_url) throw new Error('fal status has no response_url')
-          payload = (await falQueueGet(st.response_url)).json
+          const got = await falQueueGet(st.response_url)
+          if (got.status < 200 || got.status >= 300) throw new Error(`fal response ${got.status}`)
+          payload = got.json
         }
       } else if (job.vendor === 'higgsfield') {
         const st = await higgsfieldStatus(statusUrl)
