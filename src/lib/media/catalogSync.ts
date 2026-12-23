@@ -436,6 +436,17 @@ async function falEndpointList(): Promise<{
   }
 }
 
+/**
+ * Fal backups for Higgsfield models (same model, version, tier and mode; Fal prices them per
+ * request). Fal groups them with other Kling endpoints, so selectCatalog would drop them as superseded.
+ */
+export const ALWAYS_KEEP_FAL_ENDPOINTS = [
+  'fal-ai/kling-video/v2.5-turbo/pro/image-to-video',
+  'fal-ai/kling-video/v2.5-turbo/pro/text-to-video',
+  'fal-ai/kling-video/v2.6/pro/image-to-video',
+  'fal-ai/kling-video/v2.6/pro/text-to-video',
+]
+
 async function sheetPricedFalEndpoints(): Promise<Set<string>> {
   const rows = await sql<{ model_path: string }[]>`
     select distinct model_path from public.media_vendor_cost_overrides
@@ -553,8 +564,9 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         const pick = selectCatalog(candidates, policy.maxModels)
         // Sheet-priced endpoints are distinct models Karan priced: never superseded, capped or out of policy.
         const sheetPriced = await sheetPricedFalEndpoints()
-        const keep = new Set([...pick.kept.map((k) => k.endpointId), ...sheetPriced])
-        pick.dropped = pick.dropped.filter((d) => !sheetPriced.has(d.endpointId))
+        const always = new Set([...sheetPriced, ...ALWAYS_KEEP_FAL_ENDPOINTS])
+        const keep = new Set([...pick.kept.map((k) => k.endpointId), ...always])
+        pick.dropped = pick.dropped.filter((d) => !always.has(d.endpointId))
         const kept = [...included, ...outside].filter((ep) => keep.has(ep.endpointId))
         const priced: FalDiscoveredEndpoint[] = []
         for (const ep of kept) {

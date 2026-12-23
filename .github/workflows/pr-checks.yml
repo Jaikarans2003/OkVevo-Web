@@ -55,6 +55,7 @@ jobs:
               - 'src/lib/orgs/**'
               - 'src/lib/gateway/**'
               - 'src/lib/fal/**'
+              - 'src/lib/media/**'
               - 'src/lib/tavily/**'
               - 'src/app/api/**'
               - 'supabase/**'
@@ -132,7 +133,9 @@ jobs:
                    src/lib/ops/alert.selfcheck.ts \
                    src/lib/gateway/reserve.selfcheck.ts \
                    src/lib/billing/fxDrift.selfcheck.ts \
-                   src/lib/billing/ledgerInvariant.selfcheck.ts; do
+                   src/lib/billing/ledgerInvariant.selfcheck.ts \
+                   src/lib/media/seedCosts.selfcheck.ts \
+                   src/lib/db/client.selfcheck.ts; do
             echo "==> $f"
             npx tsx "$f"
           done

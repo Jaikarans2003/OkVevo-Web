@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { hfRows, loadFalCosts, planSeed } from '../../../scripts/seed-media-vendor-cost-overrides'
+import { hfRows, isPlainSheetNote, loadFalCosts, planSeed, planWrites } from '../../../scripts/seed-media-vendor-cost-overrides'
 
 const range = hfRows(151, 'vendor/model-a', '$0.10 – $1.10 / sec · 480p – 4k · 4–30s')
 assert.deepEqual(
@@ -55,5 +55,20 @@ assert.throws(() => loadFalCosts(bad), /bad entry for vendor\/x/, 'zero or missi
 const good = path.join(dir, 'good.json')
 writeFileSync(good, JSON.stringify({ 'vendor/x': { unit: 'image', tiers: { default: 0.1 } } }))
 assert.equal(loadFalCosts(good)['vendor/x'].tiers.default, 0.1)
+
+const sheetRow = (model_path: string, cost_usd: number) => ({ ...single[0]!, model_path, cost_usd })
+const existingRow = (model_path: string, cost_usd: string, note: string | null) =>
+  ({ vendor: single[0]!.vendor, model_path, tier_key: 'default', cost_usd, source: 'manual', note })
+const sheet = [sheetRow('m-plain', 2), sheetRow('m-fixed', 2), sheetRow('m-hand', 2), sheetRow('m-new', 2)]
+const live = [
+  existingRow('m-plain', '1', 'sheet-x row 1: $1.00 / request'),
+  existingRow('m-fixed', '3', 'sheet-x row 2: $2.00 / request | live estimate; Karan approved'),
+  existingRow('m-hand', '4', 'vendor-confirmed rate'),
+]
+const kept = planWrites(sheet, live)
+assert.deepEqual(kept.todo.map((r) => r.model_path), ['m-plain', 'm-new'], 'plain sheet rows update; corrections stay')
+assert.deepEqual(kept.corrections.map((c) => c.row.model_path), ['m-fixed', 'm-hand'], 'corrections are reported')
+assert.deepEqual(planWrites(sheet, live, true).todo.length, 4, '--replace-corrections overwrites them')
+assert.ok(isPlainSheetNote('sheet-x row 1: a') && !isPlainSheetNote('sheet-x row 1: a | fix') && !isPlainSheetNote(null))
 
 console.log('seedCosts.selfcheck ok')

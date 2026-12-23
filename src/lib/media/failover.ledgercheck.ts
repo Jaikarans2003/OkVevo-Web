@@ -68,7 +68,7 @@ const accepted = (requestId: string): SubmitResult => ({
   cancelUrl: `https://vendor.test/${requestId}/cancel`,
 })
 
-async function startRun(submitters: Submitters) {
+async function startRun(submitters: Submitters, model = modelId, order = ['fal', 'higgsfield']) {
   const uid = `failover-${seq}-${stamp}`
   const runId = `run-${seq++}-${stamp}`
   await ensureUserAndBilling(sql, uid, {
@@ -78,11 +78,11 @@ async function startRun(submitters: Submitters) {
     topUpBalance: 0,
     currentPeriodEnd: new Date(Date.now() + 30 * 864e5),
   })
-  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, canonical: true })
+  const q = await quoteMediaModel({ modelOrEndpoint: model, args: { prompt: 'x' }, runId, canonical: true })
   if ('error' in q) throw new Error(q.error)
   assert.deepEqual(
     q.candidates.map((c) => c.vendor),
-    ['fal', 'higgsfield'],
+    order,
     'cheapest manual route first'
   )
   assert.equal(q.holdCredits, 240, 'hold = highest route price (0.12 × 2 × 1000)')
@@ -91,7 +91,7 @@ async function startRun(submitters: Submitters) {
     runId,
     bodyHash: `hash-${runId}`,
     estimatedCredits: q.holdCredits,
-    extra: { runId, endpoint: modelId, falBody: { prompt: 'x' }, priceSnapshot: mediaQuoteSnapshot(q) },
+    extra: { runId, endpoint: model, falBody: { prompt: 'x' }, priceSnapshot: mediaQuoteSnapshot(q) },
   })
   assert.equal(reserved.kind, 'created')
   const holdId = reserved.holdId
@@ -154,6 +154,58 @@ async function finishMedia(holdId: string) {
 
   await settleFalJob({ requestId: holdId, ok: true })
   assert.equal(await balance(uid), 760, 'duplicate result is a no-op')
+}
+
+// --- Higgsfield first (cheaper) fails at submit → Fal backup succeeds → one hold, one charge. ---
+{
+  const hfFirst = `ledger-hf-first-${stamp}`
+  const falBackup = `ledger/fal-backup-${stamp}`
+  const hfMain = `ledger/hf-main-${stamp}`
+  await sql`
+    insert into public.media_models (id, display_name, type, kind, status)
+    values (${hfFirst}, 'Ledger HF first', 'video', 'model', 'active')
+  `
+  await sql`
+    insert into public.media_model_routes (model_id, vendor, vendor_model_id, available)
+    values (${hfFirst}, 'higgsfield', ${hfMain}, true), (${hfFirst}, 'fal', ${falBackup}, true)
+  `
+  await sql`
+    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note)
+    values ('higgsfield', ${hfMain}, 'default', 0.10, 'manual', 'ledgercheck'),
+           ('fal', ${falBackup}, 'default', 0.12, 'manual', 'ledgercheck')
+  `
+  const calls: string[] = []
+  const { uid, runId, holdId, outcome } = await startRun(
+    fakes(
+      {
+        higgsfield: [{ ok: false, status: 503, message: 'higgsfield submit 503: unavailable' }],
+        fal: [accepted(`fal-c-${stamp}`)],
+      },
+      calls
+    ),
+    hfFirst,
+    ['higgsfield', 'fal']
+  )
+  assert.deepEqual(outcome, { ok: true, requestId: holdId })
+  assert.deepEqual(calls, [`higgsfield:${runId}:1`, `fal:${runId}:2`], 'one Fal job after the Higgsfield failure')
+  assert.equal(await balance(uid), 760, 'held once (240)')
+  assert.equal((await readGatewayJob(holdId))?.endpoint, falBackup)
+
+  await settleFalJob({ requestId: holdId, ok: true })
+  await finishMedia(holdId)
+  assert.equal(await balance(uid), 760, 'one charge, provisional at the hold (240)')
+  const [mj] = await sql`select settle_state from public.media_jobs where id = ${holdId}`
+  assert.equal(mj!.settle_state, 'provisional', 'Fal final comes from the capture job, not the vendor quote')
+  assert.equal(await settlements(holdId), 0, 'no settlement row until capture books the Fal bill')
+  await settleFalJob({ requestId: holdId, ok: true })
+  assert.equal(await balance(uid), 760, 'duplicate result is a no-op')
+  assert.deepEqual(
+    (await listMediaAttempts(holdId)).map((a) => [a.vendor, a.status]),
+    [
+      ['higgsfield', 'failed'],
+      ['fal', 'succeeded'],
+    ]
+  )
 }
 
 // --- Both vendors return: attempt 1 failed after accept, attempt 2 took over. ---

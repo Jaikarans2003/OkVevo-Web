@@ -4,6 +4,7 @@
 #   ./scripts/ops-billing-finish.sh
 #   ./scripts/ops-billing-finish.sh --project okvevo-testing --origin https://okvevo-web--okvevo-testing.us-central1.hosted.app
 #   ./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com
+#   --infra-only: timers + capture job only (no App Hosting deploy, no secrets file). Rebuilds production.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SECRETS="$ROOT/.ops-billing-secrets.env"
@@ -13,6 +14,7 @@ PROJECT="okvevo-testing"
 ORIGIN="https://okvevo-web--okvevo-testing.us-central1.hosted.app"
 LOCATION="us-central1"
 BACKEND="okvevo-web"
+INFRA_ONLY=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -33,8 +35,12 @@ while [[ $# -gt 0 ]]; do
       BACKEND="${2:?--backend needs a value}"
       shift 2
       ;;
+    --infra-only)
+      INFRA_ONLY=1
+      shift
+      ;;
     -h|--help)
-      sed -n '2,7p' "$0"
+      sed -n '2,8p' "$0"
       exit 0
       ;;
     *)
@@ -44,14 +50,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -f "$SECRETS" ]]; then
-  echo "Missing $SECRETS — abort"
-  exit 1
+if (( ! INFRA_ONLY )); then
+  if [[ ! -f "$SECRETS" ]]; then
+    echo "Missing $SECRETS — abort"
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  source "$SECRETS"
+  : "${CRON_SECRET:?}"
+  : "${RAZORPAY_WEBHOOK_SECRET:?}"
 fi
-# shellcheck disable=SC1090
-source "$SECRETS"
-: "${CRON_SECRET:?}"
-: "${RAZORPAY_WEBHOOK_SECRET:?}"
 # Never xtrace Authorization headers (prior leak came from echoed gcloud argv).
 set +x
 # After Secret Manager upsert, reload for scheduler headers; never print the value.
@@ -65,138 +73,98 @@ reload_cron_secret() {
 
 gcloud config set project "$PROJECT"
 
-echo "==> App Hosting backend ($BACKEND on $PROJECT)"
-firebase apphosting:backends:get "$BACKEND" --project "$PROJECT"
+if (( INFRA_ONLY )); then
+  CRON_SECRET=""
+  reload_cron_secret
+  : "${CRON_SECRET:?CRON_SECRET missing in Secret Manager}"
+else
+  echo "==> App Hosting backend ($BACKEND on $PROJECT)"
+  firebase apphosting:backends:get "$BACKEND" --project "$PROJECT"
 
-echo "==> Firestore rules + indexes"
-firebase deploy --only firestore:rules,firestore:indexes --project "$PROJECT" --non-interactive
+  echo "==> Firestore rules + indexes"
+  firebase deploy --only firestore:rules,firestore:indexes --project "$PROJECT" --non-interactive
 
-echo "==> Secret Manager: CRON_SECRET + RAZORPAY_WEBHOOK_SECRET (--force = non-interactive)"
-printf '%s' "$CRON_SECRET" | firebase apphosting:secrets:set CRON_SECRET --project "$PROJECT" --data-file - --force --non-interactive
-printf '%s' "$RAZORPAY_WEBHOOK_SECRET" | firebase apphosting:secrets:set RAZORPAY_WEBHOOK_SECRET --project "$PROJECT" --data-file - --force --non-interactive
-reload_cron_secret
+  echo "==> Secret Manager: CRON_SECRET + RAZORPAY_WEBHOOK_SECRET (--force = non-interactive)"
+  printf '%s' "$CRON_SECRET" | firebase apphosting:secrets:set CRON_SECRET --project "$PROJECT" --data-file - --force --non-interactive
+  printf '%s' "$RAZORPAY_WEBHOOK_SECRET" | firebase apphosting:secrets:set RAZORPAY_WEBHOOK_SECRET --project "$PROJECT" --data-file - --force --non-interactive
+  reload_cron_secret
 
-echo "==> Grant App Hosting backend access to secrets (idempotent)"
-firebase apphosting:secrets:grantaccess CRON_SECRET,RAZORPAY_WEBHOOK_SECRET --backend "$BACKEND" --project "$PROJECT" --non-interactive || true
+  echo "==> Grant App Hosting backend access to secrets (idempotent)"
+  firebase apphosting:secrets:grantaccess CRON_SECRET,RAZORPAY_WEBHOOK_SECRET --backend "$BACKEND" --project "$PROJECT" --non-interactive || true
 
-# Ops alerts: HIGH conditions write an opsAlerts record plus a structured
-# log line. Cloud Monitoring emails that line. No chat integration to provision.
+  # Ops alerts: HIGH conditions write an opsAlerts record plus a structured
+  # log line. Cloud Monitoring emails that line. No chat integration to provision.
 
-echo "==> Local-source App Hosting deploy (backend has no connected GitHub repo)"
-firebase deploy --only apphosting --project "$PROJECT" --force --non-interactive
+  echo "==> Local-source App Hosting deploy (backend has no connected GitHub repo)"
+  firebase deploy --only apphosting --project "$PROJECT" --force --non-interactive
+fi
 
 echo "==> Enable Cloud Scheduler API"
 gcloud services enable cloudscheduler.googleapis.com --project="$PROJECT"
 
-URI="${ORIGIN}/api/cron/allocation-refresh"
-if gcloud scheduler jobs describe okvevo-allocation-refresh --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Update scheduler job okvevo-allocation-refresh"
-  gcloud scheduler jobs update http okvevo-allocation-refresh \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="10 0 * * *" --time-zone="Etc/UTC" \
-    --uri="$URI" --http-method=POST \
-    --update-headers="Authorization=Bearer ${CRON_SECRET}"
-else
-  echo "==> Create scheduler job okvevo-allocation-refresh"
-  gcloud scheduler jobs create http okvevo-allocation-refresh \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="10 0 * * *" --time-zone="Etc/UTC" \
-    --uri="$URI" --http-method=POST \
-    --headers="Authorization=Bearer ${CRON_SECRET}"
-fi
-# Drop legacy name if present (Scheduler has no rename).
-if gcloud scheduler jobs describe nia-allocation-refresh --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Delete legacy scheduler job nia-allocation-refresh"
-  gcloud scheduler jobs delete nia-allocation-refresh \
-    --project="$PROJECT" --location="$LOCATION" --quiet
-fi
+# Every HTTP timer: same retry policy, Authorization from CRON_SECRET.
+# Scheduler has no rename: a legacy name is paused, the new job created and
+# then the legacy deleted, so both are never enabled. Failure resumes legacy.
+upsert_cron() {
+  local name=$1 schedule=$2 path=$3 deadline=$4 legacy=${5:-}
+  local where=(--project="$PROJECT" --location="$LOCATION")
+  local args=("${where[@]}" --schedule="$schedule" --time-zone="Etc/UTC"
+    --uri="${ORIGIN}/api/cron/${path}" --http-method=POST --attempt-deadline="$deadline"
+    --min-backoff=5s --max-backoff=3600s --max-doublings=5 --max-retry-duration=0s)
+  local had_legacy=0
+  if [[ -n "$legacy" ]] && gcloud scheduler jobs describe "$legacy" "${where[@]}" >/dev/null 2>&1; then
+    had_legacy=1
+    echo "==> Pause legacy scheduler job $legacy"
+    gcloud scheduler jobs pause "$legacy" "${where[@]}" --quiet
+  fi
+  local ok=1
+  if gcloud scheduler jobs describe "$name" "${where[@]}" >/dev/null 2>&1; then
+    echo "==> Update scheduler job $name"
+    gcloud scheduler jobs update http "$name" "${args[@]}" \
+      --update-headers="Authorization=Bearer ${CRON_SECRET}" >/dev/null || ok=0
+  else
+    echo "==> Create scheduler job $name"
+    gcloud scheduler jobs create http "$name" "${args[@]}" \
+      --headers="Authorization=Bearer ${CRON_SECRET}" >/dev/null || ok=0
+  fi
+  if (( ! ok )); then
+    (( had_legacy )) && gcloud scheduler jobs resume "$legacy" "${where[@]}" --quiet
+    echo "STOP: $name failed; legacy $legacy resumed" >&2
+    exit 1
+  fi
+  if (( had_legacy )); then
+    echo "==> Delete legacy scheduler job $legacy"
+    gcloud scheduler jobs delete "$legacy" "${where[@]}" --quiet
+  fi
+}
 
-FX_URI="${ORIGIN}/api/cron/fx-drift"
-if gcloud scheduler jobs describe nia-fx-drift --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Update scheduler job nia-fx-drift"
-  gcloud scheduler jobs update http nia-fx-drift \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="0 9 * * 1" --time-zone="Etc/UTC" \
-    --uri="$FX_URI" --http-method=POST \
-    --update-headers="Authorization=Bearer ${CRON_SECRET}"
-else
-  echo "==> Create scheduler job nia-fx-drift"
-  gcloud scheduler jobs create http nia-fx-drift \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="0 9 * * 1" --time-zone="Etc/UTC" \
-    --uri="$FX_URI" --http-method=POST \
-    --headers="Authorization=Bearer ${CRON_SECRET}"
-fi
-
+upsert_cron okvevo-allocation-refresh "10 0 * * *" allocation-refresh 180s nia-allocation-refresh
+upsert_cron okvevo-release-expired-holds "*/5 * * * *" release-expired-holds 180s
+upsert_cron okvevo-fx-drift "0 9 * * 1" fx-drift 180s nia-fx-drift
 # Price drift + abandoned submitted holds + rollup, every 12h. A daily cron
 # cannot be absence-alerted: Cloud Monitoring rejects windows over 23h30m, and
 # a 24h series false-alarms inside that cap. 00:20 and 12:20 UTC. Margin is
 # estimated from the rate card (deterministic mode, ADR-001): the Fal key has
 # no billing read access, so there is no FAL_BILLING_KEY anywhere.
-FAL_URI="${ORIGIN}/api/cron/fal-drift"
-if gcloud scheduler jobs describe nia-fal-drift --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Update scheduler job nia-fal-drift"
-  gcloud scheduler jobs update http nia-fal-drift \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="20 */12 * * *" --time-zone="Etc/UTC" \
-    --uri="$FAL_URI" --http-method=POST \
-    --update-headers="Authorization=Bearer ${CRON_SECRET}"
-else
-  echo "==> Create scheduler job nia-fal-drift"
-  gcloud scheduler jobs create http nia-fal-drift \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="20 */12 * * *" --time-zone="Etc/UTC" \
-    --uri="$FAL_URI" --http-method=POST \
-    --headers="Authorization=Bearer ${CRON_SECRET}"
+upsert_cron okvevo-media-cost-drift "20 */12 * * *" fal-drift 180s nia-fal-drift
+# Backup dispatcher: settle/fail/cancel dispatch in the request; this only
+# starts holds those events missed.
+upsert_cron okvevo-media-dispatch "* * * * *" fal-dispatch 180s nia-fal-dispatch
+upsert_cron okvevo-media-catalog-sync "0 * * * *" media-catalog-sync 320s
+upsert_cron okvevo-media-price-sync "*/10 * * * *" media-price-sync 320s
+upsert_cron okvevo-media-sweeper "*/10 * * * *" media-sweeper 320s
+upsert_cron okvevo-media-reconcile "30 1 * * *" media-reconcile 320s
+
+# Capture job + its timer (okvevo-media-capture), bucket lifecycle, storage
+# rules and monitoring live in drama-infra.sh.
+"$ROOT/scripts/drama-infra.sh" --project "$PROJECT" --origin "$ORIGIN" --location "$LOCATION" --apply
+
+if (( INFRA_ONLY )); then
+  echo "==> Done (--infra-only). Check: python3 scripts/ops-parity-check.py"
+  exit 0
 fi
 
-# Fal billing-events capture (Cloud Run Job nia-fal-capture). Schedule only —
-# image/SA live in scripts/drama-infra.sh. Poll */10 (G3 lag p95 ≈ 25m; media gives up at 60m).
-if gcloud scheduler jobs describe nia-fal-capture --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Update scheduler job nia-fal-capture (*/10)"
-  gcloud scheduler jobs update http nia-fal-capture \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="*/10 * * * *" --time-zone="Etc/UTC"
-else
-  echo "==> nia-fal-capture scheduler missing — run scripts/drama-infra.sh apply first"
-fi
-
-# Release expired chat/Tavily holds (Supabase cutover). Every 5 minutes.
-HOLDS_URI="${ORIGIN}/api/cron/release-expired-holds"
-if gcloud scheduler jobs describe okvevo-release-expired-holds --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Update scheduler job okvevo-release-expired-holds"
-  gcloud scheduler jobs update http okvevo-release-expired-holds \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="*/5 * * * *" --time-zone="Etc/UTC" \
-    --uri="$HOLDS_URI" --http-method=POST \
-    --update-headers="Authorization=Bearer ${CRON_SECRET}"
-else
-  echo "==> Create scheduler job okvevo-release-expired-holds"
-  gcloud scheduler jobs create http okvevo-release-expired-holds \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="*/5 * * * *" --time-zone="Etc/UTC" \
-    --uri="$HOLDS_URI" --http-method=POST \
-    --headers="Authorization=Bearer ${CRON_SECRET}"
-fi
-
-# Backup dispatcher for per-user Fal queue. Settle/fail/cancel dispatch in
-# the request; this minute job only starts holds those events missed.
-DISPATCH_URI="${ORIGIN}/api/cron/fal-dispatch"
-if gcloud scheduler jobs describe nia-fal-dispatch --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
-  echo "==> Update scheduler job nia-fal-dispatch"
-  gcloud scheduler jobs update http nia-fal-dispatch \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="* * * * *" --time-zone="Etc/UTC" \
-    --uri="$DISPATCH_URI" --http-method=POST \
-    --update-headers="Authorization=Bearer ${CRON_SECRET}"
-else
-  echo "==> Create scheduler job nia-fal-dispatch"
-  gcloud scheduler jobs create http nia-fal-dispatch \
-    --project="$PROJECT" --location="$LOCATION" \
-    --schedule="* * * * *" --time-zone="Etc/UTC" \
-    --uri="$DISPATCH_URI" --http-method=POST \
-    --headers="Authorization=Bearer ${CRON_SECRET}"
-fi
+URI="${ORIGIN}/api/cron/allocation-refresh"
 
 echo "==> Wait for users planStatus + nextAllocationDate composite index READY"
 for i in $(seq 1 90); do
