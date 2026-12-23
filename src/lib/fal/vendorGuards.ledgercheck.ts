@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 process.env.OKVEVO_ENV ??= 'local'
 process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 process.env.FIRESTORE_EMULATOR_HOST ??= 'localhost:0'
-process.env.FAL_KEY = 'fal-ledgercheck-key'
+process.env.FAL_KEY ??= 'ledgercheck-key'
 process.env.HF_API_KEY_ID = 'hf-id'
 process.env.HF_API_KEY_SECRET = 'hf-secret'
 process.env.CRON_SECRET = 'cron-ledgercheck'
@@ -23,7 +23,7 @@ const { insertMediaJobRunning } = await import('@/lib/media/jobs')
 const sweeper = await import('@/app/api/cron/media-sweeper/route')
 const falDrift = await import('@/app/api/cron/fal-drift/route')
 
-const FAL_AUTH = 'Key fal-ledgercheck-key'
+const FAL_AUTH = `Key ${process.env.FAL_KEY}`
 const HF_AUTH = 'Key hf-id:hf-secret'
 type Call = { url: string; method: string; auth: string }
 const calls: Call[] = []
