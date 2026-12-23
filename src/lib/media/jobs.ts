@@ -72,7 +72,7 @@ export async function insertMediaJobRunning(opts: {
       ${opts.heldCredits ?? null},
       ${opts.vendor},
       ${opts.vendorRequestId},
-      ${payload ? JSON.stringify(payload) : null}::jsonb,
+      ${payload ? sql.json(payload as never) : null},
       ${q?.vendorCostUsd ?? null},
       ${q?.priceCredits ?? null},
       ${q?.costRowId ?? null}::uuid,

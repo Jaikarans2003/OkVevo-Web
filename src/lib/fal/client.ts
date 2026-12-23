@@ -312,7 +312,21 @@ export async function submitFalQueue(
   };
 }
 
+/** Fal's key goes only to fal.run / fal.ai or their subdomains (parsed hostname). */
+function assertFalHost(url: string): void {
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = '';
+  }
+  if (!['fal.run', 'fal.ai'].some((d) => host === d || host.endsWith(`.${d}`))) {
+    throw new Error('refusing to send the fal key to a non-fal address');
+  }
+}
+
 export async function falQueueGet(url: string): Promise<{ status: number; json: unknown }> {
+  assertFalHost(url);
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
   const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store' });
@@ -321,6 +335,7 @@ export async function falQueueGet(url: string): Promise<{ status: number; json: 
 }
 
 export async function falQueueCancel(url: string): Promise<number> {
+  assertFalHost(url);
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
   const res = await fetch(url, { method: 'PUT', headers: falHeaders(key) });

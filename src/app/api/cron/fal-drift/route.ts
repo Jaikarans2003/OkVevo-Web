@@ -16,6 +16,7 @@ import { estimateHistoricalCost, falQueueGet } from '@/lib/fal/client';
 import { sweepStuckDispatching, sweepSubmittedJob } from '@/lib/fal/handleQueue';
 import { falSchemaUrl, PINNED_SCHEMAS, schemaDrift } from '@/lib/fal/falSchema';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
+import type { PriceSnapshot } from '@/lib/fal/priceGate';
 import { findLedgerMismatches } from '@/lib/billing/ledgerInvariant';
 import { alertLogLine, sendOpsAlert, utcDay, type AlertSeverity } from '@/lib/ops/alert';
 import { alertStore, setOpsAlert } from '@/lib/ops/alertStore';
@@ -72,6 +73,8 @@ export async function POST(request: NextRequest) {
   for (const row of submittedRows) {
     const id = row.id as string;
     const data = gatewayJobRowToData(row as Record<string, unknown>);
+    // Higgsfield jobs are polled by the media sweeper with Higgsfield's key.
+    if ((data?.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor === 'higgsfield') continue;
     const created = (data?.createdAt as Date | undefined)?.getTime() ?? nowMs;
     const dispatchedAtMs = (data?.dispatchedAt as Date | undefined)?.getTime() ?? null;
     if (

@@ -893,7 +893,8 @@ export async function readGatewayJob(
     falResponseUrl: typeof data.falResponseUrl === 'string' ? data.falResponseUrl : undefined,
     falCancelUrl: typeof data.falCancelUrl === 'string' ? data.falCancelUrl : undefined,
     holdId: typeof data.holdId === 'string' ? data.holdId : undefined,
-    payload: data.payload,
+    // SQL NULL = no result saved yet; callers then ask the vendor.
+    payload: data.payload ?? undefined,
     character: typeof data.character === 'string' ? data.character : undefined,
     project: typeof data.project === 'string' ? data.project : undefined,
     consentAt: typeof data.consentAt === 'string' ? data.consentAt : undefined,
