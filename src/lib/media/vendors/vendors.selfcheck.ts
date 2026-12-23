@@ -8,9 +8,9 @@ import { vendorBranchLines } from '../../../../scripts/check-vendor-names.mjs'
 
 import { mediaVendor, vendorOfSnapshot, vendors } from './index'
 
-process.env.FAL_KEY = 'test-fal-key'
-process.env.HF_API_KEY_ID = 'test-id'
-process.env.HF_API_KEY_SECRET = 'test-secret'
+process.env.FAL_KEY ??= 'selfcheck-key'
+process.env.HF_API_KEY_ID ??= 'selfcheck-id'
+process.env.HF_API_KEY_SECRET ??= 'selfcheck-secret'
 
 const METHODS = ['listModels', 'estimateCost', 'submit', 'getResult', 'cancel', 'cancelAndConfirm', 'readWebhook'] as const
 for (const [name, v] of Object.entries(vendors)) {
