@@ -65,7 +65,7 @@ import {
   resolveUploadRefs,
 } from '@/lib/fal/mediaResolve';
 import { persistSoulCharacter, soulCharacterDenied } from '@/lib/media/soulCharacters';
-import { cancelHiggsfield, higgsfieldStatus } from '@/lib/media/higgsfieldClient';
+import { vendorOfSnapshot, vendors, type Vendor } from '@/lib/media/vendors';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
 import { parseFalQueuePath } from '@/lib/fal/queuePath';
 import { applyFalSafetyOff } from '@/lib/fal/safety';
@@ -266,9 +266,9 @@ export async function settleFalJob(opts: {
   const mediaQuote = (job.priceSnapshot as PriceSnapshot | undefined)?.media;
   try {
     if (mediaQuote) {
-      // Fal: provisional charge = hold; the capture job books the final from
-      // billing-events. Higgsfield: its live quote is final now.
-      const final = mediaQuote.vendor === 'higgsfield';
+      // Vendors billing later (fal): provisional charge = hold; the capture job
+      // books the final from billing-events. Otherwise the live quote is final now.
+      const final = vendors[mediaQuote.vendor].quoteIsFinal;
       if (final) actual = Math.min(mediaQuote.priceCredits, job.estimatedCredits);
       await reconcileCredits({
         requestId,
@@ -525,30 +525,18 @@ async function alertFal(condition: string, id: string, text: string) {
   }
 }
 
-function jobVendor(job: { priceSnapshot?: unknown }): 'fal' | 'higgsfield' {
-  return (job.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor === 'higgsfield' ? 'higgsfield' : 'fal';
+function jobVendor(job: { priceSnapshot?: unknown }) {
+  return vendors[vendorOfSnapshot(job.priceSnapshot)];
 }
-
-const HF_FAILED = new Set(['failed', 'nsfw', 'canceled']);
 
 /** A cancel ack only means "requested". Release once the vendor reports a terminal failure. */
 async function cancelAtVendor(
   holdId: string,
-  vendor: 'fal' | 'higgsfield',
+  vendor: Vendor,
   cancelUrl: string,
   statusUrl: string
 ): Promise<boolean> {
-  if (vendor === 'higgsfield') {
-    await cancelHiggsfield(cancelUrl);
-    if (!statusUrl) return false;
-    const st = await higgsfieldStatus(statusUrl);
-    if (!HF_FAILED.has(String(st?.status ?? '').toLowerCase())) return false;
-  } else {
-    await falQueueCancel(cancelUrl);
-    if (!statusUrl) return false;
-    const { json } = await falQueueGet(statusUrl);
-    if (falOutcome(json) !== 'failed') return false;
-  }
+  if (!(await vendors[vendor].cancelAndConfirm(cancelUrl, statusUrl))) return false;
   await settleFalJob({ requestId: holdId, ok: false, userCancel: true });
   return (await readGatewayJob(holdId))?.status === 'released';
 }
@@ -1290,12 +1278,12 @@ export async function handleStatus(uid: string, requestId: string): Promise<Resp
     return NextResponse.json(withSlot({ ...SETTLED_STATUS_BODY }, { ...slot, state: 'done', queuePosition: 0 }));
   }
 
-  if (jobVendor(job) === 'higgsfield') {
+  const vendor = jobVendor(job);
+  if (!vendor.falQueue) {
     const slot = await slotView(uid, job.holdId || job.id);
-    // Charged but no result saved: ask Higgsfield's own status address.
+    // Charged but no result saved: ask the vendor's own status address.
     if (job.status === 'settled' && job.falStatusUrl) {
-      const st = await higgsfieldStatus(job.falStatusUrl);
-      if (String(st?.status ?? '').toLowerCase() === 'completed') {
+      if ((await vendor.getResult(job.falStatusUrl)).state === 'success') {
         return NextResponse.json(withSlot({ ...SETTLED_STATUS_BODY }, { ...slot, state: 'done', queuePosition: 0 }));
       }
     }
@@ -1366,12 +1354,13 @@ export async function handleResponse(uid: string, requestId: string): Promise<Re
   if (job.payload !== undefined) {
     return NextResponse.json(job.payload);
   }
-  if (jobVendor(job) === 'higgsfield') {
+  const vendor = jobVendor(job);
+  if (!vendor.falQueue) {
     const url = job.falResponseUrl || job.falStatusUrl;
     if (!url) return jsonError(502, 'missing status url');
-    const st = await higgsfieldStatus(url);
-    if (String(st?.status ?? '').toLowerCase() !== 'completed') return jsonError(400, 'still in progress');
-    return NextResponse.json(st!.json);
+    const r = await vendor.getResult(url);
+    if (r.state !== 'success') return jsonError(400, 'still in progress');
+    return NextResponse.json(r.payload);
   }
   if (!job.falResponseUrl) return jsonError(502, 'missing Fal response url');
   const { status, json } = await falQueueGet(job.falResponseUrl);
@@ -1394,7 +1383,7 @@ export async function handleCancel(uid: string, requestId: string): Promise<Resp
     return NextResponse.json({ ok: true, state: 'running' });
   }
   if (result.kind === 'cancel_remote') {
-    const done = await cancelAtVendor(job.id, jobVendor(job), result.cancelUrl, result.statusUrl);
+    const done = await cancelAtVendor(job.id, jobVendor(job).name, result.cancelUrl, result.statusUrl);
     return NextResponse.json({ ok: true, state: done ? 'done' : 'running' });
   }
   if (job.status === 'released') return jsonError(RELEASED_STATUS.http, RELEASED_STATUS.message);

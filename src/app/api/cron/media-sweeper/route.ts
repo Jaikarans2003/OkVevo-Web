@@ -6,15 +6,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { env } from '@/config/env'
-import { falQueueGet } from '@/lib/fal/client'
 import { settleFalJob } from '@/lib/fal/handleQueue'
 import { sql } from '@/lib/db/client'
-import { higgsfieldStatus } from '@/lib/media/higgsfieldClient'
 import {
   claimMediaJobFinalizing,
   finishMediaJob,
   listStaleOpenMediaJobs,
 } from '@/lib/media/jobs'
+import { mediaVendor } from '@/lib/media/vendors'
 
 export const runtime = 'nodejs'
 
@@ -63,46 +62,24 @@ export async function POST(request: NextRequest) {
       continue
     }
 
+    const vendor = mediaVendor(job.vendor ?? '')
+    if (!vendor) {
+      await rollbackRunning(job.id)
+      skipped += 1
+      continue
+    }
+
     try {
-      let ok = false
-      let terminal = false
-      let payload: unknown
-
-      if (job.vendor === 'fal') {
-        const res = await falQueueGet(statusUrl)
-        payload = res.json
-        const st = res.json as { status?: string; response_url?: string } | null
-        const falStatus = String(st?.status ?? '').toUpperCase()
-        ok = falStatus === 'COMPLETED' || falStatus === 'OK'
-        terminal = ok || falStatus === 'FAILED' || falStatus === 'ERROR'
-        // The status reply has no file; the result lives at response_url.
-        if (ok) {
-          if (!st?.response_url) throw new Error('fal status has no response_url')
-          const got = await falQueueGet(st.response_url)
-          if (got.status < 200 || got.status >= 300) throw new Error(`fal response ${got.status}`)
-          payload = got.json
-        }
-      } else if (job.vendor === 'higgsfield') {
-        const st = await higgsfieldStatus(statusUrl)
-        payload = st?.json
-        const status = String(st?.status ?? '').toLowerCase()
-        ok = status === 'completed'
-        terminal =
-          ok || status === 'failed' || status === 'nsfw' || status === 'canceled'
-      } else {
+      const { state, payload } = await vendor.getResult(statusUrl)
+      if (state === 'pending') {
         await rollbackRunning(job.id)
         skipped += 1
         continue
       }
-
-      if (!terminal) {
-        await rollbackRunning(job.id)
-        skipped += 1
-        continue
-      }
+      const ok = state === 'success'
 
       // Fal webhook/settle keys on vendor request id (alias). HF stamps hold as media_jobs.id.
-      const settleId = job.vendor === 'higgsfield' ? job.id : job.vendor_request_id
+      const settleId = vendor.settleKey === 'hold' ? job.id : job.vendor_request_id
       const outcome = await settleFalJob({
         requestId: settleId,
         ok,

@@ -31,19 +31,15 @@ import {
   saveMediaSyncCheckpoint,
   type SyncLeaseRow,
 } from './syncLease'
-import { BOOTSTRAP_FAL_ENDPOINTS } from './bootstrapFalEndpoints'
-import {
-  listFalCommercialCatalog,
-  type FalDiscoveredEndpoint,
-  type FalOtherEndpoint,
-} from './falDiscover'
+import type { FalDiscoveredEndpoint } from './falDiscover'
 import { higgsfieldConfigured } from './higgsfieldClient'
-import { higgsfieldReferenceCost, loadHiggsfieldMap, type HiggsfieldMapEntry } from './higgsfieldMap'
+import { higgsfieldReferenceCost, type HiggsfieldMapEntry } from './higgsfieldMap'
 import { liveRouteCost, referenceArgs, resolveMediaPrice, type RoutePrice } from './mediaPrice'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
 } from './vendorNames'
+import { vendors } from './vendors'
 
 /** Endpoints priced per cron claim (App Hosting ~60s budget + 429 backoff). */
 export const FAL_SYNC_CHUNK = Number(process.env.FAL_SYNC_CHUNK_OVERRIDE || 40) || 40
@@ -408,34 +404,6 @@ async function hideExistingFal(endpoint: string, reason: string): Promise<void> 
   `
 }
 
-async function falEndpointList(): Promise<{
-  visual: FalDiscoveredEndpoint[]
-  other: FalOtherEndpoint[]
-}> {
-  const listed = await listFalCommercialCatalog()
-  if (listed.visual.length > 0) return listed
-  // Fallback seed if discovery fails (rate limit / key).
-  return {
-    visual: BOOTSTRAP_FAL_ENDPOINTS.map((endpointId) => ({
-      endpointId,
-      category: '',
-      type: /video|veo|pixverse|kling|seedance|ltx/i.test(endpointId)
-        ? ('video' as const)
-        : ('image' as const),
-      displayName: endpointId,
-      description: '',
-      releasedAt: null,
-      groupKey: null,
-      groupLabel: null,
-      tags: [],
-      highlighted: false,
-      deprecated: false,
-      licenseType: 'commercial',
-    })),
-    other: [],
-  }
-}
-
 /**
  * Fal backups for Higgsfield models (same model, version, tier and mode; Fal prices them per
  * request). Fal groups them with other Kling endpoints, so selectCatalog would drop them as superseded.
@@ -497,7 +465,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         endpoints && endpoints.length > 0 && endpoints.length <= DEFAULT_MAX_MODELS
       if (!curated) {
         const policy = await loadCatalogPolicy()
-        const discovered = await falEndpointList()
+        const discovered = await vendors.fal.listModels()
         const makerSet = new Set(policy.makers)
         const makerSignals = (ep: {
           endpointId: string
@@ -669,7 +637,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
     }
 
     if (cp.phase === 'hf') {
-      const hf = loadHiggsfieldMap()
+      const hf = await vendors.higgsfield.listModels()
       await saveMediaSyncCheckpoint({ phase: 'hf', pending: hf.length, i: 0 })
       if (higgsfieldConfigured()) {
         for (let i = 0; i < hf.length; i++) {

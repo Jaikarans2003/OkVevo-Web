@@ -7,32 +7,12 @@
 import { sql } from '@/lib/db/client'
 import { withTx } from '@/lib/db/tx'
 import { insertJob, lockJob, updateJob } from '@/lib/db/wallet'
-import { classifyFalSubmitError, falQueueCancel, submitFalQueue } from '@/lib/fal/client'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
-import { applyFalSafetyOff } from '@/lib/fal/safety'
 
 import { classifyVendorFailure } from './fallback'
-import { cancelHiggsfield, submitHiggsfield } from './higgsfieldClient'
 import { mediaQuoteSnapshot, type MediaQuoteResult } from './quote'
 import { recordRouteFailure, recordRouteSuccess } from './router'
-
-export type Vendor = 'fal' | 'higgsfield'
-
-export type VendorSubmitOk = {
-  ok: true
-  requestId: string
-  statusUrl: string
-  responseUrl: string
-  cancelUrl: string
-}
-
-export type VendorSubmitFail = {
-  ok: false
-  status: number | null
-  /** Sent but no clear answer: the vendor may still run it. */
-  ambiguous?: boolean
-  message: string
-}
+import { vendors, type Vendor, type VendorSubmitFail, type VendorSubmitOk } from './vendors'
 
 export type VendorSubmitters = {
   submit(
@@ -45,32 +25,8 @@ export type VendorSubmitters = {
 }
 
 export const defaultSubmitters: VendorSubmitters = {
-  async submit(vendor, vendorModelId, args) {
-    if (vendor === 'higgsfield') return submitHiggsfield(vendorModelId, args)
-    try {
-      const r = await submitFalQueue(vendorModelId, args)
-      return {
-        ok: true,
-        requestId: r.request_id,
-        statusUrl: r.status_url,
-        responseUrl: r.response_url,
-        cancelUrl: r.cancel_url,
-      }
-    } catch (err) {
-      const f = classifyFalSubmitError(err)
-      return {
-        ok: false,
-        status: f.status || null,
-        ambiguous: f.kind === 'ambiguous',
-        message: err instanceof Error ? err.message : 'fal submit failed',
-      }
-    }
-  },
-  async cancel(vendor, cancelUrl) {
-    if (!cancelUrl) return
-    if (vendor === 'fal') await falQueueCancel(cancelUrl)
-    else await cancelHiggsfield(cancelUrl)
-  },
+  submit: (vendor, vendorModelId, args) => vendors[vendor].submit(vendorModelId, args),
+  cancel: (vendor, cancelUrl) => vendors[vendor].cancel(cancelUrl),
 }
 
 export type AttemptRow = {
@@ -102,7 +58,7 @@ export function isModerationFailure(detail: unknown): boolean {
 export async function planMediaAttempts(holdId: string, runId: string, quote: MediaQuoteResult): Promise<void> {
   for (const [i, c] of quote.candidates.entries()) {
     const n = i + 1
-    const args = c.vendor === 'fal' ? applyFalSafetyOff(c.vendorModelId, c.args) : c.args
+    const args = vendors[c.vendor].prepareArgs(c.vendorModelId, c.args)
     await sql`
       insert into public.media_job_attempts (
         hold_id, attempt_n, run_id, idempotency_key, vendor, vendor_model_id, args, price_snapshot

@@ -4,12 +4,10 @@
  * tier, and scale. Stored costs are one reference job: 1 image or 5 s video.
  */
 import { sql } from '@/lib/db/client'
-import { estimateFalItems } from '@/lib/fal/client'
 
-import { estimateHiggsfield } from './higgsfieldClient'
-import { tokenHoldUsd } from './tokenHold'
+import { vendors, type Vendor } from './vendors'
 
-export type MediaVendor = 'fal' | 'higgsfield'
+export type MediaVendor = Vendor
 export type CostSource = 'live' | 'api' | 'manual' | 'manual_estimate'
 
 export type LiveCost = { costUsd: number; listUsd: number }
@@ -77,19 +75,13 @@ export async function liveRouteCost(
   vendorModelId: string,
   args: Record<string, unknown>
 ): Promise<LiveCost | null> {
-  const tokenHold = vendor === 'fal' ? tokenHoldUsd(vendorModelId, args) : null
+  const tokenHold = vendors[vendor].holdUsd(vendorModelId, args)
   if (tokenHold != null) return { costUsd: tokenHold, listUsd: tokenHold }
   const key = `${vendor}|${vendorModelId}|${JSON.stringify(args)}`
   const hit = liveCache.get(key)
   if (hit && Date.now() - hit.at < LIVE_TTL_MS) return hit.value
-  let value: LiveCost | null = null
-  if (vendor === 'fal') {
-    const [est] = await estimateFalItems([{ endpoint: vendorModelId, input: args }])
-    value = est ? { costUsd: est.costUsd, listUsd: est.listUsd } : null
-  } else {
-    const est = await estimateHiggsfield(vendorModelId, args)
-    value = est && est.usd > 0 ? { costUsd: est.usd, listUsd: est.usd } : null
-  }
+  const [est] = await vendors[vendor].estimateCost([{ model: vendorModelId, args }])
+  const value = est ? { costUsd: est.costUsd, listUsd: est.listUsd } : null
   liveCache.set(key, { at: Date.now(), value })
   return value
 }

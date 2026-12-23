@@ -7,7 +7,6 @@
  * re-estimates that model; billing never trusts the date.
  */
 import { sql } from '@/lib/db/client'
-import { estimateFalItems } from '@/lib/fal/client'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 
@@ -15,6 +14,7 @@ import { higgsfieldConfigured } from './higgsfieldClient'
 import { findHiggsfieldEntry, higgsfieldReferenceCost } from './higgsfieldMap'
 import { referenceArgs, tierKeyFor, TIER_AUDIO_KEYS, TIER_STRING_KEYS, type MediaVendor } from './mediaPrice'
 import { claimMediaSyncLease, releaseMediaSyncLease, saveMediaSyncCheckpoint } from './syncLease'
+import { vendors } from './vendors'
 
 export const PRICE_SYNC_LEASE_ID = 'price'
 const BATCH = 20
@@ -212,9 +212,8 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
     const total = routes.length
     let cursor = total ? (cp.cursor ?? 0) % total : 0
     let done = 0
-    while (done < total && Date.now() - started < DEADLINE_MS) {
-      const chunk = Array.from({ length: Math.min(10, total - done) }, (_, k) => routes[(cursor + k) % total]!)
-      const fal = chunk.filter((r) => r.vendor === 'fal')
+    type Route = (typeof routes)[number]
+    const priceFal = async (fal: Route[]) => {
       const dims = await Promise.all(fal.map((r) => falTierDims(r.vendor_model_id)))
       const items = fal.flatMap((r, j) =>
         tierInputs(dims[j]!).map((tier) => {
@@ -227,7 +226,7 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
       const unpriced = new Set<string>()
       for (let i = 0; i < items.length; i += BATCH) {
         const batch = items.slice(i, i + BATCH)
-        const estimates = await estimateFalItems(batch.map((b) => ({ endpoint: b.path, input: b.input })))
+        const estimates = await vendors.fal.estimateCost(batch.map((b) => ({ model: b.path, args: b.input })))
         for (const [j, est] of estimates.entries()) {
           if (!est) {
             unpriced.add(batch[j]!.path)
@@ -239,9 +238,16 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
         }
       }
       for (const d of defaultTierCosts(priced.filter((p) => !unpriced.has(p.path)))) tally(await recordCost('fal', d.path, 'default', d.est))
-      if (hfOn) {
-        for (const r of chunk) if (r.vendor === 'higgsfield') await priceHf(r.vendor_model_id)
-      }
+    }
+    const priceChunk: Record<MediaVendor, (rows: Route[]) => Promise<void>> = {
+      fal: priceFal,
+      higgsfield: async (rows) => {
+        if (hfOn) for (const r of rows) await priceHf(r.vendor_model_id)
+      },
+    }
+    while (done < total && Date.now() - started < DEADLINE_MS) {
+      const chunk = Array.from({ length: Math.min(10, total - done) }, (_, k) => routes[(cursor + k) % total]!)
+      for (const [v, price] of Object.entries(priceChunk)) await price(chunk.filter((r) => r.vendor === v))
       cursor = (cursor + chunk.length) % total
       done += chunk.length
     }

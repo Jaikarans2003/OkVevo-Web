@@ -6,7 +6,7 @@ import { QUOTE_TTL_MS } from '@/lib/fal/priceGate'
 import { gatewayIdToken } from '@/lib/gateway/auth'
 import { canAffordCredits } from '@/lib/gateway/debit'
 import { quoteMediaModel } from '@/lib/media/quote'
-import { TOKEN_SPECS } from '@/lib/media/tokenHold'
+import { vendors } from '@/lib/media/vendors'
 import { endCustomerRefFromRequest, orgPublicIdFromRequest } from '@/lib/orgs/orgContext'
 
 export const runtime = 'nodejs'
@@ -69,7 +69,7 @@ export async function POST(request: NextRequest) {
       orgPublicId: orgPublicIdFromRequest(request),
       endCustomerRef: endCustomerRefFromRequest(request),
     }),
-    upTo: quoted.candidates.some((c) => c.vendor === 'fal' && c.vendorModelId in TOKEN_SPECS),
+    upTo: quoted.candidates.some((c) => vendors[c.vendor].chargesUpTo(c.vendorModelId)),
     snapshotId: randomUUID(),
     expiresAt,
     model: quoted.modelId,
