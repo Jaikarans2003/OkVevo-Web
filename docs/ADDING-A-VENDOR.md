@@ -51,7 +51,9 @@ Run `npm run db:types` after it.
 - If it calls back when a job finishes: `src/app/api/webhooks/<name>/route.ts`,
   a copy of `webhooks/higgsfield/route.ts` with the vendor swapped. Without
   webhooks the every-minute timer polls `getResult`; nothing else changes.
-- Its models reach the catalog through `listModels` in the daily catalog sync
-  (`src/lib/media/catalogSync.ts`), or by adding rows to `media_model_routes`.
+- Its models reach the catalog by adding rows to `media_model_routes`. The
+  catalog and price syncs (`src/lib/media/catalogSync.ts`, `priceSync.ts`) call
+  only fal's and Higgsfield's `listModels`; syncing a new vendor's list is an
+  edit there.
 - Before it goes live: run the cheapest model once on staging and check the
   charge in billing history.
