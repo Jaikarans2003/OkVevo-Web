@@ -215,6 +215,7 @@ export async function captureLateBill(o: { jobId: string; costUsd: number }): Pr
   if (!media || !g) return null
   // A $0 bill (or free credits on our vendor account) never makes the user's job free: final at the charge.
   if (!(o.costUsd > 0)) {
+    await captureCreditsOn({ requestId: o.jobId, falUsd: 0, falCredits: g.charged })
     await finalizeMediaCapture({ jobId: o.jobId, runId: g.run_id, credits: g.charged, costUsd: null, kind: 'capture_zero_event' })
     return { skipped: true, kind: 'capture_zero_event', absorbedCredits: 0 }
   }
