@@ -398,7 +398,8 @@ export function adjustedUsd(opts: {
   let usd = unitPrice * qty;
 
   const page = FAL_PAGES[endpoint];
-  if (page) usd *= pageRatio(page, args) ?? 1;
+  const ran = endpoint.startsWith('fal-ai/veo3.1') ? { generate_audio: true, resolution: '720p', ...args } : args;
+  if (page) usd *= pageRatio(page, ran) ?? 1;
 
   if (endpoint.startsWith('fal-ai/nano-banana-pro')) {
     const res = String(args.resolution ?? args.image_size ?? '').toLowerCase();
