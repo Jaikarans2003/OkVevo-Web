@@ -28,7 +28,8 @@ export type VendorSubmitFail = {
   body?: unknown
 }
 
-export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number }
+/** `upTo`: priced from the live unit price, not an exact estimate; the real bill is charged, never above it. */
+export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number; upTo?: true }
 
 export type VendorResult = { state: 'success' | 'failed' | 'pending'; payload: unknown }
 

@@ -105,6 +105,12 @@ const veo = adjustedUsd({
   qty: 8,
 });
 assert.equal(veo, 0.4 * 8 * 0.5);
+// Each Veo 3.1 tier has its own page rates: Fast 0.10/0.15, 4K 0.30/0.35; Lite 720p 0.03/0.05, 1080p 0.05/0.08.
+const veoFast = (args: Record<string, unknown>) => adjustedUsd({ endpoint: 'fal-ai/veo3.1/fast', args, unitPrice: 0.15, qty: 8 });
+assert.ok(Math.abs(veoFast({ generate_audio: false, resolution: '1080p' }) - 0.1 * 8) < 1e-9);
+assert.ok(Math.abs(veoFast({ generate_audio: true, resolution: '4k' }) - 0.35 * 8) < 1e-9);
+const veoLite = adjustedUsd({ endpoint: 'fal-ai/veo3.1/lite', args: { generate_audio: true, resolution: '1080p' }, unitPrice: 0.05, qty: 8 });
+assert.ok(Math.abs(veoLite - 0.08 * 8) < 1e-9);
 
 const submit = parseFalQueuePath(['fal-ai', 'flux-2', 'klein', '9b']);
 assert.deepEqual(submit, { kind: 'submit', endpoint: 'fal-ai/flux-2/klein/9b' });

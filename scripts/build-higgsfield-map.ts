@@ -80,17 +80,39 @@ async function estimate(restPath: string, body: Record<string, unknown>): Promis
   return { status: res.status, json: ((await res.json().catch(() => ({}))) ?? {}) as Record<string, unknown> }
 }
 
-/** Required fields the /estimate validator names, one per round (≤ 8 rounds). */
-async function probeRequired(restPath: string): Promise<{ required: string[]; rejected: string | null }> {
+type Ask = (body: Record<string, unknown>) => Promise<{ status: number; json: Record<string, unknown> }>
+
+const ANY_OF_MEDIA = ['image_url', 'image_urls', 'video_url', 'video_urls']
+
+/**
+ * Required fields the /estimate validator names, one per round (≤ 8 rounds). "Not valid under
+ * any of the given schemas" means one of several media inputs is required: the first the
+ * validator accepts is recorded.
+ */
+export async function probeRequired(
+  restPath: string,
+  ask: Ask = (body) => estimate(restPath, body)
+): Promise<{ required: string[]; rejected: string | null }> {
   const required: string[] = []
   const body: Record<string, unknown> = {}
+  const sampleOf = (field: string) => higgsfieldReferenceBody({ type: 'image', input_schema: { required: [field] } })?.body[field]
   for (let i = 0; i < 8; i++) {
-    const r = await estimate(restPath, body)
+    const r = await ask(body)
     if (r.status === 403) return { required, rejected: String(r.json.detail ?? 'forbidden') }
-    const field = /'([a-z_]+)' is a required property/.exec(String(r.json.detail ?? ''))?.[1]
+    const detail = String(r.json.detail ?? '')
+    if (detail.includes('is not valid under any of the given schemas')) {
+      for (const field of ANY_OF_MEDIA) {
+        if ((await ask({ ...body, [field]: sampleOf(field) })).status === 200) {
+          required.push(field)
+          break
+        }
+      }
+      break
+    }
+    const field = /'([a-z_]+)' is a required property/.exec(detail)?.[1]
     if (!field) break
     required.push(field)
-    const sample = higgsfieldReferenceBody({ type: 'image', input_schema: { required: [field] } })?.body[field]
+    const sample = sampleOf(field)
     if (sample === undefined) break
     body[field] = sample
   }

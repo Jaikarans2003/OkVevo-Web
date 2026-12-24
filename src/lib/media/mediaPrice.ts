@@ -10,7 +10,8 @@ import { vendors, type Vendor } from './vendors'
 export type MediaVendor = Vendor
 export type CostSource = 'live' | 'api' | 'manual' | 'manual_estimate'
 
-export type LiveCost = { costUsd: number; listUsd: number }
+/** `upTo`: from the vendor's live unit price, so the hold is a ceiling and the real bill is charged. */
+export type LiveCost = { costUsd: number; listUsd: number; upTo?: true }
 
 export type RoutePrice = {
   vendor: MediaVendor
@@ -97,7 +98,7 @@ export async function liveRouteCost(
   for (let attempt = 0; attempt < 2; attempt++) {
     const [est] = await vendors[vendor].estimateCost([{ model: vendorModelId, args }])
     if (!est) continue
-    const value = { costUsd: est.costUsd, listUsd: est.listUsd }
+    const value: LiveCost = { costUsd: est.costUsd, listUsd: est.listUsd, ...(est.upTo ? { upTo: true as const } : {}) }
     liveCache.set(key, { at: Date.now(), value })
     return value
   }

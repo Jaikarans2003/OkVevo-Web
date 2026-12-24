@@ -20,6 +20,7 @@ import {
 import { sql } from '../src/lib/db/client';
 import { captureCreditsOn } from '../src/lib/gateway/captureCredits';
 import { finalizeMediaCapture, mediaCaptureInputs } from '../src/lib/media/jobs';
+import { driftExceedsThreshold } from '../src/lib/media/reconcileDrift';
 import { sendOpsAlert } from '../src/lib/ops/alert';
 import { alertStore } from '../src/lib/ops/alertStore';
 
@@ -112,6 +113,9 @@ async function main() {
         costUsd,
         kind: outcome.kind,
       });
+      if (media.quotedUsd != null && driftExceedsThreshold(media.quotedUsd, costUsd)) {
+        await alert('media-cost-drift', row.id, `${row.endpoint}: billed $${costUsd}, quoted $${media.quotedUsd}`);
+      }
       if (outcome.kind !== 'capture') {
         await alert(
           outcome.kind === 'absorbed_cost_overage' ? 'fal-over-reserve' : 'fal-honoured-sale',

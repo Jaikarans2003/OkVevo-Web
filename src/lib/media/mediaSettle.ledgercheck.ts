@@ -134,7 +134,7 @@ async function mediaRow(id: string) {
 
   // 0.07 × 2 × 1000 is 140.00000000000003 in floats; SQL numeric gives 140.
   const inputs = await mediaCaptureInputs(holdId, 0.07)
-  assert.deepEqual(inputs, { formulaCredits: 140, floorCredits: 70, honoured: false })
+  assert.deepEqual(inputs, { formulaCredits: 140, floorCredits: 70, honoured: false, quotedUsd: 0.1 })
   const outcome = mediaCaptureOutcome({ ...inputs!, holdCredits: 200 })
   assert.deepEqual(outcome, { finalCredits: 140, kind: 'capture' })
   const result = await captureCreditsOn({ requestId: holdId, falUsd: 0.07, falCredits: outcome.finalCredits })

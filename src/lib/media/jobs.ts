@@ -188,9 +188,10 @@ export async function finishMediaJob(
 export async function mediaCaptureInputs(
   jobId: string,
   costUsd: number
-): Promise<{ formulaCredits: number; floorCredits: number; honoured: boolean } | null> {
-  const rows = await sql<{ formula: number; floor: number; honoured: boolean }[]>`
+): Promise<{ formulaCredits: number; floorCredits: number; honoured: boolean; quotedUsd: number | null } | null> {
+  const rows = await sql<{ formula: number; floor: number; honoured: boolean; quoted: string | null }[]>`
     select
+      m.quoted_cost_usd as quoted,
       ceil(${String(costUsd)}::numeric * s.markup * (1 - m.percent_off_applied / 100.0)
            * s.credits_per_usd)::int as formula,
       case when coalesce(p.allow_below_cost, false) then 0
@@ -209,7 +210,9 @@ export async function mediaCaptureInputs(
     where m.id = ${jobId}
   `
   const r = rows[0]
-  return r ? { formulaCredits: r.formula, floorCredits: r.floor, honoured: r.honoured } : null
+  return r
+    ? { formulaCredits: r.formula, floorCredits: r.floor, honoured: r.honoured, quotedUsd: r.quoted == null ? null : Number(r.quoted) }
+    : null
 }
 
 /** Capture booked the final charge: stamp the job final and write its settlement row. */

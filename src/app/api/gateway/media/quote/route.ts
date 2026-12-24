@@ -20,7 +20,7 @@ function jsonError(status: number, message: string) {
  * Read-only credit quote for canonical model ids (B8).
  * NEVER reserves or debits. `credits` = the hold (v1.0.1 reads it); `credits_min`..`credits_max`
  * = the live prices of the vendors that can make it; `settings` = what is priced, defaults included.
- * `upTo` = the hold is a ceiling, not a fixed price (per-token routes settle at actual usage).
+ * `upTo` = the hold is a ceiling, not a fixed price (per-token routes and fal unit prices settle at the real bill).
  * `affordable` = the caller's wallet covers it (desktop blocks before approval).
  */
 export async function POST(request: NextRequest) {
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
       orgPublicId: orgPublicIdFromRequest(request),
       endCustomerRef: endCustomerRefFromRequest(request),
     }),
-    upTo: quoted.candidates.some((c) => vendors[c.vendor].chargesUpTo(c.vendorModelId)),
+    upTo: quoted.candidates.some((c) => c.upTo === true || vendors[c.vendor].chargesUpTo(c.vendorModelId)),
     snapshotId: randomUUID(),
     expiresAt,
     model: quoted.modelId,

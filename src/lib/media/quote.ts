@@ -30,7 +30,7 @@ import { isClipPriced, sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './
 import { capTokenArgs } from './tokenHold'
 
 /** A priced route plus the body that route receives and the settings it uses, in OkVevo names. */
-export type QuoteCandidate = RoutePrice & { args: Record<string, unknown>; settings: Record<string, unknown> }
+export type QuoteCandidate = RoutePrice & { args: Record<string, unknown>; settings: Record<string, unknown>; upTo?: true }
 
 export type MediaQuoteResult = {
   modelId: string
@@ -188,7 +188,7 @@ export async function quoteMediaModel(opts: {
         body: args,
         clipSeconds,
       })
-      return price ? { ...price, args, settings } : null
+      return price ? { ...price, args, settings, ...(live?.upTo ? { upTo: true as const } : {}) } : null
     })
   )
   const prices = priced.filter((p): p is QuoteCandidate => p != null && p !== 'unreadable_clip')
