@@ -255,7 +255,8 @@ select is(
   'a working live estimate overrides manual_estimate'
 );
 
--- Sale badge: price drop below the 30-day low.
+-- Sale badge: price drop below the 30-day low (both rows priced after the switch).
+update public.media_catalog_policy set sale_history_since = now() - interval '30 days' where id = 'default';
 insert into public.media_vendor_cost_history (vendor, model_path, cost_usd, source, valid_from)
 values ('fal', 'tap/drop', 0.10, 'api', now() - interval '10 days');
 insert into public.media_vendor_cost_history (vendor, model_path, cost_usd, vendor_sale, source, valid_from)
