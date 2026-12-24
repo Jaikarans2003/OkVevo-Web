@@ -43,7 +43,7 @@ import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
 } from './vendorNames'
-import { vendors } from './vendors'
+import { vendors, type Vendor } from './vendors'
 
 /** Endpoints priced per cron claim (App Hosting ~60s budget + 429 backoff). */
 export const FAL_SYNC_CHUNK = Number(process.env.FAL_SYNC_CHUNK_OVERRIDE || 40) || 40
@@ -144,7 +144,7 @@ function otherRouteAvailable(endpoint: string) {
  * alert (when it goes hidden); a stored schema that passed is kept over a new one that fails.
  */
 async function checkedSchema(
-  vendor: 'fal' | 'higgsfield',
+  vendor: Vendor,
   path: string,
   type: 'image' | 'video',
   fresh: RouteSchema | null
@@ -175,7 +175,7 @@ async function checkedSchema(
 
 /** List price: the live estimate (or approved manual price) at the route's own default settings. */
 async function defaultPrice(
-  vendor: 'fal' | 'higgsfield',
+  vendor: Vendor,
   path: string,
   type: 'image' | 'video',
   schema: RouteSchema
@@ -201,13 +201,13 @@ async function defaultPrice(
 }
 
 /** Route pricing JSON for the list price, or null when the route has no price at its defaults. */
-export async function listedPricing(vendor: 'fal' | 'higgsfield', path: string, type: 'image' | 'video', schema: RouteSchema) {
+export async function listedPricing(vendor: Vendor, path: string, type: 'image' | 'video', schema: RouteSchema) {
   const listed = await defaultPrice(vendor, path, type, schema)
   return listed ? routePricingJson(listed.price, listed.settings, listed.listUsd) : null
 }
 
 /** The route's stored live list price (it carries settings) while the route is available; else null. */
-export async function lastGoodPricing(vendor: 'fal' | 'higgsfield', path: string): Promise<Record<string, unknown> | null> {
+export async function lastGoodPricing(vendor: Vendor, path: string): Promise<Record<string, unknown> | null> {
   const [row] = await sql<{ pricing: Record<string, unknown> }[]>`
     select pricing from public.media_model_routes
      where vendor = ${vendor} and vendor_model_id = ${path} and available and pricing ? 'settings'

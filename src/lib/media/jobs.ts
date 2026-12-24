@@ -6,6 +6,8 @@ import { sql } from '@/lib/db/client'
 import type { TxSql } from '@/lib/db/tx'
 import type { MediaQuoteSnapshot } from '@/lib/fal/priceGate'
 
+import type { Vendor } from './vendors'
+
 export type MediaJobState = 'queued' | 'running' | 'finalizing' | 'completed' | 'failed'
 
 export type MediaJobRow = {
@@ -18,13 +20,13 @@ export type MediaJobRow = {
   approved_credits: number | null
   held_credits: number | null
   settled_price_credits: number | null
-  vendor: 'fal' | 'higgsfield' | null
+  vendor: Vendor | null
   vendor_request_id: string | null
 }
 
 /** Resolve canonical model_id from a Fal vendor endpoint id (null if not in registry). */
 export async function resolveModelIdForVendor(
-  vendor: 'fal' | 'higgsfield',
+  vendor: Vendor,
   vendorModelId: string
 ): Promise<string | null> {
   const rows = await sql<{ model_id: string }[]>`
@@ -79,7 +81,7 @@ export async function insertMediaJobRunning(opts: {
   userId: string
   billingAccountId: string
   modelId: string
-  vendor: 'fal' | 'higgsfield'
+  vendor: Vendor
   vendorRequestId: string
   approvedCredits?: number | null
   heldCredits?: number | null
@@ -133,7 +135,7 @@ export async function insertMediaJobRunning(opts: {
 
 /** Lookup open/any media job by vendor request id (webhook path). */
 export async function findMediaJobByVendorRequestId(
-  vendor: 'fal' | 'higgsfield',
+  vendor: Vendor,
   vendorRequestId: string
 ): Promise<MediaJobRow | null> {
   const rows = await sql<MediaJobRow[]>`

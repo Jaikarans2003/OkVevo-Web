@@ -4,8 +4,10 @@
 import { sql } from '@/lib/db/client'
 import type { VendorInputSchema } from '@/lib/fal/catalogEligibility'
 
+import type { Vendor } from './vendors'
+
 export type DbMediaRoute = {
-  vendor: 'fal' | 'higgsfield'
+  vendor: Vendor
   vendor_model_id: string
   pricing: { unit?: string; unit_price?: number; price_source?: string } | null
   vendor_input_schema: Partial<VendorInputSchema> | null

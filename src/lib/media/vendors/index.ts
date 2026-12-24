@@ -86,5 +86,5 @@ export function mediaVendor(name: string): MediaVendor | undefined {
 /** Vendor recorded on a gateway hold's price snapshot; holds without one are fal. */
 export function vendorOfSnapshot(snapshot: unknown): Vendor {
   const v = (snapshot as { media?: { vendor?: string } } | undefined)?.media?.vendor
-  return v === 'higgsfield' ? 'higgsfield' : 'fal'
+  return v && Object.hasOwn(vendors, v) ? (v as Vendor) : 'fal'
 }

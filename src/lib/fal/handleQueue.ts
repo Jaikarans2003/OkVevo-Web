@@ -147,7 +147,7 @@ function jsonError(status: number, message: string) {
 }
 
 function proxyUrls(endpoint: string, requestId: string) {
-  const base = `${env.siteUrl}/api/gateway/fal/queue/${endpoint}/requests/${requestId}`;
+  const base = `${env.siteUrl}/api/gateway/media/queue/${endpoint}/requests/${requestId}`;
   return {
     request_id: requestId,
     response_url: base,
