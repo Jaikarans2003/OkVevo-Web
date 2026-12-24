@@ -116,6 +116,12 @@ const queued = await api(
 assert.equal(submitted.length, 1, 'submitted once, to the fake vendor')
 assert.match(queued.status_url, /\/api\/gateway\/media\/queue\//, 'links point at our media path')
 const [{ id }] = await sql<{ id: string }[]>`select id from public.media_jobs where user_id = ${uid}`
+assert.equal(queued.job_id, id, 'the submit reply names the job to wait on')
+const replay = await api(
+  await queueRoute.POST(req(`/queue/${modelId}`, 'POST', { ...input, run_id: runId }), { params: Promise.resolve({ path: [modelId] }) })
+)
+assert.equal(replay.job_id, id, 'the same run_id again (app reopened) is the same job')
+assert.equal(submitted.length, 1, 'and no second generation')
 const job = await api(await jobRoute.GET(req(`/jobs/${id}?wait=25`), { params: Promise.resolve({ id }) }))
 assert.equal(job.state, 'completed', JSON.stringify(job))
 assert.equal(job.outputs.length, 1)

@@ -433,6 +433,7 @@ async function slotView(uid: string, holdId: string) {
   const queuedAt = parsed.queued.indexOf(holdId);
   const running = parsed.running.includes(holdId) || queuedAt < 0;
   return {
+    jobId: holdId,
     slotsInUse: parsed.running.length,
     slotsLimit: decision.admit ? decision.slots : 0,
     queuePosition: queuedAt >= 0 ? queuedAt + 1 : 0,
@@ -442,10 +443,12 @@ async function slotView(uid: string, holdId: string) {
 
 function withSlot(
   body: Record<string, unknown>,
-  slot: { slotsInUse: number; slotsLimit: number; queuePosition: number; state: 'queued' | 'running' | 'done' }
+  slot: { jobId: string; slotsInUse: number; slotsLimit: number; queuePosition: number; state: 'queued' | 'running' | 'done' }
 ) {
   return {
     ...body,
+    // The media job (hold) id for /api/gateway/media/jobs/:id, whatever request_id the vendor path uses.
+    job_id: slot.jobId,
     state: slot.state,
     queue_position: slot.queuePosition,
     slots_in_use: slot.slotsInUse,
