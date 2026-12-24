@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { env } from '@/config/env'
 import { settleFalJob } from '@/lib/fal/handleQueue'
 import { sql } from '@/lib/db/client'
+import { closeSettledMediaJob } from '@/lib/media/finish'
 import {
   claimMediaJobFinalizing,
   finishMediaJob,
@@ -30,6 +31,7 @@ async function rollbackRunning(jobId: string): Promise<void> {
     update public.media_jobs
        set state = 'running', updated_at = now()
      where id = ${jobId} and state = 'finalizing'
+       and (finalizing_until is null or finalizing_until < now())
   `
 }
 
@@ -45,7 +47,12 @@ export async function POST(request: NextRequest) {
   let skipped = 0
 
   for (const job of stale) {
-    if (job.state !== 'running') continue
+    // Already charged or released (older code, or a crash after the charge): close, no ledger write.
+    if (await closeSettledMediaJob(job.id)) {
+      settled += 1
+      continue
+    }
+    if (job.state === 'queued') continue
     const won = await claimMediaJobFinalizing(job.id)
     if (!won) continue
     claimed += 1
@@ -86,6 +93,10 @@ export async function POST(request: NextRequest) {
         payload: ok ? payload : undefined,
         failureDetail: ok ? undefined : payload,
       })
+      if (outcome === 'busy' || outcome === 'retry') {
+        skipped += 1
+        continue
+      }
       if (outcome === 'ignored' || outcome === 'failed_over') {
         await rollbackRunning(job.id)
         skipped += 1

@@ -22,10 +22,14 @@ const { resolveMediaPrice } = await import('./mediaPrice')
 const { vendors } = await import('./vendors')
 // Approved manual prices only: every estimate fails, nothing leaves the machine.
 for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
+const { finishDeps } = await import('./finish')
+// The file is saved before the charge: a fake OkVevo storage that always works.
+finishDeps.save = async ({ runId, index }) => {
+  const path = `media-outputs/${runId}/${index}.png`
+  return { path, signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString(), bytes: 12 }
+}
 const {
-  claimMediaJobFinalizing,
   finalizeMediaCapture,
-  finishMediaJob,
   insertMediaJobRunning,
   mediaCaptureInputs,
 } = await import('./jobs')
@@ -104,10 +108,8 @@ async function seedSubmitted(tag: string) {
     quote: mediaQuoteSnapshot(quoted).media,
     payload: { endpoint: path },
   })
-  await settleFalJob({ requestId: holdId, ok: true })
-  const won = await claimMediaJobFinalizing(holdId)
-  assert.ok(won)
-  await finishMediaJob(won!, true, 'webhook')
+  await settleFalJob({ requestId: holdId, ok: true, payload: { images: [{ url: 'https://vendor.test/made.png' }] } })
+  assert.equal((await mediaRow(holdId)).state, 'completed', 'the settle saves the file and closes the media job itself')
   return { uid, holdId, runId: `run-${holdId}` }
 }
 

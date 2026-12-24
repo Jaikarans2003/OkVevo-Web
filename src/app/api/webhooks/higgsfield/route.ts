@@ -57,25 +57,31 @@ export async function POST(req: NextRequest) {
   }
 
   // media_jobs.id === gateway hold id — settleFalJob also copies media-outputs.
+  let settled: Awaited<ReturnType<typeof settleFalJob>>
   try {
-    const settled = ok
+    settled = ok
       ? await settleFalJob({
           requestId: job.id,
           ok: true,
           payload: event.payload,
         })
       : await settleFalJob({ requestId: job.id, ok: false, failureDetail: status })
-    if (settled === 'ignored' || settled === 'failed_over') {
-      await sql`
-        update public.media_jobs
-           set state = 'running', updated_at = now()
-         where id = ${job.id} and state = 'finalizing'
-      `
-      return NextResponse.json({ ok: true, [settled]: true })
-    }
   } catch (err) {
+    // Not charged or not closed: leave the row for redelivery or the sweeper.
     console.error('hf webhook gateway settle failed', job.id, err)
+    return NextResponse.json({ error: 'settle failed' }, { status: 500 })
   }
+  if (settled === 'ignored' || settled === 'failed_over') {
+    await sql`
+      update public.media_jobs
+         set state = 'running', updated_at = now()
+       where id = ${job.id} and state = 'finalizing' and finalizing_until is null
+    `
+    return NextResponse.json({ ok: true, [settled]: true })
+  }
+  if (settled === 'busy') return NextResponse.json({ ok: true, busy: true })
+  // Output not saved, nothing charged: ask Higgsfield to deliver again.
+  if (settled === 'retry') return NextResponse.json({ error: 'output not saved' }, { status: 500 })
 
   await finishMediaJob(job, ok, ok ? 'webhook' : `webhook_${status}`)
   return NextResponse.json({ ok: true })

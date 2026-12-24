@@ -1,0 +1,234 @@
+/**
+ * W3a: save the vendor's files first, then charge once, in one transaction with
+ * the job row. The lease (finalizing_until) keeps two finishers off the same job;
+ * the charge itself is idempotent, so a lapsed lease never charges twice.
+ */
+import { sql } from '@/lib/db/client'
+import { withTx, type TxSql } from '@/lib/db/tx'
+import { updateJob } from '@/lib/db/wallet'
+import { mediaCaptureOutcome } from '@/lib/fal/capture'
+import { captureCreditsOn } from '@/lib/gateway/captureCredits'
+import { reconcileCredits, releaseCredits } from '@/lib/gateway/debit'
+import { sendOpsAlert } from '@/lib/ops/alert'
+import { alertStore } from '@/lib/ops/alertStore'
+import { finalizeMediaCapture, mediaCaptureInputs } from './jobs'
+import { copyVendorOutputToStorage, extractOutputUrls } from './outputStorage'
+
+export type MediaOutput = { path: string; signedUrl: string; expiresAt: string; bytes: number }
+export type SaveOutput = (o: { runId: string; sourceUrl: string; index: number }) => Promise<MediaOutput>
+export type FinishResult = 'finished' | 'busy' | 'retry'
+type Absorbed = { credits: number; usd: number; reason: string }
+
+/** Test seams: storage, and a hook at each step (claimed, saved, charge, charged). */
+export const finishDeps: { save: SaveOutput; step: (name: string) => Promise<void> } = {
+  save: copyVendorOutputToStorage,
+  step: async () => {},
+}
+
+const LEASE = '2 minutes'
+
+/** Lease token, 'none' when the run has no job row (or it is already closed), null when another finisher holds it. */
+async function claimLease(holdId: string): Promise<string | 'none' | null> {
+  const [won] = await sql<{ until: string }[]>`
+    update public.media_jobs
+       set state = 'finalizing', finalizing_until = now() + ${LEASE}::interval
+     where id = ${holdId}
+       and (state in ('queued', 'running')
+            or (state = 'finalizing' and (finalizing_until is null or finalizing_until < now())))
+    returning finalizing_until::text as until
+  `
+  if (won) return won.until
+  const [row] = await sql<{ state: string }[]>`select state from public.media_jobs where id = ${holdId}`
+  return row?.state === 'finalizing' ? null : 'none'
+}
+
+async function renewLease(holdId: string, token: string): Promise<string | null> {
+  const [r] = await sql<{ until: string }[]>`
+    update public.media_jobs set finalizing_until = now() + ${LEASE}::interval
+     where id = ${holdId} and finalizing_until::text = ${token}
+    returning finalizing_until::text as until
+  `
+  return r?.until ?? null
+}
+
+async function releaseLease(holdId: string, token: string): Promise<void> {
+  await sql`
+    update public.media_jobs set state = 'running', finalizing_until = null
+     where id = ${holdId} and finalizing_until::text = ${token}
+  `
+}
+
+/** Close the job row; the settlement row is written once the charge is final. */
+async function closeJob(
+  tx: TxSql,
+  o: { holdId: string; ok: boolean; credits: number; final: boolean; kind: string; outputs?: MediaOutput[] | null; error?: Record<string, unknown>; absorbed?: Absorbed }
+): Promise<void> {
+  const [row] = await tx<{ run_id: string }[]>`
+    update public.media_jobs set
+      state = ${o.ok ? 'completed' : 'failed'},
+      outputs = ${o.outputs ? tx.json(o.outputs as never) : null},
+      error = ${o.error ? tx.json(o.error as never) : null},
+      settled_price_credits = ${o.credits},
+      settle_state = ${o.final ? 'final' : 'provisional'},
+      settled_at = case when ${o.ok} then now() else settled_at end,
+      finalizing_until = null,
+      absorbed_credits = ${o.absorbed?.credits ?? null},
+      absorbed_usd = ${o.absorbed?.usd ?? null},
+      absorbed_reason = ${o.absorbed?.reason ?? null},
+      updated_at = now()
+     where id = ${o.holdId} and state not in ('completed', 'failed')
+    returning run_id
+  `
+  if (row && o.final) {
+    await tx`
+      insert into public.media_settlements (run_id, job_id, credits, kind)
+      values (${row.run_id}, ${o.holdId}, ${o.credits}, ${o.kind})
+      on conflict (run_id) do nothing
+    `
+  }
+}
+
+/**
+ * Finish a submitted run. Success: save every output (lease renewed per file),
+ * then one transaction charges the producing attempt, releases the rest of the
+ * hold, closes the job row and stores the reply. A failed save charges nothing
+ * and leaves the job open ('retry'). Failure: release in the same transaction.
+ */
+export async function finishJob(o: {
+  holdId: string
+  ok: boolean
+  kind: string
+  payload?: unknown
+  charge?: Omit<Parameters<typeof reconcileCredits>[0], 'requestId' | 'inTx'> & { final: boolean; gateway?: Record<string, unknown> }
+  absorbed?: Absorbed
+  release?: { patch?: Record<string, unknown> }
+  error?: Record<string, unknown>
+  /** Media runs must deliver a file: success with none releases the hold and absorbs the vendor cost. */
+  requireFile?: boolean
+}): Promise<FinishResult> {
+  let lease = await claimLease(o.holdId)
+  if (lease === null) return 'busy'
+  await finishDeps.step('claimed')
+
+  if (!o.ok) {
+    await releaseCredits(o.holdId, {
+      from: ['submitted'],
+      patch: o.release?.patch,
+      inTx: (tx) => closeJob(tx, { holdId: o.holdId, ok: false, credits: 0, final: true, kind: o.kind, error: o.error }),
+    })
+    return 'finished'
+  }
+
+  const outputs: MediaOutput[] = []
+  const urls = o.payload === undefined ? [] : extractOutputUrls(o.payload)
+  if (o.requireFile && urls.length === 0) {
+    const absorbed = { credits: o.charge?.actualCredits ?? 0, usd: o.charge?.priceUsd ?? 0, reason: 'no_output' }
+    await releaseCredits(o.holdId, {
+      from: ['submitted'],
+      patch: o.release?.patch,
+      inTx: (tx) => closeJob(tx, { holdId: o.holdId, ok: false, credits: 0, final: true, kind: 'no_output', error: { code: 'no_output' }, absorbed }),
+    })
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-no-output', id: o.holdId, text: `vendor reported success with no file; hold returned, ${absorbed.credits} credits absorbed` },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    )
+    return 'finished'
+  }
+  try {
+    for (const [index, sourceUrl] of urls.entries()) {
+      if (lease !== 'none') {
+        lease = await renewLease(o.holdId, lease)
+        if (!lease) return 'busy'
+      }
+      const saved = await finishDeps.save({ runId: o.holdId, sourceUrl, index })
+      if (!(saved.bytes > 0)) throw new Error(`output ${index} saved empty`)
+      outputs.push(saved)
+    }
+  } catch (err) {
+    console.error('media output save failed; not charged', o.holdId, err)
+    if (lease && lease !== 'none') await releaseLease(o.holdId, lease)
+    return 'retry'
+  }
+  if (urls.length > 0) await finishDeps.step('saved')
+
+  const { final, gateway, ...charge } = o.charge!
+  const reply =
+    outputs.length > 0 && o.payload && typeof o.payload === 'object' && !Array.isArray(o.payload)
+      ? { ...(o.payload as Record<string, unknown>), okvevo_media_outputs: outputs.map(({ path, signedUrl, expiresAt }) => ({ path, signedUrl, expiresAt })) }
+      : o.payload
+  await finishDeps.step('charge')
+  await reconcileCredits({
+    ...charge,
+    requestId: o.holdId,
+    inTx: async (tx, debit) => {
+      await closeJob(tx, { holdId: o.holdId, ok: true, credits: debit, final, kind: o.kind, outputs, absorbed: o.absorbed })
+      await updateJob(tx, o.holdId, {
+        settledAt: new Date(),
+        settledCredits: debit,
+        ...(final ? { captured: true, capturedAt: new Date() } : {}),
+        ...(gateway ?? {}),
+        ...(reply !== undefined ? { payload: reply } : {}),
+      })
+    },
+  })
+  await finishDeps.step('charged')
+  return 'finished'
+}
+
+/**
+ * Changeover: a run the gateway already charged or released (older code, or a
+ * crash after the charge) closes its job row with no ledger write.
+ */
+export async function closeSettledMediaJob(holdId: string): Promise<boolean> {
+  const [g] = await sql<{ status: string; credits: number; captured: boolean | null; outputs: MediaOutput[] | null }[]>`
+    select status, coalesce(settled_credits, actual_credits, estimated_credits) as credits, captured,
+           payload->'okvevo_media_outputs' as outputs
+      from public.gateway_jobs where id = ${holdId}
+  `
+  if (!g || (g.status !== 'settled' && g.status !== 'released')) return false
+  const ok = g.status === 'settled'
+  const outputs = ok ? g.outputs : null
+  await withTx((tx) =>
+    closeJob(tx, {
+      holdId,
+      ok,
+      credits: ok ? g.credits : 0,
+      final: !ok || g.captured === true,
+      kind: 'changeover',
+      outputs,
+    })
+  )
+  return true
+}
+
+/**
+ * Fal's late bill for a media run: refund down to it (one row per bucket), or,
+ * when it prices above what was charged, absorb the rest on the job row.
+ */
+export async function captureLateBill(o: { jobId: string; costUsd: number }): Promise<{ skipped: boolean; kind: string; absorbedCredits: number } | null> {
+  const media = await mediaCaptureInputs(o.jobId, o.costUsd)
+  const [g] = await sql<{ charged: number; run_id: string }[]>`
+    select coalesce(g.settled_credits, g.estimated_credits) as charged, m.run_id
+      from public.gateway_jobs g join public.media_jobs m on m.id = g.id
+     where g.id = ${o.jobId}
+  `
+  if (!media || !g) return null
+  // A $0 bill (or free credits on our vendor account) never makes the user's job free: final at the charge.
+  if (!(o.costUsd > 0)) {
+    await finalizeMediaCapture({ jobId: o.jobId, runId: g.run_id, credits: g.charged, costUsd: null, kind: 'capture_zero_event' })
+    return { skipped: true, kind: 'capture_zero_event', absorbedCredits: 0 }
+  }
+  const outcome = mediaCaptureOutcome({ ...media, holdCredits: g.charged })
+  const wanted = Math.max(media.formulaCredits, media.floorCredits)
+  const absorbedCredits = Math.max(0, wanted - outcome.finalCredits)
+  const result = await captureCreditsOn({ requestId: o.jobId, falUsd: o.costUsd, falCredits: outcome.finalCredits })
+  await finalizeMediaCapture({
+    jobId: o.jobId,
+    runId: g.run_id,
+    credits: outcome.finalCredits,
+    costUsd: o.costUsd,
+    kind: outcome.kind,
+    absorbed: absorbedCredits > 0 ? { credits: absorbedCredits, usd: (o.costUsd * absorbedCredits) / wanted, reason: outcome.kind } : undefined,
+  })
+  return { skipped: result.skipped, kind: outcome.kind, absorbedCredits }
+}

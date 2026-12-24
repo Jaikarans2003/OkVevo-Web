@@ -20,6 +20,12 @@ const { readGatewayJob } = await import('@/lib/gateway/debit')
 const { falQueueCancel, falQueueGet } = await import('@/lib/fal/client')
 const { handleCancel, handleResponse, handleStatus } = await import('@/lib/fal/handleQueue')
 const { insertMediaJobRunning } = await import('@/lib/media/jobs')
+const { finishDeps } = await import('@/lib/media/finish')
+// The file is saved before the charge: a fake OkVevo storage that always works.
+finishDeps.save = async ({ runId, index }) => {
+  const path = `media-outputs/${runId}/${index}.png`
+  return { path, signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString(), bytes: 12 }
+}
 const sweeper = await import('@/app/api/cron/media-sweeper/route')
 const falDrift = await import('@/app/api/cron/fal-drift/route')
 

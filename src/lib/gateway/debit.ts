@@ -35,6 +35,8 @@ import { isEntitled } from '@/lib/billing/entitlement';
 import { writeAuditLog } from '@/lib/orgs/auditLog';
 import { admit, parseQueue, QueueFullError, slotsForPlan } from '@/lib/fal/falQueue';
 import { captureCreditsOn } from '@/lib/gateway/captureCredits';
+import type { MediaQuoteSnapshot } from '@/lib/fal/priceGate';
+import { insertMediaJobQueued } from '@/lib/media/jobs';
 import { nextAllocationGrantedTotal, nextTopUpPurchasedTotal } from '@/types/credits';
 import { clampDebitAmount, creditsFromTokens, hasPositiveRates, isRouterAliasModel, lookupModelRates, settleBillModel } from '@/lib/gateway/pricing';
 import {
@@ -607,6 +609,8 @@ export async function reserveFalRun(opts: {
   endCustomerRef?: string | null;
   email?: string | null;
   emailVerified?: boolean;
+  /** Registry model: its media_jobs row is written with the hold, before any vendor call. */
+  mediaJob?: { modelId: string; quote?: MediaQuoteSnapshot | null };
 }): Promise<{
   kind: 'created' | 'continue' | 'replay' | 'unknown';
   holdId: string;
@@ -685,6 +689,17 @@ export async function reserveFalRun(opts: {
       queuePosition: admitted.position,
       ...(opts.extra ?? {}),
     });
+    if (opts.mediaJob) {
+      await insertMediaJobQueued(tx, {
+        id: holdId,
+        runId: opts.runId,
+        userId: opts.uid,
+        billingAccountId: billing.id,
+        modelId: opts.mediaJob.modelId,
+        heldCredits: result.job.estimatedCredits,
+        quote: opts.mediaJob.quote,
+      });
+    }
     await insertIdemRow(tx, idemId, {
       uid: opts.uid,
       runId: opts.runId,
@@ -937,6 +952,8 @@ export async function reconcileCredits(opts: {
   completionTokens?: number;
   costUsd?: number;
   priceUsd?: number;
+  /** Runs in the same transaction, only when this call books the charge. */
+  inTx?: (tx: TxSql, debitAmount: number) => Promise<void>;
 }): Promise<void> {
   const { requestId, actualCredits, provider } = opts;
   if (!requestId) return;
@@ -986,6 +1003,7 @@ export async function reconcileCredits(opts: {
         where day = ${spendDay}
       `;
     }
+    await opts.inTx?.(tx, result.debitAmount);
 
     if (result.debitAmount <= 0) return;
 
@@ -1095,6 +1113,8 @@ export async function releaseCredits(
     patch?: Record<string, unknown>;
     /** A `dispatching` job is released only if the Fal submit was never claimed. */
     unsent?: boolean;
+    /** Runs in the same transaction, only when this call releases the hold. */
+    inTx?: (tx: TxSql) => Promise<void>;
   }
 ): Promise<boolean> {
   if (!requestId) return false;
@@ -1123,6 +1143,7 @@ export async function releaseCredits(
     await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     await updateJob(tx, requestId, { status: 'released', ...(opts?.patch ?? {}) });
     if (unsentIdemId) await updateIdemRow(tx, unsentIdemId, { phase: 'released', submitStarted: true });
+    await opts?.inTx?.(tx);
     return true;
   });
 }

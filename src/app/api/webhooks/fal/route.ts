@@ -38,9 +38,11 @@ export async function POST(req: NextRequest) {
         })
       : await settleFalJob({ requestId, ok: false, failureDetail: event.failureDetail });
     // Late result from an old attempt, or the run moved to its next route.
-    if (settled === 'ignored' || settled === 'failed_over') {
+    if (settled === 'ignored' || settled === 'failed_over' || settled === 'busy') {
       return NextResponse.json({ ok: true, [settled]: true });
     }
+    // Output not saved, nothing charged: ask fal to deliver again.
+    if (settled === 'retry') return NextResponse.json({ error: 'output not saved' }, { status: 500 });
   }
 
   // media_jobs settle even when gateway hold is missing (smoke / sweeper race).

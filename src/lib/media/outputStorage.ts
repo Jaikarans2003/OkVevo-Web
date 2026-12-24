@@ -23,7 +23,7 @@ export async function copyVendorOutputToStorage(opts: {
   runId: string
   sourceUrl: string
   index?: number
-}): Promise<{ path: string; signedUrl: string; expiresAt: string }> {
+}): Promise<{ path: string; signedUrl: string; expiresAt: string; bytes: number }> {
   const res = await fetch(opts.sourceUrl, {
     signal: AbortSignal.timeout(120_000),
     cache: 'no-store',
@@ -50,6 +50,10 @@ export async function copyVendorOutputToStorage(opts: {
       },
     },
   })
+  const [meta] = await file.getMetadata()
+  if (buf.length === 0 || Number(meta.size) !== buf.length) {
+    throw new Error(`media output saved ${meta.size} of ${buf.length} bytes`)
+  }
 
   const expires = Date.now() + MEDIA_SIGNED_URL_TTL_MS
   const [signedUrl] = await file.getSignedUrl({
@@ -57,7 +61,7 @@ export async function copyVendorOutputToStorage(opts: {
     action: 'read',
     expires,
   })
-  return { path, signedUrl, expiresAt: new Date(expires).toISOString() }
+  return { path, signedUrl, expiresAt: new Date(expires).toISOString(), bytes: buf.length }
 }
 
 /** Collect image/video URLs from a Fal/HF completion payload. */

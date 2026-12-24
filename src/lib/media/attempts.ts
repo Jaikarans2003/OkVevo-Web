@@ -275,6 +275,8 @@ export async function resolveAttemptResult(
 ): Promise<AttemptResultAction> {
   const a = await findAttemptByVendorRequest(opts.vendor, opts.vendorRequestId)
   if (!a) return { action: 'settle', contentBlocked: false }
+  // A succeeded attempt is the producer: finishing it again is safe (one charge), and needed after a failed save.
+  if (opts.ok && a.status === 'succeeded') return { action: 'settle', contentBlocked: false }
   if (a.status !== 'submitted') return { action: 'ignore' }
   if (opts.ok) {
     return (await markAttempt(a, 'submitted', { status: 'succeeded' }))

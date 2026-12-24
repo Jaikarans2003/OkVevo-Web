@@ -74,6 +74,24 @@ export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen
   }
 }
 
+/** The routes that cost at most `credits`; the hold drops to the dearest of them. Null when none does. */
+export function quoteWithin(q: MediaQuoteResult, credits: number): MediaQuoteResult | null {
+  const candidates = q.candidates.filter((c) => c.priceCredits <= credits)
+  const chosen = candidates[0]
+  if (!chosen) return null
+  const all = candidates.map((c) => c.priceCredits)
+  return {
+    ...q,
+    holdCredits: Math.max(...all),
+    creditsMin: Math.min(...all),
+    creditsMax: Math.max(...all),
+    settings: chosen.settings,
+    chosen,
+    candidates,
+    vendorArgs: chosen.args,
+  }
+}
+
 function certaintyOf(p: RoutePrice): PriceCertainty {
   if (p.costSource === 'live' || p.costSource === 'api') return 'live'
   return p.costSource

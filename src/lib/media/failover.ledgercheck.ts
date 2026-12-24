@@ -16,7 +16,13 @@ const { sql } = await import('@/lib/db/client')
 const { ensureUserAndBilling, getBillingByUserId } = await import('@/lib/db/wallet')
 const { readGatewayJob, reserveFalRun } = await import('@/lib/gateway/debit')
 const { settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
-const { claimMediaJobFinalizing, finishMediaJob } = await import('./jobs')
+const { finishDeps } = await import('./finish')
+// The file is saved before the charge: a fake OkVevo storage that always works.
+finishDeps.save = async ({ runId, index }) => {
+  const path = `media-outputs/${runId}/${index}.png`
+  return { path, signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString(), bytes: 12 }
+}
+const madeFile = { images: [{ url: 'https://vendor.test/made.png' }] }
 const { mediaQuoteSnapshot, quoteMediaModel } = await import('./quote')
 const { vendors } = await import('./vendors')
 // Approved manual prices only: every estimate fails, nothing leaves the machine.
@@ -115,9 +121,9 @@ async function settlements(holdId: string) {
 }
 
 async function finishMedia(holdId: string) {
-  const won = await claimMediaJobFinalizing(holdId)
-  assert.ok(won, 'media job claimed once')
-  await finishMediaJob(won!, true, 'webhook')
+  const [row] = await sql<{ state: string; outputs: unknown[] | null }[]>`select state, outputs from public.media_jobs where id = ${holdId}`
+  assert.equal(row?.state, 'completed', 'the settle saves the file and closes the media job itself')
+  assert.equal(row?.outputs?.length, 1, 'a completed job has its file')
 }
 
 // --- Vendor 1 fails at submit → vendor 2 succeeds → one hold, one charge. ---
@@ -149,13 +155,13 @@ async function finishMedia(holdId: string) {
   assert.equal(job?.falRequestId, `hf-a-${stamp}`)
   assert.equal(job?.endpoint, hfPath)
 
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   await finishMedia(holdId)
   assert.equal(await balance(uid), 760, 'one charge at the HF route price (240)')
   assert.equal(await settlements(holdId), 1)
   assert.equal((await listMediaAttempts(holdId))[1]!.status, 'succeeded')
 
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   assert.equal(await balance(uid), 760, 'duplicate result is a no-op')
 }
 
@@ -194,13 +200,13 @@ async function finishMedia(holdId: string) {
   assert.equal(await balance(uid), 760, 'held once (240)')
   assert.equal((await readGatewayJob(holdId))?.endpoint, falBackup)
 
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   await finishMedia(holdId)
   assert.equal(await balance(uid), 760, 'one charge, provisional at the hold (240)')
   const [mj] = await sql`select settle_state from public.media_jobs where id = ${holdId}`
   assert.equal(mj!.settle_state, 'provisional', 'Fal final comes from the capture job, not the vendor quote')
   assert.equal(await settlements(holdId), 0, 'no settlement row until capture books the Fal bill')
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   assert.equal(await balance(uid), 760, 'duplicate result is a no-op')
   assert.deepEqual(
     (await listMediaAttempts(holdId)).map((a) => [a.vendor, a.status]),
@@ -231,7 +237,7 @@ async function finishMedia(holdId: string) {
   assert.equal((await readGatewayJob(holdId))?.status, 'submitted', 'late result did not settle the run')
 
   // The live attempt wins and settles exactly once.
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   await finishMedia(holdId)
   assert.equal(await settleFalJob({ requestId: `fal-b-${stamp}`, ok: true }), undefined)
   assert.equal(await balance(uid), 760)
