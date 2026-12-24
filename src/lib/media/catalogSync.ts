@@ -37,7 +37,8 @@ import { higgsfieldRouteSchema, type HiggsfieldMapEntry } from './higgsfieldMap'
 import { checkEverySetting, mapCanonicalArgs, sampleRequest, type RouteSchema } from './canonical'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
-import { liveRouteCost, referenceScale, resolveMediaPrice, tierKeyFor, type RoutePrice } from './mediaPrice'
+import { attachesVideo, liveRouteCost, referenceScale, resolveMediaPrice, tierKeyFor, type RoutePrice } from './mediaPrice'
+import { isClipPriced } from './sourceClip'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
@@ -186,6 +187,7 @@ async function defaultPrice(
     tierKey: tierKeyFor(mapped.body),
     live: await liveRouteCost(vendor, path, mapped.body),
     scale: referenceScale(type, mapped.body, schema.fields),
+    videoInput: attachesVideo(mapped.body) && !isClipPriced(vendor, schema),
   })
   const { prompt: _prompt, ...settings } = mapped.settings
   return price ? { price, settings } : null

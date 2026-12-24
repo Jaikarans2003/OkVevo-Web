@@ -53,7 +53,7 @@ async function model() {
     insert into public.media_model_routes (model_id, vendor, vendor_model_id, available, vendor_input_schema)
     values
       (${id}, 'fal', ${fal}, true, ${sql.json({
-        json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['5', '8', '10'], default: '5' }, resolution } },
+        json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['5', '8', '10'], default: '5' }, resolution, video_url: { type: 'string' } } },
       })}),
       (${id}, 'higgsfield', ${hf}, true, ${sql.json({
         json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'integer', minimum: 1, maximum: 15, default: 5 }, resolution } },
@@ -161,6 +161,10 @@ const quote = (id: string, args: Record<string, unknown>) =>
   assert.ok(!('error' in q))
   assert.deepEqual(q.candidates.map((c) => [c.vendor, c.costSource]), [['fal', 'manual']], 'unapproved row (no page) is not a price')
   assert.equal(q.holdCredits, credits(0.1 * 2), 'exact rate × real length (10 s ÷ 5 s)')
+
+  // An output-seconds rate ignores attached video seconds the vendor may bill: no price with a video.
+  const withVideo = await quote(m.id, { prompt: 'p', duration: 10, resolution: '1080p', video_refs: ['https://example.com/in.mp4'] })
+  assert.ok('error' in withVideo && withVideo.body?.error.code === 'model_unavailable', 'manual rate never prices an attached video')
 
   const other = await quote(m.id, { prompt: 'p', duration: 10, resolution: '720p' })
   assert.ok('error' in other && other.body?.error.code === 'model_unavailable', 'no approved price for 720p → never the 1080p one')

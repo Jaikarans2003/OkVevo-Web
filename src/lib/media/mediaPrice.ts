@@ -120,13 +120,22 @@ type ResolveRow = {
  * Credits for one route via resolve_media_price, for this exact tier only. The live estimate
  * is the price; without one, only an approved `manual` price stands in. Null = not priced.
  */
+export function attachesVideo(body: Record<string, unknown>): boolean {
+  return Object.entries(body).some(
+    ([k, v]) => /video/i.test(k) && (typeof v === 'string' ? v !== '' : Array.isArray(v) && v.length > 0)
+  )
+}
+
 export async function resolveMediaPrice(opts: {
   vendor: MediaVendor
   vendorModelId: string
   tierKey: string
   live?: LiveCost | null
   scale?: number
+  /** The body attaches a video the vendor may bill by the second; an output-seconds rate can't price it. */
+  videoInput?: boolean
 }): Promise<RoutePrice | null> {
+  if (!opts.live && opts.videoInput) return null
   if (!opts.live && !(await approvedManual(opts.vendor, opts.vendorModelId, opts.tierKey))) return null
   const [r] = await sql<ResolveRow[]>`
     select * from public.resolve_media_price(
