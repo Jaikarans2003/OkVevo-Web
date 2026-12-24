@@ -123,12 +123,12 @@ export async function finishJob(o: {
   const urls = o.payload === undefined ? [] : extractOutputUrls(o.payload)
   if (o.requireFile && urls.length === 0) {
     const absorbed = { credits: o.charge?.actualCredits ?? 0, usd: o.charge?.priceUsd ?? 0, reason: 'no_output' }
-    await releaseCredits(o.holdId, {
+    const released = await releaseCredits(o.holdId, {
       from: ['submitted'],
       patch: o.release?.patch,
       inTx: (tx) => closeJob(tx, { holdId: o.holdId, ok: false, credits: 0, final: true, kind: 'no_output', error: { code: 'no_output' }, absorbed }),
     })
-    await sendOpsAlert(
+    if (released) await sendOpsAlert(
       { severity: 'HIGH', condition: 'media-no-output', id: o.holdId, text: `vendor reported success with no file; hold returned, ${absorbed.credits} credits absorbed` },
       { nowMs: Date.now(), store: alertStore(sql) }
     )
