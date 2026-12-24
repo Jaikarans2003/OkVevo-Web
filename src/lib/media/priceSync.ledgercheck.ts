@@ -107,6 +107,14 @@ await releaseMediaSyncLease(sql, MEDIA_SYNC_LEASE_ID)
     const back = await step(1)
     assert.equal(back.m.credits, full.m.credits, `${vendor}: normal price again`)
     assert.equal(back.m.sale, null, `${vendor}: no label once the cost is back up`)
+    clock += 6 * 60_000
+    cost[salePath] = 0.4 // a new 30-day low
+    await priceRoutes([{ vendor, vendor_model_id: salePath, type: 'video', vendor_input_schema: schema }], {
+      falItems: 0, falPriced: 0, hfPriced: 0, changed: 0, added: 0,
+    })
+    const stale = (await listMediaModels({ q: id })).models.find((x) => x.id === id)!
+    assert.equal(stale.credits, full.m.credits, `${vendor}: list waits for the hourly catalog sync`)
+    assert.ok(!stale.sale || stale.sale.now_price_credits === stale.credits, `${vendor}: label now = list price shown`)
     const keys = await sql<{ tier_key: string }[]>`
       select distinct tier_key from public.media_vendor_cost_history where vendor = ${vendor} and model_path = ${salePath}
     `
@@ -124,8 +132,14 @@ await releaseMediaSyncLease(sql, MEDIA_SYNC_LEASE_ID)
       values (${id}, 'fal', ${salePath}, true, ${sql.json(schema)})
     `
     await recordCost('fal', salePath, 'resolution=720p', { costUsd: 1, listUsd: 1, percentDiscount: 0 })
+    await recordCost('fal', salePath, 'resolution=720p', { costUsd: 0.9, listUsd: 0.9, percentDiscount: 0 })
     const [policy] = await sql<{ since: Date }[]>`select sale_history_since as since from public.media_catalog_policy where id = 'default'`
     await sql`update public.media_catalog_policy set sale_history_since = now() where id = 'default'`
+    const oldStyle = { reference_cost_usd: 0.6, tier_key: 'resolution=720p', settings: { duration: '4', resolution: '720p' } }
+    await sql`update public.media_model_routes set pricing = ${sql.json(oldStyle as never)} where vendor = 'fal' and vendor_model_id = ${salePath}`
+    const early = (await listMediaModels({ q: id })).models.find((x) => x.id === id)
+    assert.ok(early, 'listed before its first new cost row')
+    assert.equal(early.sale, null, 'no sale before the first row priced the new way')
     clock += 6 * 60_000
     cost[salePath] = 0.8
     await priceRoutes([{ vendor: 'fal', vendor_model_id: salePath, type: 'video', vendor_input_schema: schema }], {

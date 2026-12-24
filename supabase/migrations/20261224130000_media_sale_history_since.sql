@@ -22,12 +22,12 @@ declare
   in_run boolean := true;
   promo public.media_price_promotions;
   honoured_end timestamptz;
-  -- First row priced the new way for this key; older rows are another request's price.
+  -- First row priced the new way for this key; older rows are another request's price, so no window until one exists.
   since timestamptz := greatest(
     p_at - interval '30 days',
-    (select min(h.valid_from) from public.media_vendor_cost_history h
+    coalesce((select min(h.valid_from) from public.media_vendor_cost_history h
       where h.vendor = p_vendor and h.model_path = p_model_path and h.tier_key = p_tier_key
-        and h.valid_from >= (select sale_history_since from public.media_catalog_policy where id = 'default'))
+        and h.valid_from >= (select sale_history_since from public.media_catalog_policy where id = 'default')), p_at)
   );
 begin
   select * into cur from public.resolve_media_price(p_vendor, p_model_path, p_tier_key, null, p_at);

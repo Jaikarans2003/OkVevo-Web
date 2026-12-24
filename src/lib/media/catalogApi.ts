@@ -4,7 +4,7 @@
  * (HF JSON schema), so the agent can ask for the clip / photos they need.
  * Prices = each route's live price at its own default settings, stored by catalog sync
  * (`route.pricing`), lowest to highest; `credits` = the highest (v1.0.1 reads it).
- * The quote re-prices the exact request. `sale` from media_price_sale on the top route.
+ * The quote re-prices the exact request. `sale`: media_price_sale's earlier low on the top route against the list price shown.
  */
 import { createHash } from 'node:crypto'
 
@@ -48,7 +48,6 @@ type Row = {
   released_at: Date | null
   prices: Array<{ credits: number; settings: Record<string, unknown> }>
   was_price_credits: number | null
-  now_price_credits: number | null
   sale_ends_at: Date | null
   show_countdown: boolean | null
   inputs: unknown
@@ -72,7 +71,7 @@ export async function listMediaModels(opts: {
         where r.model_id = m.id and r.available and r.vendor_input_schema ? 'json_schema'
         order by r.vendor = 'higgsfield' desc
         limit 1) as inputs,
-      s.was_price_credits, s.now_price_credits, s.ends_at as sale_ends_at, s.show_countdown
+      s.was_price_credits, s.ends_at as sale_ends_at, s.show_countdown
     from public.media_models m
     cross join lateral (
       select jsonb_agg(
@@ -108,29 +107,32 @@ export async function listMediaModels(opts: {
     order by m.released_at desc nulls last, m.display_name asc
   `
 
-  const models: MediaCatalogModel[] = rows.map((row) => ({
-    id: row.id,
-    display_name: row.display_name,
-    description: row.description,
-    type: row.type,
-    kind: row.kind,
-    modes: row.modes ?? [],
-    credits: row.prices.at(-1)!.credits,
-    credits_min: row.prices[0]!.credits,
-    credits_max: row.prices.at(-1)!.credits,
-    prices: row.prices,
-    sale:
-      row.was_price_credits != null && row.now_price_credits != null
-        ? {
-            was_price_credits: row.was_price_credits,
-            now_price_credits: row.now_price_credits,
-            ends_at: row.sale_ends_at ? row.sale_ends_at.toISOString() : null,
-            countdown: row.show_countdown === true,
-          }
-        : null,
-    released_at: row.released_at ? row.released_at.toISOString() : null,
-    ...(row.kind === 'workflow' && row.inputs ? { inputs: row.inputs } : {}),
-  }))
+  const models: MediaCatalogModel[] = rows.map((row) => {
+    const credits = row.prices.at(-1)!.credits
+    return {
+      id: row.id,
+      display_name: row.display_name,
+      description: row.description,
+      type: row.type,
+      kind: row.kind,
+      modes: row.modes ?? [],
+      credits,
+      credits_min: row.prices[0]!.credits,
+      credits_max: credits,
+      prices: row.prices,
+      sale:
+        row.was_price_credits != null && row.was_price_credits > credits
+          ? {
+              was_price_credits: row.was_price_credits,
+              now_price_credits: credits,
+              ends_at: row.sale_ends_at ? row.sale_ends_at.toISOString() : null,
+              countdown: row.show_countdown === true,
+            }
+          : null,
+      released_at: row.released_at ? row.released_at.toISOString() : null,
+      ...(row.kind === 'workflow' && row.inputs ? { inputs: row.inputs } : {}),
+    }
+  })
 
   const etag = createHash('sha1').update(JSON.stringify(models)).digest('hex')
   return { models, etag }
