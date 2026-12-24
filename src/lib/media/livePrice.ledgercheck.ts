@@ -17,7 +17,7 @@ const { vendors } = await import('./vendors')
 const { quoteMediaModel } = await import('./quote')
 const { resolveMediaPrice } = await import('./mediaPrice')
 const { listMediaModels } = await import('./catalogApi')
-const { lastGoodPricing } = await import('./catalogSync')
+const { lastGoodPricing, recheckUnmeterableFalRoutes } = await import('./catalogSync')
 
 type Estimate = { costUsd: number; listUsd: number; percentDiscount: number } | null
 const plans: Record<string, Estimate[]> = {}
@@ -154,9 +154,9 @@ const quote = (id: string, args: Record<string, unknown>) =>
   plans[m.fal] = [null]
   plans[m.hf] = [null]
   await sql`
-    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url)
-    values ('fal', ${m.fal}, 'resolution=1080p', 0.10, 'manual', 'ledgercheck', 'https://fal.ai/models/x'),
-           ('higgsfield', ${m.hf}, 'resolution=1080p', 0.10, 'manual', 'ledgercheck', null)
+    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+    values ('fal', ${m.fal}, 'resolution=1080p', 0.10, 'manual', 'ledgercheck', 'https://fal.ai/models/x', 'second'),
+           ('higgsfield', ${m.hf}, 'resolution=1080p', 0.10, 'manual', 'ledgercheck', null, 'second')
   `
   const q = await quote(m.id, { prompt: 'p', duration: 10, resolution: '1080p' })
   assert.ok(!('error' in q))
@@ -171,10 +171,74 @@ const quote = (id: string, args: Record<string, unknown>) =>
   assert.ok('error' in other && other.body?.error.code === 'model_unavailable', 'no approved price for 720p → never the 1080p one')
 
   assert.equal(
-    await resolveMediaPrice({ vendor: 'fal', vendorModelId: m.fal, tierKey: 'resolution=720p', live: null }),
+    await resolveMediaPrice({ vendor: 'fal', vendorModelId: m.fal, tierKey: 'resolution=720p', live: null, body: { duration: '10' } }),
     null,
     'no default fallback'
   )
+}
+
+// --- Manual prices: the row's unit decides the scale; a length or count must be a real number. ---
+{
+  const approve = (path: string, cost: number, unit: string | null) => sql`
+    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+    values ('higgsfield', ${path}, 'resolution=1080p', ${cost}, 'manual', 'ledgercheck', 'https://higgsfield.ai/x', ${unit})
+  `
+  const hfSchema = (path: string, props: Record<string, unknown>) => sql`
+    update public.media_model_routes
+       set vendor_input_schema = ${sql.json({ json_schema: { properties: { prompt: { type: 'string' }, resolution: { type: 'string', enum: ['720p', '1080p'] }, ...props } } } as never)}
+     where vendor_model_id = ${path}
+  `
+  const unavailable = (q: Awaited<ReturnType<typeof quote>>, why: string) =>
+    assert.ok('error' in q && q.body?.error.code === 'model_unavailable', why)
+  const fresh = async () => {
+    const m = await model()
+    plans[m.fal] = [null]
+    plans[m.hf] = [null]
+    return m
+  }
+
+  // Per second (stored per 5 s reference): the real length scales it.
+  const perSecond = await fresh()
+  await approve(perSecond.hf, 0.1, 'second')
+  for (const [duration, usd] of [[2, 0.04], [10, 0.2]] as const) {
+    const q = await quote(perSecond.id, { prompt: 'p', duration, resolution: '1080p' })
+    assert.ok(!('error' in q), JSON.stringify(q))
+    assert.equal(q.holdCredits, credits(usd), `per-second price at ${duration} s`)
+  }
+
+  // Flat per request: never scaled by duration.
+  const flat = await fresh()
+  await approve(flat.hf, 0.3, 'request')
+  for (const duration of [2, 10]) {
+    const q = await quote(flat.id, { prompt: 'p', duration, resolution: '1080p' })
+    assert.ok(!('error' in q), JSON.stringify(q))
+    assert.equal(q.holdCredits, credits(0.3), `flat price at ${duration} s`)
+  }
+
+  // A row with no unit is not a price.
+  const noUnit = await fresh()
+  await approve(noUnit.hf, 0.1, null)
+  unavailable(await quote(noUnit.id, { prompt: 'p', duration: 5, resolution: '1080p' }), 'row with no unit')
+
+  // No length in the vendor body (no default): never assumed to be 5 s.
+  const noLength = await fresh()
+  await approve(noLength.hf, 0.1, 'second')
+  await hfSchema(noLength.hf, { duration: { type: 'integer', minimum: 1, maximum: 15 } })
+  unavailable(await quote(noLength.id, { prompt: 'p', resolution: '1080p' }), 'no length')
+
+  // "auto" length: not a real number.
+  const auto = await fresh()
+  await approve(auto.hf, 0.1, 'second')
+  await hfSchema(auto.hf, { duration: { type: 'string', enum: ['auto', '5', '10'], default: 'auto' } })
+  unavailable(await quote(auto.id, { prompt: 'p', resolution: '1080p' }), '"auto" length')
+
+  // A length or count sent through extra that the rate doesn't cover.
+  const viaExtra = await fresh()
+  await approve(viaExtra.hf, 0.1, 'second')
+  await hfSchema(viaExtra.hf, { duration: { type: 'integer', minimum: 1, maximum: 15, default: 5 }, num_frames: { type: 'integer' } })
+  unavailable(await quote(viaExtra.id, { prompt: 'p', duration: 5, resolution: '1080p', extra: { num_frames: 481 } }), 'count through extra')
+  const ok = await quote(viaExtra.id, { prompt: 'p', duration: 5, resolution: '1080p' })
+  assert.ok(!('error' in ok), 'same route without the extra count is priced')
 }
 
 // --- Model list: each route's price at its own default settings, lowest to highest; no default-tier price. ---
@@ -210,6 +274,42 @@ const quote = (id: string, args: Record<string, unknown>) =>
   assert.equal(await lastGoodPricing('fal', unpriced.fal), null, 'pre-W2 price is not a live price')
   await sql`update public.media_model_routes set available = false where vendor_model_id = ${m.hf}`
   assert.equal(await lastGoodPricing('higgsfield', m.hf), null, 'hidden route stays hidden')
+}
+
+// --- The hourly sync itself: a failed estimate keeps the last live list price; a pre-W2 price does not. ---
+{
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    throw new Error('offline: the sync uses the stored schema')
+  }
+  const route = async (path: string) =>
+    (await sql<{ available: boolean; pricing: Record<string, unknown> | null; last_error: string | null }[]>`
+      select available, pricing, last_error from public.media_model_routes where vendor_model_id = ${path}
+    `)[0]!
+  const lastLive = { reference_price_credits: 777, tier_key: 'resolution=720p', settings: { duration: 5, resolution: '720p' } }
+
+  const kept = await model()
+  const old = await model()
+  await sql`update public.media_model_routes set last_error = 'unit_not_meterable', pricing = ${sql.json(lastLive as never)} where vendor_model_id = ${kept.fal}`
+  await sql`update public.media_model_routes set last_error = 'unit_not_meterable', pricing = ${sql.json({ reference_price_credits: 5 } as never)} where vendor_model_id = ${old.fal}`
+  plans[kept.fal] = [null]
+  plans[old.fal] = [null]
+  await recheckUnmeterableFalRoutes()
+  const k = await route(kept.fal)
+  assert.equal(k.available, true, 'one failed estimate does not hide a working route')
+  assert.deepEqual(k.pricing, lastLive, 'last live list price kept')
+  const o = await route(old.fal)
+  assert.equal(o.available, false, 'a price stored before W2 is not a live price')
+  assert.equal(o.last_error, 'needs_price')
+
+  // The estimate answers again: the sync stores the new live price.
+  await sql`update public.media_model_routes set last_error = 'unit_not_meterable' where vendor_model_id = ${kept.fal}`
+  plans[kept.fal] = [live(0.5)]
+  await recheckUnmeterableFalRoutes()
+  const back = await route(kept.fal)
+  assert.equal(back.available, true)
+  assert.equal(back.pricing?.reference_price_credits, credits(0.5), 'fresh live price replaces the kept one')
+  globalThis.fetch = realFetch
 }
 
 console.log('livePrice.ledgercheck: ok')

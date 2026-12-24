@@ -37,7 +37,7 @@ import { higgsfieldRouteSchema, type HiggsfieldMapEntry } from './higgsfieldMap'
 import { checkEverySetting, mapCanonicalArgs, sampleRequest, type RouteSchema } from './canonical'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
-import { attachesVideo, liveRouteCost, referenceScale, resolveMediaPrice, tierKeyFor, type RoutePrice } from './mediaPrice'
+import { liveRouteCost, REFERENCE_SECONDS, resolveMediaPrice, tierKeyFor, type RoutePrice } from './mediaPrice'
 import { isClipPriced } from './sourceClip'
 import {
   canonicalModelIdFromFalEndpoint,
@@ -181,18 +181,20 @@ async function defaultPrice(
 ): Promise<{ price: RoutePrice; settings: Record<string, unknown> } | null> {
   const mapped = mapCanonicalArgs(sampleRequest(schema, type), schema, { type })
   if (!('body' in mapped)) return null
+  // Clip-priced routes list the price of a 5 s source clip; the quote measures the real one.
+  const clipSeconds = isClipPriced(vendor, schema) ? REFERENCE_SECONDS : undefined
   const price = await resolveMediaPrice({
     vendor,
     vendorModelId: path,
     tierKey: tierKeyFor(mapped.body),
     live: await liveRouteCost(vendor, path, mapped.body),
-    scale: referenceScale(type, mapped.body, schema.fields),
-    videoInput: attachesVideo(mapped.body) && !isClipPriced(vendor, schema),
+    body: mapped.body,
+    clipSeconds,
   })
   const settings = Object.fromEntries(
     Object.entries(mapped.settings).filter(([k]) => k !== 'prompt' && !/(_image|_refs)$/.test(k))
   )
-  return price ? { price, settings } : null
+  return price ? { price, settings: clipSeconds ? { ...settings, duration: clipSeconds } : settings } : null
 }
 
 /** The route's stored live list price (it carries settings) while the route is available; else null. */

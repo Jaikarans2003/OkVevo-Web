@@ -8,10 +8,7 @@ import { sql } from '@/lib/db/client'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
 import {
-  attachesVideo,
   liveRouteCost,
-  REFERENCE_SECONDS,
-  referenceScale,
   resolveMediaPrice,
   tierKeyFor,
   type LiveCost,
@@ -134,15 +131,13 @@ export async function quoteMediaModel(opts: {
   const priced = await Promise.all(
     usable.map(async ({ route, args, settings }) => {
       let live: LiveCost | null = null
-      let videoInput = attachesVideo(args)
-      let scale = referenceScale(model.type, args, route.vendor_input_schema?.fields)
+      let clipSeconds: number | undefined
       // Output length follows the source clip and the live estimate ignores it: price the
       // measured portal upload at the approved exact rate, never as the 5 s reference.
       if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema)) {
         const seconds = await sourceClipBilledSeconds(args.video_url, route.vendor_model_id)
         if (seconds == null) return 'unreadable_clip' as const
-        scale = seconds / REFERENCE_SECONDS
-        videoInput = false
+        clipSeconds = seconds
       } else {
         live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
       }
@@ -151,8 +146,8 @@ export async function quoteMediaModel(opts: {
         vendorModelId: route.vendor_model_id,
         tierKey: tierKeyFor(args),
         live,
-        scale,
-        videoInput,
+        body: args,
+        clipSeconds,
       })
       return price ? { ...price, args, settings } : null
     })

@@ -51,6 +51,7 @@ export type SeedRow = {
   tier_key: string
   cost_usd: number
   source: 'manual'
+  unit: Unit
   note: string
   sheet_row: number
 }
@@ -78,6 +79,7 @@ function falRows(falCosts: Record<string, FalCost>, rowNum: number, modelPath: s
     tier_key: tier === 'default' ? 'default' : tierKey(tier),
     cost_usd: referenceCost(cost.unit, perUnit),
     source: 'manual' as const,
+    unit: cost.unit,
     note,
     sheet_row: rowNum,
   }))
@@ -104,6 +106,7 @@ export function hfRows(rowNum: number, modelPath: string, text: string): SeedRow
     tier_key: tier,
     cost_usd: referenceCost(unit, perUnit),
     source: 'manual',
+    unit: unit === 'sec' ? 'second' : unit,
     note,
     sheet_row: rowNum,
   })
@@ -261,8 +264,8 @@ async function main() {
     await sql.begin(async (tx) => {
       for (const r of todo) {
         await tx`
-          insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note)
-          values (${r.vendor}, ${r.model_path}, ${r.tier_key}, ${r.cost_usd}, ${r.source}, ${r.note})
+          insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, unit, note)
+          values (${r.vendor}, ${r.model_path}, ${r.tier_key}, ${r.cost_usd}, ${r.source}, ${r.unit}, ${r.note})
         `
       }
       for (const r of happyWan) {

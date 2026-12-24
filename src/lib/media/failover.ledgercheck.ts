@@ -39,9 +39,9 @@ await sql`
   values (${modelId}, 'fal', ${falPath}, true), (${modelId}, 'higgsfield', ${hfPath}, true)
 `
 await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url)
-  values ('fal', ${falPath}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing'),
-         ('higgsfield', ${hfPath}, 'default', 0.12, 'manual', 'ledgercheck', 'https://vendor.test/pricing')
+  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+  values ('fal', ${falPath}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request'),
+         ('higgsfield', ${hfPath}, 'default', 0.12, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
 `
 
 let seq = 0
@@ -173,9 +173,9 @@ async function finishMedia(holdId: string) {
     values (${hfFirst}, 'higgsfield', ${hfMain}, true), (${hfFirst}, 'fal', ${falBackup}, true)
   `
   await sql`
-    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url)
-    values ('higgsfield', ${hfMain}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing'),
-           ('fal', ${falBackup}, 'default', 0.12, 'manual', 'ledgercheck', 'https://vendor.test/pricing')
+    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+    values ('higgsfield', ${hfMain}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request'),
+           ('fal', ${falBackup}, 'default', 0.12, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
   `
   const calls: string[] = []
   const { uid, runId, holdId, outcome } = await startRun(

@@ -43,15 +43,15 @@ await sql`
   values (${modelId}, 'fal', ${path}, true)
 `
 await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url)
-  values ('fal', ${path}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing')
+  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+  values ('fal', ${path}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
 `
 
 // Pricing correctness: the approval number equals resolve_media_price.
 const quoteOrError = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId: 'r' })
 if ('error' in quoteOrError) throw new Error(`manual cost must price the route: ${quoteOrError.error}`)
 const quoted = quoteOrError
-const direct = await resolveMediaPrice({ vendor: 'fal', vendorModelId: path, tierKey: 'default' })
+const direct = await resolveMediaPrice({ vendor: 'fal', vendorModelId: path, tierKey: 'default', body: { prompt: 'x' } })
 assert.equal(quoted.holdCredits, direct?.priceCredits)
 assert.equal(quoted.holdCredits, 200, 'ceil(0.10 × 2 × 1000)')
 assert.equal(quoted.chosen.costSource, 'manual')
@@ -68,6 +68,7 @@ for (const [costUsd, credits] of [
     vendorModelId: path,
     tierKey: 'default',
     live: { costUsd, listUsd: costUsd },
+    body: { prompt: 'x' },
   })
   assert.equal(live?.priceCredits, credits, `live $${costUsd}`)
   assert.equal(live?.costSource, 'live')

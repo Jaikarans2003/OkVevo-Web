@@ -595,14 +595,14 @@ isOneToOne: false
                   ]
                 },"media_vendor_cost_overrides": {
                   Row: {
-                    "cost_usd": number,"created_at": string,"id": string,"model_path": string,"note": string | null,"screenshot_url": string | null,"source": string,"tier_key": string,"valid_from": string,"valid_to": string | null,"vendor": string
+                    "cost_usd": number,"created_at": string,"id": string,"model_path": string,"note": string | null,"screenshot_url": string | null,"source": string,"tier_key": string,"unit": string | null,"valid_from": string,"valid_to": string | null,"vendor": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "cost_usd": number,"created_at"?: string,"id"?: string,"model_path": string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor": string
+                    "cost_usd": number,"created_at"?: string,"id"?: string,"model_path": string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"unit"?: string | null,"valid_from"?: string,"valid_to"?: string | null,"vendor": string
                   }
                   Update: {
-                    "cost_usd"?: number,"created_at"?: string,"id"?: string,"model_path"?: string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor"?: string
+                    "cost_usd"?: number,"created_at"?: string,"id"?: string,"model_path"?: string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"unit"?: string | null,"valid_from"?: string,"valid_to"?: string | null,"vendor"?: string
                   }
                   Relationships: [
                     

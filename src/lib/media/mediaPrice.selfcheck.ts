@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 
 import { parseFalItemEstimate } from '@/lib/fal/client'
 
-import { referenceScale, tierKeyFor } from './mediaPrice'
+import { manualScale, tierKeyFor } from './mediaPrice'
 
 assert.equal(tierKeyFor({ resolution: '1080P' }), 'resolution=1080p')
 assert.equal(tierKeyFor({ resolution: '' }), 'default')
@@ -24,15 +24,22 @@ assert.equal(tierKeyFor({ audio: true }), 'audio=true', 'audio as a switch is a 
 assert.equal(tierKeyFor({ image_size: 'Square_HD' }), 'image_size=square_hd')
 assert.equal(tierKeyFor({ image_size: { width: 512, height: 512 } }), 'image_size=512x512')
 
-assert.equal(referenceScale('video', { duration: '10' }), 2)
-assert.equal(referenceScale('video', { duration: '5s' }), 1)
-assert.equal(referenceScale('video', {}), 1)
-assert.equal(referenceScale('image', { num_images: 4 }), 4)
-assert.equal(referenceScale('image', { num_images: 0 }), 1)
-assert.equal(referenceScale('image', {}), 1)
-assert.equal(referenceScale('image', {}, { num_layers: 'scalar' }), 4, 'layered default bills 4 layers')
-assert.equal(referenceScale('image', { num_layers: 2 }, { num_layers: 'scalar' }), 2, 'priced per requested layer')
-assert.equal(referenceScale('image', { num_layers: 2 }), 1, 'num_layers ignored where the model has no layers')
+// Manual prices: the unit decides the scale; a length or count must be a real number.
+assert.equal(manualScale('second', { duration: '10' }), 2)
+assert.equal(manualScale('second', { duration: '5s' }), 1)
+assert.equal(manualScale('second', { duration: 2 }), 0.4)
+assert.equal(manualScale('second', {}), null, 'no length is never 5 s')
+assert.equal(manualScale('second', { duration: 'auto' }), null, '"auto" is not a length')
+assert.equal(manualScale('second', { duration: 5, num_frames: 481 }), null, 'a length the unit does not cover')
+assert.equal(manualScale('image', { num_images: 4 }), 4)
+assert.equal(manualScale('image', { num_images: 0 }), null)
+assert.equal(manualScale('image', {}), null, 'no count is never 1 output')
+assert.equal(manualScale('image', { num_images: 1, max_images: 4 }), null, 'a count through extra')
+assert.equal(manualScale('layer', { num_layers: 2 }), 2, 'priced per requested layer')
+assert.equal(manualScale('layer', {}), null, 'no layer default is assumed')
+assert.equal(manualScale('request', { duration: 2 }), 1, 'flat price is never scaled')
+assert.equal(manualScale('request', { duration: 10 }), 1)
+assert.equal(manualScale(null, { duration: 5 }), null, 'a row with no unit is not a price')
 
 assert.deepEqual(
   parseFalItemEstimate({

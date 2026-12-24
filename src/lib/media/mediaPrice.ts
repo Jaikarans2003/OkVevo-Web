@@ -57,22 +57,33 @@ export function tierKeyFor(args: Record<string, unknown>): string {
   return parts.length ? parts.join(',') : 'default'
 }
 
-/** Fal layered models bill per output layer; this is their default when the request omits `num_layers`. */
-const FAL_DEFAULT_LAYERS = 4
+const UNIT_FIELDS: Record<string, string[]> = {
+  second: ['duration'],
+  image: ['num_images', 'num_outputs', 'batch_size'],
+  layer: ['num_layers'],
+}
+const QUANTITY_FIELD = /^(duration|n|num_\w+|max_\w+|\w+_count|\w*frames)$/
 
-/** Reference-job multiples for this request: video seconds ÷ 5, or image (or layer) count. */
-export function referenceScale(
-  type: 'image' | 'video',
-  args: Record<string, unknown>,
-  fields: Record<string, unknown> = {}
-): number {
-  if (type === 'video') {
-    const seconds = Number.parseFloat(String(args.duration ?? ''))
-    return seconds > 0 ? seconds / REFERENCE_SECONDS : 1
-  }
-  const layers = 'num_layers' in fields ? (args.num_layers ?? FAL_DEFAULT_LAYERS) : undefined
-  const n = Number(args.num_images ?? args.num_outputs ?? args.batch_size ?? layers ?? 1)
-  return Number.isInteger(n) && n > 0 ? n : 1
+function realNumber(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+(\.\d+)?s?$/i.test(v.trim()) ? Number.parseFloat(v) : NaN
+  return n > 0 ? n : null
+}
+
+/**
+ * Reference-job multiples (5 s, or 1 image/layer) for an approved manual price in `unit`.
+ * Null when the vendor body has no real length or count (missing, "auto"), or carries a
+ * length or count the unit doesn't cover. A per-request price is never scaled.
+ */
+export function manualScale(unit: string | null, body: Record<string, unknown>): number | null {
+  if (unit === 'request') return 1
+  const own = unit ? UNIT_FIELDS[unit] : undefined
+  if (!own) return null
+  if (Object.keys(body).some((k) => QUANTITY_FIELD.test(k) && !own.includes(k))) return null
+  const given = own.filter((k) => k in body).map((k) => realNumber(body[k]))
+  const n = given.length === 1 ? given[0] : null
+  if (n == null) return null
+  if (unit === 'second') return n / REFERENCE_SECONDS
+  return Number.isInteger(n) ? n : null
 }
 
 /**
@@ -99,16 +110,17 @@ export async function liveRouteCost(
   return null
 }
 
-/** Karan approved an exact `manual` price for these exact settings, with the vendor page it came from. */
-async function approvedManual(vendor: MediaVendor, modelPath: string, tierKey: string): Promise<boolean> {
-  const [row] = await sql`
-    select 1 from public.media_vendor_cost_overrides
+/** Unit of the exact `manual` price Karan approved for these settings (with the vendor page); null if none. */
+async function approvedManualUnit(vendor: MediaVendor, modelPath: string, tierKey: string): Promise<string | null> {
+  const [row] = await sql<{ unit: string | null }[]>`
+    select unit from public.media_vendor_cost_overrides
      where vendor = ${vendor} and model_path = ${modelPath} and tier_key = ${tierKey}
        and source = 'manual' and screenshot_url is not null
        and valid_from <= now() and (valid_to is null or valid_to > now())
+     order by valid_from desc
      limit 1
   `
-  return Boolean(row)
+  return row?.unit ?? null
 }
 
 type ResolveRow = {
@@ -137,17 +149,26 @@ export async function resolveMediaPrice(opts: {
   vendorModelId: string
   tierKey: string
   live?: LiveCost | null
-  scale?: number
-  /** The body attaches a video the vendor may bill by the second; an output-seconds rate can't price it. */
-  videoInput?: boolean
+  /** The exact translated vendor body. */
+  body: Record<string, unknown>
+  /** Clip-priced routes: the measured source clip is the length. */
+  clipSeconds?: number
 }): Promise<RoutePrice | null> {
-  if (!opts.live && opts.videoInput) return null
-  if (!opts.live && !(await approvedManual(opts.vendor, opts.vendorModelId, opts.tierKey))) return null
+  let scale = 1
+  if (!opts.live) {
+    // A manual rate can't price attached video seconds the vendor may bill.
+    if (opts.clipSeconds == null && attachesVideo(opts.body)) return null
+    const unit = await approvedManualUnit(opts.vendor, opts.vendorModelId, opts.tierKey)
+    const body = opts.clipSeconds == null ? opts.body : { ...opts.body, duration: opts.clipSeconds }
+    const s = manualScale(unit, body)
+    if (s == null) return null
+    scale = s
+  }
   const [r] = await sql<ResolveRow[]>`
     select * from public.resolve_media_price(
       ${opts.vendor}, ${opts.vendorModelId}, ${opts.tierKey},
       ${opts.live?.costUsd ?? null}::numeric, now(),
-      ${opts.live?.listUsd ?? null}::numeric, ${opts.scale ?? 1}::numeric
+      ${opts.live?.listUsd ?? null}::numeric, ${scale}::numeric
     )
   `
   if (!r?.price_credits || !r.settings_row_id || !r.cost_source) return null

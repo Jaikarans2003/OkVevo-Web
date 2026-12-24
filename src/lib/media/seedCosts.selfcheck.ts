@@ -12,17 +12,17 @@ import { hfRows, isPlainSheetNote, loadFalCosts, planSeed, planWrites } from '..
 
 const range = hfRows(151, 'vendor/model-a', '$0.10 – $1.10 / sec · 480p – 4k · 4–30s')
 assert.deepEqual(
-  range.map((r) => [r.tier_key, r.cost_usd, r.source]),
+  range.map((r) => [r.tier_key, r.cost_usd, r.source, r.unit]),
   [
-    ['resolution=480p', 0.5, 'manual'],
-    ['resolution=4k', 5.5, 'manual'],
+    ['resolution=480p', 0.5, 'manual', 'second'],
+    ['resolution=4k', 5.5, 'manual', 'second'],
   ],
   'range: only the two published end prices, reference 5 s; no midpoint average, no default'
 )
 assert.deepEqual(hfRows(152, 'vendor/model-e', '$0.10 – $1.10 / sec'), [], 'a range with no settings is not an exact price')
 
 const single = hfRows(106, 'model-b', '$2.00 / request')
-assert.deepEqual(single.map((r) => [r.tier_key, r.cost_usd, r.source]), [['default', 2, 'manual']])
+assert.deepEqual(single.map((r) => [r.tier_key, r.cost_usd, r.source, r.unit]), [['default', 2, 'manual', 'request']], 'flat price keeps its unit')
 
 const plan = planSeed(
   new Map([
@@ -36,11 +36,11 @@ const plan = planSeed(
 assert.deepEqual(plan.hidden.map((h) => h.reason), ['fal_not_hosting', 'no_price_on_console'])
 assert.deepEqual(plan.liveOnly.map((h) => h.path), ['vendor/token-model'], 'rows missing from the Fal cost file get no manual row')
 assert.deepEqual(
-  plan.seed.map((r) => [r.tier_key, r.cost_usd]),
+  plan.seed.map((r) => [r.tier_key, r.cost_usd, r.unit]),
   [
-    ['resolution=480p', 0.5],
-    ['resolution=720p', 1],
-    ['resolution=1080p', 2],
+    ['resolution=480p', 0.5, 'second'],
+    ['resolution=720p', 1, 'second'],
+    ['resolution=1080p', 2, 'second'],
   ],
   'Fal per-second rows store a 5 s reference job; no synthesized default'
 )
