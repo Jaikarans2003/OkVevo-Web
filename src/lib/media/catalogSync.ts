@@ -97,12 +97,13 @@ function inferModes(endpoint: string, type: 'image' | 'video'): string[] {
 }
 
 /** List-price snapshot on the route row: the price at the model's default settings (display only; quotes re-price). */
-function routePricingJson(price: RoutePrice, settings: Record<string, unknown>) {
+function routePricingJson(price: RoutePrice, settings: Record<string, unknown>, listUsd: number) {
   return {
     currency: 'USD',
     fetched_at: new Date().toISOString(),
     cost_source: price.costSource,
     reference_cost_usd: price.vendorCostUsd,
+    reference_list_cost_usd: listUsd,
     reference_price_credits: price.priceCredits,
     tier_key: price.tierKey,
     settings,
@@ -178,29 +179,32 @@ async function defaultPrice(
   path: string,
   type: 'image' | 'video',
   schema: RouteSchema
-): Promise<{ price: RoutePrice; settings: Record<string, unknown> } | null> {
+): Promise<{ price: RoutePrice; listUsd: number; settings: Record<string, unknown> } | null> {
   const mapped = listedRequest(schema, type)
   if (!('body' in mapped)) return null
   // Clip-priced routes list the price of a 5 s source clip; the quote measures the real one.
   const clipSeconds = isClipPriced(vendor, schema) ? REFERENCE_SECONDS : undefined
+  const live = await liveRouteCost(vendor, path, mapped.body)
   const price = await resolveMediaPrice({
     vendor,
     vendorModelId: path,
     tierKey: tierKeyFor(mapped.body),
-    live: await liveRouteCost(vendor, path, mapped.body),
+    live,
     body: mapped.body,
     clipSeconds,
   })
   const settings = Object.fromEntries(
     Object.entries(mapped.settings).filter(([k]) => k !== 'prompt' && !/(_image|_refs)$/.test(k))
   )
-  return price ? { price, settings: clipSeconds ? { ...settings, duration: clipSeconds } : settings } : null
+  if (!price) return null
+  const listUsd = price.costSource === 'live' && live ? live.listUsd : price.vendorCostUsd
+  return { price, listUsd, settings: clipSeconds ? { ...settings, duration: clipSeconds } : settings }
 }
 
 /** Route pricing JSON for the list price, or null when the route has no price at its defaults. */
 export async function listedPricing(vendor: 'fal' | 'higgsfield', path: string, type: 'image' | 'video', schema: RouteSchema) {
   const listed = await defaultPrice(vendor, path, type, schema)
-  return listed ? routePricingJson(listed.price, listed.settings) : null
+  return listed ? routePricingJson(listed.price, listed.settings, listed.listUsd) : null
 }
 
 /** The route's stored live list price (it carries settings) while the route is available; else null. */

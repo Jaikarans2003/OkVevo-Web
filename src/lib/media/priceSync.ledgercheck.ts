@@ -16,6 +16,7 @@ const { PRICE_SYNC_LEASE_ID, priceRoutes, recordCost } = await import('./priceSy
 const { listedPricing } = await import('./catalogSync')
 const { listMediaModels } = await import('./catalogApi')
 const { vendors } = await import('./vendors')
+const { quoteMediaModel } = await import('./quote')
 const { claimMediaSyncLease, releaseMediaSyncLease, MEDIA_SYNC_LEASE_ID } = await import('./syncLease')
 
 const path = `ledger/price-sync-${Date.now().toString(16)}`
@@ -110,6 +111,71 @@ await releaseMediaSyncLease(sql, MEDIA_SYNC_LEASE_ID)
       select distinct tier_key from public.media_vendor_cost_history where vendor = ${vendor} and model_path = ${salePath}
     `
     assert.deepEqual(keys.map((k) => k.tier_key), [full.pricing.tier_key], `${vendor}: history keyed like the list price`)
+  }
+
+  // Rows from before the switch priced a 5 s reference under the same key: never a sale against them.
+  {
+    const id = `ledger-sale-cutover-${stamp}`
+    const salePath = `ledger/sale-cutover-${stamp}`
+    const schema = { json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['4', '8'], default: '4' }, resolution } } }
+    await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, 'video', 'model', 'active')`
+    await sql`
+      insert into public.media_model_routes (model_id, vendor, vendor_model_id, available, vendor_input_schema)
+      values (${id}, 'fal', ${salePath}, true, ${sql.json(schema)})
+    `
+    await recordCost('fal', salePath, 'resolution=720p', { costUsd: 1, listUsd: 1, percentDiscount: 0 })
+    const [policy] = await sql<{ since: Date }[]>`select sale_history_since as since from public.media_catalog_policy where id = 'default'`
+    await sql`update public.media_catalog_policy set sale_history_since = now() where id = 'default'`
+    clock += 6 * 60_000
+    cost[salePath] = 0.8
+    await priceRoutes([{ vendor: 'fal', vendor_model_id: salePath, type: 'video', vendor_input_schema: schema }], {
+      falItems: 0, falPriced: 0, hfPriced: 0, changed: 0, added: 0,
+    })
+    const pricing = await listedPricing('fal', salePath, 'video', schema)
+    await sql`update public.media_model_routes set pricing = ${sql.json(pricing as never)} where vendor = 'fal' and vendor_model_id = ${salePath}`
+    const { models } = await listMediaModels({ q: id })
+    await sql`update public.media_catalog_policy set sale_history_since = ${policy!.since} where id = 'default'`
+    assert.equal(models.find((x) => x.id === id)?.sale, null, 'no sale against rows from before the switch')
+  }
+
+  // An OkVevo promotion moves list price, label and quote together, with no catalog sync in between.
+  {
+    const id = `ledger-promo-${stamp}`
+    const promoPath = `ledger/promo-${stamp}`
+    const schema = schemas.fal
+    await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, 'video', 'model', 'active')`
+    await sql`
+      insert into public.media_model_routes (model_id, vendor, vendor_model_id, available, vendor_input_schema)
+      values (${id}, 'fal', ${promoPath}, true, ${sql.json(schema)})
+    `
+    clock += 6 * 60_000
+    cost[promoPath] = 1
+    await priceRoutes([{ vendor: 'fal', vendor_model_id: promoPath, type: 'video', vendor_input_schema: schema }], {
+      falItems: 0, falPriced: 0, hfPriced: 0, changed: 0, added: 0,
+    })
+    const pricing = await listedPricing('fal', promoPath, 'video', schema)
+    await sql`update public.media_model_routes set pricing = ${sql.json(pricing as never)} where vendor = 'fal' and vendor_model_id = ${promoPath}`
+    const now = async () => {
+      const { models } = await listMediaModels({ q: id })
+      const q = await quoteMediaModel({ modelOrEndpoint: id, args: { prompt: 'p' }, runId: `promo-${stamp}-${clock++}`, uid: 'ledger-user', canonical: true })
+      assert.ok(!('error' in q), JSON.stringify(q))
+      return { m: models.find((x) => x.id === id)!, quote: q.holdCredits }
+    }
+    const before = await now()
+    assert.equal(before.quote, before.m.credits, 'list price = quote')
+    assert.equal(before.m.sale, null)
+    const [promo] = await sql<{ id: string }[]>`
+      insert into public.media_price_promotions (name, percent_off, applies_to, model_paths, starts_at, ends_at)
+      values ('ledger promo', 20, 'models', ${[id]}, now(), now() + interval '1 hour')
+      returning id
+    `
+    const during = await now()
+    assert.ok(during.m.credits < before.m.credits, 'promotion lowers the list price at once')
+    assert.equal(during.quote, during.m.credits, 'list price = quote during the promotion')
+    assert.deepEqual(during.m.sale && [during.m.sale.was_price_credits, during.m.sale.now_price_credits], [before.m.credits, during.m.credits], 'label matches')
+    await sql`update public.media_price_promotions set ended_early_at = now() where id = ${promo!.id}`
+    const after = await now()
+    assert.deepEqual([after.m.credits, after.quote, after.m.sale], [before.m.credits, before.m.credits, null], 'all three back to normal at once')
   }
   Date.now = realNow
   globalThis.fetch = realFetch

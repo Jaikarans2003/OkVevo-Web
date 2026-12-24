@@ -76,14 +76,19 @@ export async function listMediaModels(opts: {
     from public.media_models m
     cross join lateral (
       select jsonb_agg(
-               jsonb_build_object('credits', (r.pricing ->> 'reference_price_credits')::int, 'settings', coalesce(r.pricing -> 'settings', '{}'))
-               order by (r.pricing ->> 'reference_price_credits')::int
+               jsonb_build_object('credits', p.price_credits, 'settings', coalesce(r.pricing -> 'settings', '{}'))
+               order by p.price_credits
              ) as prices,
-             (array_agg(r.vendor order by (r.pricing ->> 'reference_price_credits')::int desc))[1] as vendor,
-             (array_agg(r.vendor_model_id order by (r.pricing ->> 'reference_price_credits')::int desc))[1] as vendor_model_id,
-             (array_agg(r.pricing ->> 'tier_key' order by (r.pricing ->> 'reference_price_credits')::int desc))[1] as tier_key
+             (array_agg(r.vendor order by p.price_credits desc))[1] as vendor,
+             (array_agg(r.vendor_model_id order by p.price_credits desc))[1] as vendor_model_id,
+             (array_agg(r.pricing ->> 'tier_key' order by p.price_credits desc))[1] as tier_key
         from public.media_model_routes r
-       where r.model_id = m.id and r.available and (r.pricing ->> 'reference_price_credits')::int > 0
+        -- The stored listed cost re-priced now, so a promotion that starts or ends shows at once.
+        cross join lateral public.resolve_media_price(
+          r.vendor, r.vendor_model_id, r.pricing ->> 'tier_key',
+          (r.pricing ->> 'reference_cost_usd')::numeric, now(), (r.pricing ->> 'reference_list_cost_usd')::numeric
+        ) p
+       where r.model_id = m.id and r.available and (r.pricing ->> 'reference_cost_usd')::numeric > 0 and p.price_credits > 0
     ) best
     left join lateral public.media_price_sale(best.vendor, best.vendor_model_id, best.tier_key) s on true
     where m.status = 'active'

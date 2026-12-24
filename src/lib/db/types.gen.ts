@@ -347,14 +347,14 @@ isOneToOne: true
                   ]
                 },"media_catalog_policy": {
                   Row: {
-                    "id": string,"last_report": NonNullable<Json>,"makers": (string)[],"max_models": number,"new_release_days": number,"updated_at": string
+                    "id": string,"last_report": NonNullable<Json>,"makers": (string)[],"max_models": number,"new_release_days": number,"sale_history_since": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "id": string,"last_report"?: NonNullable<Json>,"makers": (string)[],"max_models"?: number,"new_release_days"?: number,"updated_at"?: string
+                    "id": string,"last_report"?: NonNullable<Json>,"makers": (string)[],"max_models"?: number,"new_release_days"?: number,"sale_history_since"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "id"?: string,"last_report"?: NonNullable<Json>,"makers"?: (string)[],"max_models"?: number,"new_release_days"?: number,"updated_at"?: string
+                    "id"?: string,"last_report"?: NonNullable<Json>,"makers"?: (string)[],"max_models"?: number,"new_release_days"?: number,"sale_history_since"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     

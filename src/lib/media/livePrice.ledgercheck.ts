@@ -281,19 +281,19 @@ const quote = (id: string, args: Record<string, unknown>) =>
 // --- Model list: each route's price at its own default settings, lowest to highest; no default-tier price. ---
 {
   const m = await model()
-  const pricing = (credits: number, settings: Record<string, unknown>) =>
-    sql.json({ reference_price_credits: credits, tier_key: 'resolution=720p', settings } as never)
-  await sql`update public.media_model_routes set pricing = ${pricing(900, { duration: 8, resolution: '720p' })} where vendor_model_id = ${m.fal}`
-  await sql`update public.media_model_routes set pricing = ${pricing(600, { duration: 5, resolution: '720p' })} where vendor_model_id = ${m.hf}`
+  const pricing = (usd: number, settings: Record<string, unknown>) =>
+    sql.json({ reference_cost_usd: usd, reference_price_credits: credits(usd), tier_key: 'resolution=720p', settings } as never)
+  await sql`update public.media_model_routes set pricing = ${pricing(0.45, { duration: 8, resolution: '720p' })} where vendor_model_id = ${m.fal}`
+  await sql`update public.media_model_routes set pricing = ${pricing(0.3, { duration: 5, resolution: '720p' })} where vendor_model_id = ${m.hf}`
   const { models } = await listMediaModels({ q: m.id })
   const row = models.find((x) => x.id === m.id)
   assert.ok(row, 'listed from stored default-settings prices')
-  assert.equal(row.credits, 900, 'credits = the highest (v1.0.1 reads it)')
-  assert.equal(row.credits_min, 600)
-  assert.equal(row.credits_max, 900)
+  assert.equal(row.credits, credits(0.45), 'credits = the highest (v1.0.1 reads it)')
+  assert.equal(row.credits_min, credits(0.3))
+  assert.equal(row.credits_max, credits(0.45))
   assert.deepEqual(row.prices, [
-    { credits: 600, settings: { duration: 5, resolution: '720p' } },
-    { credits: 900, settings: { duration: 8, resolution: '720p' } },
+    { credits: credits(0.3), settings: { duration: 5, resolution: '720p' } },
+    { credits: credits(0.45), settings: { duration: 8, resolution: '720p' } },
   ])
 
   const unpriced = await model()
@@ -303,7 +303,8 @@ const quote = (id: string, args: Record<string, unknown>) =>
   // A failed estimate during catalog sync keeps the route's last live list price (it had settings);
   // a price stored before W2 (no settings) or an unavailable route is not kept.
   assert.deepEqual(await lastGoodPricing('fal', m.fal), {
-    reference_price_credits: 900,
+    reference_cost_usd: 0.45,
+    reference_price_credits: credits(0.45),
     tier_key: 'resolution=720p',
     settings: { duration: 8, resolution: '720p' },
   })
