@@ -128,6 +128,24 @@ await releaseExpiredHolds(later)
 assert.deepEqual(await debits(b), [4], 'charged the real cost (0.002 × 2), once')
 assert.equal(await balance(b), 10_000 - 4)
 
+// --- the hold follows the prompt's length (about 4 characters a token) ---------
+// A 100,000-token chat stopped early: its bill (0.1005 × 2 = 201) is above the old
+// 4,096-token hold of 25, so it was capped at 25 and we absorbed the rest.
+const holdOf = async (uid: string) =>
+  (await sql<{ estimated_credits: number }[]>`select estimated_credits from gateway_jobs where user_id = ${uid} order by created_at desc limit 1`)[0]!.estimated_credits
+const long = await user(10_000)
+const genLong = `gen-long-${stamp}`
+upstream = { chunks: reply(genLong).slice(0, 1), fail: true }
+await chat(long, { messages: [{ role: 'user', content: 'x'.repeat(400_000) }] })
+assert.ok((await holdOf(long)) >= 201, `hold covers a 100,000-token prompt (got ${await holdOf(long)})`)
+generations[genLong] = { id: genLong, total_cost: 0.1005 }
+await releaseExpiredHolds(later)
+assert.deepEqual(await debits(long), [201], 'a long stopped chat pays its real bill, not a 4,096-token cap')
+const withImage = await user(10_000)
+upstream = { chunks: reply(`gen-img-${stamp}`, { prompt_tokens: 10, completion_tokens: 5 }) }
+await chat(withImage, { messages: [{ role: 'user', content: [{ type: 'text', text: 'what is this?' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${'A'.repeat(1_000_000)}` } }] }] })
+assert.equal(await holdOf(withImage), 25, 'image data is not counted as text: the 4,096-token minimum holds')
+
 // No generation record: released free, as before.
 const c = await user(10_000)
 upstream = { chunks: reply(`gen-c-${stamp}`).slice(0, 1), fail: true }

@@ -94,13 +94,33 @@ function allowedModelsFromBody(body: unknown): string[] {
   return out;
 }
 
+const FILE_PARTS = new Set(['image_url', 'input_audio', 'file', 'video_url']);
+
+/** Prompt tokens from the request's text, about 4 characters a token, at least PROMPT_PAD_TOKENS.
+ * Image, audio and file data are not text. */
+function promptTokensFromBody(body: unknown): number {
+  let chars = 0;
+  const walk = (v: unknown): void => {
+    if (typeof v === 'string') {
+      if (!v.startsWith('data:')) chars += v.length;
+    } else if (Array.isArray(v)) {
+      v.forEach(walk);
+    } else if (v && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) if (!FILE_PARTS.has(k)) walk(x);
+    }
+  };
+  walk(body);
+  return Math.max(PROMPT_PAD_TOKENS, Math.ceil(chars / 4));
+}
+
 function estimateChatCredits(opts: {
   promptPerToken: number;
   completionPerToken: number;
+  promptTokens: number;
   maxTokens: number;
 }): number {
   return creditsFromTokens({
-    promptTokens: PROMPT_PAD_TOKENS,
+    promptTokens: opts.promptTokens,
     completionTokens: opts.maxTokens,
     promptPerToken: opts.promptPerToken,
     completionPerToken: opts.completionPerToken,
@@ -108,7 +128,7 @@ function estimateChatCredits(opts: {
 }
 
 /** Largest reply length (≤ maxTokens) whose hold fits `available` credits. */
-function affordableMaxTokens(rates: { promptPerToken: number; completionPerToken: number }, maxTokens: number, available: number): number {
+function affordableMaxTokens(rates: { promptPerToken: number; completionPerToken: number; promptTokens: number }, maxTokens: number, available: number): number {
   let lo = 0;
   let hi = maxTokens;
   while (lo < hi) {
@@ -176,9 +196,11 @@ export async function POST(request: NextRequest) {
   }
 
   const maxTokens = completionBudget(parsed);
+  const promptTokens = promptTokensFromBody(parsed);
   let estimated = estimateChatCredits({
     promptPerToken: rates.promptPerToken,
     completionPerToken: rates.completionPerToken,
+    promptTokens,
     maxTokens,
   });
   const requestId = crypto.randomUUID();
@@ -220,9 +242,9 @@ export async function POST(request: NextRequest) {
         // Available credits below the hold (out, or partly held by running jobs): lower this call's max_tokens to fit.
         const available =
           err instanceof InsufficientCreditsError || err instanceof InFlightBudgetError ? (err.shortfall?.available ?? 0) : 0;
-        const lowered = available > 0 ? affordableMaxTokens(rates, maxTokens, available) : 0;
+        const lowered = available > 0 ? affordableMaxTokens({ ...rates, promptTokens }, maxTokens, available) : 0;
         if (lowered < MIN_REPLY_TOKENS) throw err;
-        estimated = estimateChatCredits({ ...rates, maxTokens: lowered });
+        estimated = estimateChatCredits({ ...rates, promptTokens, maxTokens: lowered });
         rawBody = JSON.stringify({ ...(parsed as object), max_tokens: lowered, max_completion_tokens: undefined });
         await reserve(estimated);
       }
