@@ -115,5 +115,26 @@ const debits = async () =>
   assert.equal(a!.result_state, 'success', 'the saved success stays')
 }
 
+// --- An unclear Higgsfield submit we gave up on, later finished by Higgsfield: its cost is absorbed once, admin alerted. ---
+{
+  const run2 = `run-hook2-${stamp}`
+  const hf2 = `hf-hook2-${stamp}`
+  const q2 = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'y' }, runId: run2, uid, canonical: true })
+  if ('error' in q2) throw new Error(q2.error)
+  const { reserved: r2 } = await reserveMediaRun({ uid, runId: run2, bodyHash: `hash-${run2}`, quote: q2, extra: { runId: run2, endpoint: modelId, falBody: { prompt: 'y' } } })
+  await planMediaAttempts(r2.holdId, run2, q2)
+  await submitReservedHold(uid, run2, r2.holdId, false, false, { ...submitters, submit: async () => ({ ok: true, requestId: hf2, statusUrl: `https://platform.higgsfield.ai/requests/${hf2}/status`, responseUrl: `https://platform.higgsfield.ai/requests/${hf2}/status`, cancelUrl: `https://platform.higgsfield.ai/requests/${hf2}/cancel` }) })
+  await sql`update public.media_job_attempts set status = 'abandoned', vendor_request_id = null where hold_id = ${r2.holdId}`
+  const [a2] = await listMediaAttempts(r2.holdId)
+  const body = { request_id: hf2, status: 'completed', payload: { video: { url: 'https://cdn.vendor.test/late.mp4' } } }
+  for (let i = 0; i < 2; i++) assert.equal((await route.POST(signed(body, a2!.idempotency_key))).status, 200)
+  const [job] = await sql<{ absorbed_credits: number | null; absorbed_usd: string | null; absorbed_reason: string | null }[]>`
+    select absorbed_credits, absorbed_usd, absorbed_reason from public.media_jobs where id = ${r2.holdId}`
+  assert.equal(job!.absorbed_credits, a2!.price_snapshot!.media!.priceCredits, 'absorbed once at the quoted price')
+  assert.equal(Number(job!.absorbed_usd), a2!.price_snapshot!.media!.vendorCostUsd)
+  assert.equal(job!.absorbed_reason, 'unclear_submit_ran')
+  assert.ok((await sql`select 1 from public.ops_alerts where id like ${`falDrift-media-unclear-submit-ran-${r2.holdId}-%`}`).length > 0, 'admin alerted')
+}
+
 await sql.end()
 console.log('webhookSave.ledgercheck: ok')

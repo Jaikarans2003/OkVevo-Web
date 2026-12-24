@@ -170,9 +170,8 @@ export async function deliverLateFiles(limit = 10, deadlineMs = Infinity): Promi
     if (!a || !vendor) continue
     try {
       const result = vendor.falQueue ? await vendor.getResult(a.status_url ?? '') : { state: 'success', payload: a.result }
-      if (result.state !== 'success') continue
-      const urls = extractOutputUrls(result.payload)
-      if (urls.length === 0) continue
+      const urls = result.state === 'success' ? extractOutputUrls(result.payload) : []
+      if (urls.length === 0) throw new Error(`no deliverable file (${result.state})`)
       const outputs = []
       for (const [index, sourceUrl] of urls.entries()) outputs.push(await finishDeps.save({ runId: r.hold_id, sourceUrl, index }))
       const done = await sql`

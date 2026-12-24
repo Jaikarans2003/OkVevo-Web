@@ -3,10 +3,11 @@
  * The wait route or the every-minute timer finishes the job (files, then charge).
  */
 import { sql } from '@/lib/db/client'
+import { withTx } from '@/lib/db/tx'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 import type { AttemptRow } from './attempts'
-import type { Vendor, VendorResult } from './vendors'
+import { mediaVendor, type Vendor, type VendorResult } from './vendors'
 
 /** saved: on the live attempt · late: a replaced or abandoned attempt (never charged) · known: an older job · unmatched: alerted. */
 export type WebhookSave = 'saved' | 'late' | 'known' | 'unmatched'
@@ -26,6 +27,7 @@ export async function saveWebhookResult(o: {
   if (!a || (a.vendor_request_id ? a.vendor_request_id !== o.requestId : !waiting)) {
     return (await knownJob(o.vendor, o.requestId)) ? 'known' : unmatched(o.vendor, o.requestId)
   }
+  if (o.state === 'success' && a.status === 'abandoned') await absorbUnclearSubmit(a)
   if (o.state !== 'pending') {
     await sql`
       update public.media_job_attempts
@@ -53,6 +55,33 @@ async function knownJob(vendor: Vendor, requestId: string): Promise<boolean> {
     limit 1
   `
   return rows.length > 0
+}
+
+/** An unclear submit we moved past turned out to run: the vendor bills it, the user never pays for it. */
+async function absorbUnclearSubmit(a: AttemptRow): Promise<void> {
+  const q = a.price_snapshot?.media
+  if (!q || !mediaVendor(a.vendor)?.quoteIsFinal) return
+  const recorded = await withTx(async (tx) => {
+    const [hit] = await tx`
+      update public.media_job_attempts set billed_usd = ${q.vendorCostUsd}
+       where hold_id = ${a.hold_id} and attempt_n = ${a.attempt_n} and billed_usd is null
+      returning 1
+    `
+    if (!hit) return false
+    await tx`
+      update public.media_jobs
+         set absorbed_credits = coalesce(absorbed_credits, 0) + ${q.priceCredits},
+             absorbed_usd = coalesce(absorbed_usd, 0) + ${q.vendorCostUsd},
+             absorbed_reason = coalesce(absorbed_reason, 'unclear_submit_ran')
+       where id = ${a.hold_id}
+    `
+    return true
+  })
+  if (!recorded) return
+  await sendOpsAlert(
+    { severity: 'HIGH', condition: 'media-unclear-submit-ran', id: `${a.hold_id}-${a.attempt_n}`, text: `an unclear ${a.vendor} submit we moved past ran anyway; its cost is absorbed, user not charged` },
+    { nowMs: Date.now(), store: alertStore(sql) }
+  )
 }
 
 async function unmatched(vendor: Vendor, requestId: string): Promise<'unmatched'> {
