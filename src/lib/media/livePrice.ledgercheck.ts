@@ -309,6 +309,26 @@ const quote = (id: string, args: Record<string, unknown>) =>
   const back = await route(kept.fal)
   assert.equal(back.available, true)
   assert.equal(back.pricing?.reference_price_credits, credits(0.5), 'fresh live price replaces the kept one')
+
+  // A route whose estimate ignores the attached clip's length never lists that estimate.
+  const lip = await model()
+  const lipPath = 'fal-ai/sync-lipsync'
+  await sql`delete from public.media_vendor_cost_overrides where model_path = ${lipPath} and note = 'ledgercheck'`
+  await sql`delete from public.media_model_routes where vendor = 'fal' and vendor_model_id = ${lipPath}`
+  await sql`
+    insert into public.media_model_routes (model_id, vendor, vendor_model_id, available, last_error, pricing, vendor_input_schema)
+    values (${lip.id}, 'fal', ${lipPath}, true, 'unit_not_meterable', ${sql.json(lastLive as never)}, ${sql.json({
+      fields: { video_url: 'scalar', audio_url: 'scalar' },
+      json_schema: { properties: { video_url: { type: 'string' }, audio_url: { type: 'string' } }, required: ['video_url', 'audio_url'] },
+    } as never)})
+  `
+  plans[lipPath] = [live(0.035)]
+  const before = calls.filter((c) => c.model === lipPath).length
+  await recheckUnmeterableFalRoutes()
+  assert.equal(calls.filter((c) => c.model === lipPath).length, before, 'no live estimate asked for a clip-priced route')
+  const lr = await route(lipPath)
+  assert.notEqual(lr.pricing?.reference_price_credits, credits(0.035), 'the length-blind estimate is never the list price')
+  await sql`delete from public.media_model_routes where vendor = 'fal' and vendor_model_id = ${lipPath}`
   globalThis.fetch = realFetch
 }
 

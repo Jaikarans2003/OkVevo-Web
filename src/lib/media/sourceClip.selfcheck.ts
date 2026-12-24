@@ -14,6 +14,10 @@ const clipSchema = { fields: { video_url: 'scalar', image_urls: 'array', resolut
 assert.equal(isClipPriced('higgsfield', clipSchema), true)
 assert.equal(isClipPriced('higgsfield', { fields: { video_url: 'scalar', duration: 'scalar' } }), false)
 assert.equal(isClipPriced('fal', clipSchema), false)
+// fal routes whose free estimate ignores the attached clip's length (24 Dec probe, vendor page bills per minute of video).
+assert.equal(isClipPriced('fal', clipSchema, 'fal-ai/sync-lipsync'), true)
+assert.equal(isClipPriced('fal', clipSchema, 'fal-ai/sync-lipsync/v3'), true)
+assert.equal(isClipPriced('fal', clipSchema, 'fal-ai/kling-video/o1/video-to-video/edit'), false, 'its estimate counts the clip')
 assert.equal(isClipPriced('higgsfield', { fields: { prompt: 'scalar' } }), false)
 assert.equal(isClipPriced('higgsfield', null), false)
 
