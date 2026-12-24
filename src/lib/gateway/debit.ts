@@ -322,6 +322,8 @@ export type GatewayJobFields = {
   uid: string;
   /** OpenRouter generation id from the first reply chunk (chat). */
   generationId?: string;
+  /** sha256 of the chat messages: an identical resend is the same answer. */
+  requestHash?: string;
   provider: GatewayProvider;
   estimatedCredits: number;
   status: JobRecord['status'];
@@ -362,6 +364,22 @@ export type GatewayJobFields = {
 export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
 /** How long a stopped chat reply keeps its hold before its OpenRouter generation record is read. */
 export const STOPPED_BILL_WAIT_MS = 2 * 60 * 1000;
+
+/**
+ * The app resent a reply that was cut off (dropped connection): that is the same
+ * answer, so the cut-off part waiting for its bill is released free, and only
+ * the resent reply is charged. A live reply has a full hold TTL, so it is never matched.
+ */
+export async function releaseResentReplies(uid: string, requestId: string, requestHash: string): Promise<void> {
+  const rows = await sql<{ id: string }[]>`
+    select id from gateway_jobs
+     where user_id = ${uid} and provider = 'openrouter' and status = 'reserved'
+       and request_hash = ${requestHash} and id <> ${requestId}
+       and generation_id is not null
+       and hold_expires_at <= ${new Date(Date.now() + STOPPED_BILL_WAIT_MS)}
+  `;
+  for (const r of rows) await releaseCredits(r.id, { from: ['reserved'], patch: { releaseReason: 'resent' } });
+}
 
 /**
  * Section E amounts for the paying wallet: what it has now, what running jobs

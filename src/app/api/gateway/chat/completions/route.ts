@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { NextRequest, NextResponse } from 'next/server';
 
 import { env } from '@/config/env';
@@ -13,6 +15,7 @@ import {
   PlanConcurrencyError,
   PlanNotActiveError,
   releaseCredits,
+  releaseResentReplies,
   reserveCredits,
   settleCompletedChat,
 } from '@/lib/gateway/debit';
@@ -178,6 +181,9 @@ export async function POST(request: NextRequest) {
     maxTokens,
   });
   const requestId = crypto.randomUUID();
+  const requestHash = createHash('sha256')
+    .update(JSON.stringify((parsed as { messages?: unknown }).messages ?? null))
+    .digest('hex');
 
   // Router aliases must always reserve (positive ceiling rates). Free catalog
   // models still skip when estimated === 0.
@@ -198,6 +204,7 @@ export async function POST(request: NextRequest) {
           requestedModel:
             acceptedRequestedModel(request.headers.get('x-okvevo-requested-model'), model) ??
             model,
+          requestHash,
         },
         orgPublicId,
         endCustomerRef,
@@ -230,6 +237,7 @@ export async function POST(request: NextRequest) {
       if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
       throw err;
     }
+    await releaseResentReplies(uid, requestId, requestHash);
   }
 
   let upstream: Response;

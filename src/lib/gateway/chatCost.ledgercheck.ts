@@ -133,6 +133,28 @@ upstream = { chunks: [], fail: true }
 await chat(c2)
 assert.equal(await balance(c2), 10_000)
 
+// --- connection drops mid-reply, the app resends: charged once ---------------
+const r1 = await user(10_000)
+const genCut = `gen-cut-${stamp}`
+upstream = { chunks: reply(genCut).slice(0, 1), fail: true }
+await chat(r1)
+generations[genCut] = { id: genCut, total_cost: 0.002 }
+upstream = { chunks: reply(`gen-full-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
+assert.equal((await chat(r1)).status, 200)
+await releaseExpiredHolds(later)
+assert.deepEqual(await debits(r1), [8], 'the resent reply is charged once; the cut-off part is not charged again')
+assert.equal(await balance(r1), 10_000 - 8)
+// A different message after a stop is not a resend: the stopped part is still charged.
+const r2 = await user(10_000)
+const genStop = `gen-stop-${stamp}`
+upstream = { chunks: reply(genStop).slice(0, 1), fail: true }
+await chat(r2)
+generations[genStop] = { id: genStop, total_cost: 0.002 }
+upstream = { chunks: reply(`gen-next-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
+await chat(r2, { messages: [{ role: 'user', content: 'something else' }] })
+await releaseExpiredHolds(later)
+assert.deepEqual((await debits(r2)).sort(), [4, 8])
+
 // --- small balance: lower max_tokens instead of refusing ---------------------
 const d = await user(20)
 upstream = { chunks: reply(`gen-d-${stamp}`, { prompt_tokens: 10, completion_tokens: 10, cost: 0.0001 }) }
