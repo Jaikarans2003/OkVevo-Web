@@ -81,6 +81,8 @@ export async function listJobs(uid: string, after: string | null, limit = LIST_L
            updated_at::text as cursor_at
       from public.media_jobs
      where user_id = ${uid}
+       -- A change still committing can carry an older updated_at; stay behind it so the cursor never skips one.
+       and updated_at < now() - interval '5 seconds'
        and (${c === null} or (updated_at, id) > (${c?.at ?? null}::text::timestamptz, ${c?.id ?? ''}))
      order by updated_at, id
      limit ${n}

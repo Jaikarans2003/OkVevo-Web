@@ -107,5 +107,13 @@ const debits = async () =>
   assert.equal((await listMediaAttempts(holdId))[0]!.result_state, 'success', 'unchanged')
 }
 
+// --- A signed "failed" after a saved success never flips the job to failure. ---
+{
+  const res = await route.POST(signed({ request_id: hfId, status: 'failed' }, attempt!.idempotency_key))
+  assert.equal(res.status, 200)
+  const [a] = await listMediaAttempts(holdId)
+  assert.equal(a!.result_state, 'success', 'the saved success stays')
+}
+
 await sql.end()
 console.log('webhookSave.ledgercheck: ok')

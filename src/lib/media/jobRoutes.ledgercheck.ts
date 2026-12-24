@@ -192,6 +192,8 @@ const slow = await start(uid, 'slow')
 // --- List: cursor, at most the limit, fresh links, client_ref. ---
 {
   await sql`update public.media_jobs set client_ref = ${sql.json({ session: 's1', message: 'm1' })} where id = ${done.holdId}`
+  assert.ok(!(await listJobs(uid, null)).jobs.some((j) => j.id === done.holdId), 'a change from the last 5 s is not listed yet')
+  await sql`update public.media_jobs set updated_at = updated_at - interval '10 seconds' where user_id = ${uid}`
   const first = await (await listRoute.GET(call('?limit=1', uid))).json()
   assert.equal(first.jobs.length, 1)
   assert.ok(first.next, 'more to read')

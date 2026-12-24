@@ -32,8 +32,13 @@ const stamp = Date.now().toString(16)
 let seq = 0
 
 let routes: Record<string, unknown> = {}
+// Network trouble for the next calls: an Error is a dropped connection, a number an HTTP status.
+let trouble: (Error | number)[] = []
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = String(input instanceof Request ? input.url : input)
+  const next = trouble.shift()
+  if (next instanceof Error) throw next
+  if (next !== undefined) return new Response('bad gateway', { status: next })
   if (url in routes) return Response.json(routes[url])
   return new Response('not found', { status: 404 })
 }) as typeof fetch
@@ -230,6 +235,62 @@ async function start(modelId: string, name: string, submit?: SubmitResult | Subm
   assert.equal(await debits(holdId), 0)
   assert.equal(await wallet(uid), 5000)
   await ledgerClean('two hours')
+}
+
+// --- 3 dropped connections, then a 502: still held, then one charge and one file. ---
+{
+  const falId = `fal-flaky-${stamp}`
+  const { uid, holdId } = await start(falModel, 'flaky', accepted(falId, 'https://queue.fal.run/m'))
+  routes = {
+    [`https://queue.fal.run/m/requests/${falId}/status`]: { status: 'COMPLETED', response_url: `https://queue.fal.run/m/requests/${falId}` },
+    [`https://queue.fal.run/m/requests/${falId}`]: video,
+  }
+  trouble = [new Error('socket hang up'), new Error('ECONNRESET'), new Error('socket hang up'), 502]
+  for (let i = 0; i < 4; i++) {
+    assert.equal(await check(holdId), 'pending', `bad network round ${i + 1}: nothing decided`)
+    assert.equal(await wallet(uid), 4000, 'still held')
+  }
+  assert.equal(await check(holdId), 'finished')
+  assert.equal(await debits(holdId), 1000, 'one charge')
+  assert.equal(filesFor(holdId).length, 1, 'one file')
+  await ledgerClean('flaky network')
+}
+
+// --- An unrecognised file link stays held through the timer, even past the 10-minute save rule. ---
+{
+  const hfId = `hf-odd-${stamp}`
+  const { uid, holdId } = await start(hfModel, 'odd', accepted(hfId, 'https://platform.higgsfield.ai'))
+  const [a] = await listMediaAttempts(holdId)
+  await saveWebhookResult({ vendor: 'higgsfield', attemptKey: a!.idempotency_key, requestId: hfId, state: 'success', result: { result_file: { url: 'https://vendor.test/r.bin' } } })
+  await sql`update public.media_job_attempts set result_at = now() - interval '11 minutes' where hold_id = ${holdId}`
+  assert.equal(await check(holdId), 'held')
+  assert.equal(await wallet(uid), 4000, 'not refunded')
+  assert.notEqual((await state(holdId)).state, 'failed')
+  await ledgerClean('odd link via timer')
+}
+
+// --- Job row left queued while its credits are already submitted: the timer still finishes it. ---
+{
+  const hfId = `hf-lagged-${stamp}`
+  const { uid, holdId } = await start(hfModel, 'lagged', accepted(hfId, 'https://platform.higgsfield.ai'))
+  await sql`update public.media_jobs set state = 'queued' where id = ${holdId}`
+  const [a] = await listMediaAttempts(holdId)
+  await saveWebhookResult({ vendor: 'higgsfield', attemptKey: a!.idempotency_key, requestId: hfId, state: 'success', result: video })
+  assert.equal(await check(holdId), 'finished')
+  assert.equal(await debits(holdId), 1000)
+  assert.equal(await wallet(uid), 4000)
+  await ledgerClean('queued row, submitted hold')
+}
+
+// --- A status check that keeps failing past 2 h alerts admin (credits stay held). ---
+{
+  const { uid, holdId } = await start(falModel, 'dark', accepted(`fal-dark-${stamp}`, 'https://queue.fal.run/m'))
+  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  trouble = [new Error('ECONNREFUSED')]
+  assert.equal(await check(holdId), 'pending')
+  trouble = []
+  assert.equal(await wallet(uid), 4000)
+  assert.ok(await alerted('media-status-unreachable', holdId), 'admin alert')
 }
 
 // --- A vendor switch cut off mid-call (attempt 1 failed, attempt 2 never confirmed): released at 2 h, admin alerted. ---
