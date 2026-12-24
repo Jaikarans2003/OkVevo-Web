@@ -1,5 +1,6 @@
 import { cancelHiggsfield, estimateHiggsfield, higgsfieldStatus, submitHiggsfield } from '../higgsfieldClient'
 import { loadHiggsfieldMap, type HiggsfieldMapEntry } from '../higgsfieldMap'
+import { errorJson, vendorError } from '../errors'
 import { verifyHiggsfieldWebhook } from '../verifyHiggsfieldWebhook'
 
 import type { MediaVendor, VendorCost, VendorResult } from './index'
@@ -75,5 +76,16 @@ export const higgsfield: MediaVendor<HiggsfieldMapEntry[]> = {
       payload: event.payload,
       failureDetail: status,
     }
+  },
+
+  readError(status, body) {
+    const state = String((typeof body === 'string' ? body : errorJson(body).status) ?? '').toLowerCase()
+    if (state === 'nsfw') return vendorError('content_rejected', { next: true })
+    if (status === 429) return vendorError('busy', { next: true })
+    if (status === 401 || status === 403) return vendorError('model_unavailable', { next: true, admin: true })
+    if (status === 404 || status === 423 || status === 503) return vendorError('model_unavailable', { next: true })
+    if (status === 400 || status === 422) return vendorError('invalid_setting')
+    if (status == null || status >= 500) return vendorError('generation_failed', { next: true })
+    return vendorError('invalid_setting')
   },
 }

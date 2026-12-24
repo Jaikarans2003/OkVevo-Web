@@ -2,6 +2,8 @@
  * One interface per media vendor. Vendor-specific calls live only under this
  * folder; `scripts/check-vendor-names.mjs` fails CI on vendor-name branches elsewhere.
  */
+import type { VendorError } from '../errors'
+
 import { fal } from './fal'
 import { higgsfield } from './higgsfield'
 
@@ -20,7 +22,10 @@ export type VendorSubmitFail = {
   status: number | null
   /** Sent but no clear answer: the vendor may still run it. */
   ambiguous?: boolean
+  /** Raw vendor text: logs and attempt rows only, never a client reply. */
   message: string
+  /** The vendor's error body, for `readError`. */
+  body?: unknown
 }
 
 export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number }
@@ -66,6 +71,8 @@ export type MediaVendor<Listing = unknown> = {
   /** Cancel, then true only once the vendor reports the job failed or cancelled. */
   cancelAndConfirm(cancelUrl: string, statusUrl: string): Promise<boolean>
   readWebhook(headers: Headers, rawBody: Buffer): Promise<VendorWebhook>
+  /** The vendor's HTTP status (null for a finished-job failure) and body → our error code. */
+  readError(status: number | null, body: unknown): VendorError
 }
 
 export const vendors = { fal, higgsfield }

@@ -65,6 +65,7 @@ import {
   resolveUploadRefs,
 } from '@/lib/fal/mediaResolve';
 import { persistSoulCharacter, soulCharacterDenied } from '@/lib/media/soulCharacters';
+import { isMediaErrorCode, mediaErrorBody, mediaErrorMessage, type MediaErrorCode } from '@/lib/media/errors';
 import { vendorOfSnapshot, vendors, type Vendor } from '@/lib/media/vendors';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
 import { parseFalQueuePath } from '@/lib/fal/queuePath';
@@ -512,6 +513,7 @@ type SubmitOutcome =
       message: string;
       vendorCode?: VendorErrorCode;
       vendorStatus?: number;
+      code?: MediaErrorCode;
     };
 
 async function alertFal(condition: string, id: string, text: string) {
@@ -564,14 +566,18 @@ async function submitMediaRun(
     const clientMessage = contentBlocked
       ? CONTENT_BLOCKED_MESSAGE
       : outcome.kind === 'rejected'
-        ? outcome.message.slice(0, 400)
+        ? mediaErrorMessage(outcome.code)
         : FAL_NOT_ACCEPTED_MESSAGE;
     await releaseCredits(holdId, {
       from: ['dispatching'],
       patch: {
         releaseReason: 'fal_not_accepted',
         clientMessage,
-        ...(contentBlocked ? { clientCode: 'content_blocked' } : {}),
+        ...(contentBlocked
+          ? { clientCode: 'content_blocked' }
+          : outcome.kind === 'rejected'
+            ? { clientCode: outcome.code }
+            : {}),
       },
     });
     await markFalRun(uid, runId, { phase: 'released' });
@@ -579,7 +585,9 @@ async function submitMediaRun(
       await finishSlot(uid, holdId);
       await dispatchQueued(uid);
     }
-    if (outcome.kind === 'rejected') return { ok: false, status: outcome.status, message: clientMessage };
+    if (outcome.kind === 'rejected') {
+      return { ok: false, status: outcome.status, message: clientMessage, code: outcome.code };
+    }
     return { ok: false, status: contentBlocked ? 422 : 502, message: clientMessage };
   }
   const a = outcome.attempt;
@@ -1156,6 +1164,9 @@ async function handleSubmit(
         { status: outcome.status }
       );
     }
+    if (!outcome.ok && outcome.code) {
+      return NextResponse.json(mediaErrorBody(outcome.code, { message: outcome.message }), { status: outcome.status });
+    }
     if (!outcome.ok) return jsonError(outcome.status, outcome.message);
     if (outcome.queued) {
       const slot = await slotView(uid, holdId);
@@ -1243,6 +1254,9 @@ export async function handleStatus(uid: string, requestId: string): Promise<Resp
         return NextResponse.json(vendorErrorBody(job.clientCode, job.vendorStatus ?? 0, message), {
           status: 502,
         });
+      }
+      if (isMediaErrorCode(job.clientCode)) {
+        return NextResponse.json(mediaErrorBody(job.clientCode, { message }), { status: 502 });
       }
       return jsonError(502, message);
     }
@@ -1441,7 +1455,6 @@ export async function handleFalQueue(
     return jsonError(405, 'method not allowed');
   } catch (err) {
     console.error('fal queue failed', parsed.kind, err);
-    const msg = err instanceof Error ? err.message : 'Fal queue failed';
-    return jsonError(502, msg);
+    return NextResponse.json(mediaErrorBody('internal_error'), { status: 502 });
   }
 }

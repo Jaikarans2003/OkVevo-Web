@@ -246,9 +246,12 @@ async function finishMedia(holdId: string) {
     fakes({ fal: [{ ok: false, status: 400, message: 'fal submit 400: bad prompt' }] }, calls)
   )
   assert.equal(outcome.ok, false)
+  assert.equal(!outcome.ok && outcome.code, 'invalid_setting', 'vendor 400 → our code')
+  assert.doesNotMatch(!outcome.ok ? outcome.message : '', /bad prompt|fal/i, 'raw vendor text stays in logs')
   assert.equal(calls.length, 1, 'second route never tried on an input error')
   assert.equal(await balance(uid), 1000)
   assert.equal((await readGatewayJob(holdId))?.status, 'released')
+  assert.equal((await readGatewayJob(holdId))?.clientCode, 'invalid_setting')
   assert.deepEqual(
     (await listMediaAttempts(holdId)).map((a) => a.status),
     ['failed', 'abandoned']

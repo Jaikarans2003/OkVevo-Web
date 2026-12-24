@@ -9,6 +9,7 @@ import { withTx } from '@/lib/db/tx'
 import { insertJob, lockJob, updateJob } from '@/lib/db/wallet'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
+import type { MediaErrorCode } from './errors'
 import { classifyVendorFailure } from './fallback'
 import { mediaQuoteSnapshot, type MediaQuoteResult } from './quote'
 import { recordRouteFailure, recordRouteSuccess } from './router'
@@ -145,7 +146,7 @@ function breakerModelId(a: AttemptRow): string {
 
 export type AttemptsOutcome =
   | { kind: 'submitted'; attempt: AttemptRow }
-  | { kind: 'rejected'; status: number; message: string }
+  | { kind: 'rejected'; status: number; code: MediaErrorCode }
   | { kind: 'exhausted'; contentBlocked: boolean; message: string }
   | { kind: 'busy' }
 
@@ -176,7 +177,8 @@ export async function runMediaAttempts(
       recordRouteSuccess(a.vendor, breakerModelId(a))
       return { kind: 'submitted', attempt: row! }
     }
-    const moderation = isModerationFailure(res.message)
+    const vendorErr = vendors[a.vendor].readError(res.status, res.body ?? res.message)
+    const moderation = vendorErr.code === 'content_rejected' || isModerationFailure(res.message)
     const c = classifyVendorFailure({
       status: res.status,
       network: res.ambiguous === true,
@@ -191,7 +193,7 @@ export async function runMediaAttempts(
     })
     if (!c.fallback) {
       await abandonPlanned(holdId)
-      return { kind: 'rejected', status: res.status ?? 400, message: res.message }
+      return { kind: 'rejected', status: res.status ?? 400, code: vendorErr.code }
     }
     if (!moderation) recordRouteFailure(a.vendor, breakerModelId(a))
   }
@@ -279,7 +281,9 @@ export async function resolveAttemptResult(
       ? { action: 'settle', contentBlocked: false }
       : { action: 'ignore' }
   }
-  const moderation = isModerationFailure(opts.failureDetail)
+  const moderation =
+    vendors[opts.vendor].readError(null, opts.failureDetail).code === 'content_rejected' ||
+    isModerationFailure(opts.failureDetail)
   const reason = classifyVendorFailure({ terminalFailed: true, contentModeration: moderation }).reason
   if (!(await markAttempt(a, 'submitted', { status: 'failed', failureReason: reason }))) {
     return { action: 'ignore' }

@@ -10,12 +10,17 @@ import { applyFalSafetyOff } from '@/lib/fal/safety'
 import { verifyFalWebhook } from '@/lib/fal/verifyWebhook'
 
 import { BOOTSTRAP_FAL_ENDPOINTS } from '../bootstrapFalEndpoints'
+import { errorJson, vendorError } from '../errors'
 import { listFalCommercialCatalog, type FalDiscoveredEndpoint, type FalOtherEndpoint } from '../falDiscover'
 import { TOKEN_SPECS, tokenHoldUsd } from '../tokenHold'
 
 import type { MediaVendor } from './index'
 
 export type FalListing = { visual: FalDiscoveredEndpoint[]; other: FalOtherEndpoint[] }
+
+const FAL_FILE_ERRORS = /^(image_load_error|file_download_error|file_too_large|unsupported_\w+_format)$/
+/** pydantic `ctx` keys that carry a limit: `expected`, `ge`, `le`, `max_duration`, `max_width`, ... */
+const FAL_LIMIT_KEYS = /^(expected|ge|gt|le|lt|min_\w+|max_\w+)$/
 
 export const fal: MediaVendor<FalListing> = {
   name: 'fal',
@@ -79,6 +84,7 @@ export const fal: MediaVendor<FalListing> = {
         status: f.status || null,
         ambiguous: f.kind === 'ambiguous',
         message: err instanceof Error ? err.message : 'fal submit failed',
+        body: f.body,
       }
     }
   },
@@ -133,5 +139,22 @@ export const fal: MediaVendor<FalListing> = {
       failureDetail: event.error ?? event.payload,
       metrics: event.metrics,
     }
+  },
+
+  readError(status, body) {
+    const b = errorJson(body)
+    const details = Array.isArray(b.detail) ? (b.detail as Array<Record<string, unknown> | null>) : []
+    const types = [b.error_type, ...details.map((d) => d?.type)].filter((t): t is string => typeof t === 'string')
+    if (status === 429) return vendorError('busy', { next: true })
+    if (status === 401 || status === 403) return vendorError('model_unavailable', { next: true, admin: true })
+    if (status === 404) return vendorError('model_unavailable', { next: true })
+    if (types.includes('content_policy_violation')) return vendorError('content_rejected', { next: true })
+    if (types.some((t) => FAL_FILE_ERRORS.test(t))) return vendorError('unsupported_file')
+    if (status === 422) {
+      const limited = details.some((d) => d?.ctx && typeof d.ctx === 'object' && Object.keys(d.ctx).some((k) => FAL_LIMIT_KEYS.test(k)))
+      return limited ? vendorError('invalid_setting') : vendorError('generation_failed', { retryable: false })
+    }
+    if (status == null || status >= 500) return vendorError('generation_failed', { next: true })
+    return vendorError('invalid_setting')
   },
 }
