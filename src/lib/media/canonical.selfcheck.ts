@@ -73,7 +73,22 @@ const doc = {
 assert.deepEqual(inputSchemaFromOpenApi(doc, 'm/x'), {
   fields: { prompt: 'scalar', image_urls: 'array', n: 'scalar' },
   required: ['prompt'],
+  json_schema: doc.components.schemas.In,
 })
+const nested = {
+  paths: { '/m/y': { post: { requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/In' } } } } } } },
+  components: {
+    schemas: {
+      In: { properties: { image_size: { anyOf: [{ $ref: '#/components/schemas/Size' }, { enum: ['square'] }] }, loop: { $ref: '#/components/schemas/In' } } },
+      Size: { properties: { width: { type: 'integer', maximum: 14142 } } },
+    },
+  },
+}
+assert.deepEqual(
+  inputSchemaFromOpenApi(nested, 'm/y')?.json_schema,
+  { properties: { image_size: { anyOf: [{ properties: { width: { type: 'integer', maximum: 14142 } } }, { enum: ['square'] }] }, loop: {} } },
+  'refs inlined; a cycle becomes {}'
+)
 
 // nano-banana-2.1/edit: anyOf alternatives (image_urls | video_url | pdf_url) are not all required.
 const nano = inputSchemaFromOpenApi(

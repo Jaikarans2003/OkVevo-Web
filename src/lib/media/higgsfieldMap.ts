@@ -27,6 +27,30 @@ export type HiggsfieldMapEntry = {
   verified_at: string | null
 }
 
+/** Types every docs-sourced entry agrees on for fields that estimate_probe schemas require but omit. Limits differ per model, so none are filled in. */
+const DOCS_FIELD_TYPES: Record<string, { type: string; items?: { type: string } }> = {
+  prompt: { type: 'string' },
+  image_url: { type: 'string' },
+  video_url: { type: 'string' },
+  image_urls: { type: 'array', items: { type: 'string' } },
+}
+
+/** Route row → vendor_input_schema (mapping fields + the JSON schema). Null when the entry has no schema. */
+export function higgsfieldRouteSchema(entry: Pick<HiggsfieldMapEntry, 'input_schema'>) {
+  const s = entry.input_schema
+  if (!s) return null
+  const props = { ...s.properties }
+  for (const f of s.required ?? []) if (!props[f] && DOCS_FIELD_TYPES[f]) props[f] = DOCS_FIELD_TYPES[f]
+  const names = new Set([...Object.keys(props), ...(s.required ?? [])])
+  return {
+    fields: Object.fromEntries(
+      [...names].map((f) => [f, props[f]?.type === 'array' || (!props[f] && f.endsWith('s')) ? 'array' : 'scalar'])
+    ) as Record<string, 'array' | 'scalar'>,
+    required: s.required ?? [],
+    json_schema: { ...s, properties: props } as Record<string, unknown>,
+  }
+}
+
 export function loadHiggsfieldMap(): HiggsfieldMapEntry[] {
   return Array.isArray(higgsfieldMapJson) ? (higgsfieldMapJson as HiggsfieldMapEntry[]) : []
 }

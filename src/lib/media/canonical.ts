@@ -32,7 +32,7 @@ const TARGETS: Record<string, string[]> = {
   duration: ['duration'],
   aspect_ratio: ['aspect_ratio'],
   resolution: ['resolution'],
-  generate_audio: ['generate_audio', 'enable_audio', 'with_audio', 'sound'],
+  generate_audio: ['generate_audio', 'enable_audio', 'with_audio', 'sound', 'audio', 'generate_audio_switch'],
   start_image: ['start_image_url', 'first_frame_url', 'image_url', 'input_image_url'],
   end_image: ['end_image_url', 'last_frame_url', 'last_image_url'],
   mask_image: ['mask_url', 'mask_image_url'],
@@ -116,6 +116,13 @@ function nearest(got: unknown, allowed: unknown[]): unknown {
 
 const round16 = (n: number) => Math.max(16, Math.round(n / 16) * 16)
 
+/** A sound field is an on/off switch; `audio` can also be an audio file. */
+function isSwitch(props: Json, field: string, untyped: boolean): boolean {
+  const p = describe(props[field])
+  if (p.types.has('boolean') || p.enum?.some((e) => String(e).toLowerCase() in BOOL)) return true
+  return untyped && field !== 'audio'
+}
+
 const ajv = new Ajv({ allErrors: true, strict: false, logger: false })
 const validators = new Map<string, ValidateFunction | null>()
 function validatorFor(schema: Json): ValidateFunction | null {
@@ -147,7 +154,8 @@ export function mapCanonicalArgs(
   const known = declared.size > 0
   const has = (f: string) => declared.has(f)
   const prop = (f: string) => describe(jsonProps[f])
-  const pick = (names: string[]) => (known ? names.find(has) : names[0])
+  const pick = (names: string[]) =>
+    known ? names.find((f) => has(f) && (names !== TARGETS.generate_audio || isSwitch(jsonProps, f, !json))) : names[0]
 
   const body: Record<string, unknown> = {}
   const settings: Record<string, unknown> = {}
@@ -336,4 +344,60 @@ export function mapCanonicalArgs(
   }
   if (typeof args.run_id === 'string') body.run_id = args.run_id
   return { body, settings }
+}
+
+const SAMPLE = 'https://okvevo.invalid/sample'
+const SAMPLE_FILES: Record<string, unknown> = {
+  start_image: `${SAMPLE}.png`,
+  end_image: `${SAMPLE}-end.png`,
+  mask_image: `${SAMPLE}-mask.png`,
+  image_refs: [`${SAMPLE}.png`],
+  video_refs: [`${SAMPLE}.mp4`],
+  audio_refs: [`${SAMPLE}.mp3`],
+}
+
+/** Each allowed value of each setting, in OkVevo spelling, read from the vendor schema. */
+function settingValues(json: Json): Array<[string, unknown]> {
+  const props = (json.properties as Json | undefined) ?? {}
+  const first = (names: string[]) => names.find((f) => f in props)
+  const out: Array<[string, unknown]> = []
+  const duration = first(TARGETS.duration!)
+  if (duration) {
+    const p = describe(props[duration])
+    const values = p.enum?.length ? p.enum.map(secondsOf) : [p.min, p.max].filter((v) => v != null)
+    for (const v of values) if (v !== null) out.push(['duration', v])
+  }
+  const aspect = first(TARGETS.aspect_ratio!)
+  const shapes = aspect
+    ? describe(props[aspect]).enum ?? []
+    : 'image_size' in props
+      ? [...new Set((describe(props.image_size).enum ?? []).flatMap((e) => (typeof e === 'string' && PRESETS[e] ? [PRESETS[e]!.shape] : [])))]
+      : []
+  for (const v of shapes) out.push(['aspect_ratio', v])
+  const resolution = first(TARGETS.resolution!) ?? first(['quality'])
+  for (const v of resolution ? describe(props[resolution]).enum ?? [] : []) out.push(['resolution', v])
+  if (TARGETS.generate_audio!.some((f) => f in props && isSwitch(props, f, false))) {
+    out.push(['generate_audio', true], ['generate_audio', false])
+  }
+  return out
+}
+
+/**
+ * Hourly catalog check: the bare request and every allowed value of every setting must
+ * translate and pass the vendor schema. Linked rules (needs_other) are questions, not failures.
+ */
+export function checkEverySetting(schema: RouteSchema, type: 'image' | 'video'): string[] {
+  const failed = (r: CanonicalMapResult) => ('fields' in r ? r.fields.filter((f) => f.reason !== 'needs_other') : [])
+  const base: Record<string, unknown> = { prompt: 'check' }
+  for (const f of failed(mapCanonicalArgs(base, schema, { type }))) {
+    if (f.reason === 'missing' && f.field in SAMPLE_FILES) base[f.field] = SAMPLE_FILES[f.field]
+    if (f.reason === 'not_supported' && f.field === 'prompt') delete base.prompt
+  }
+  const bare = failed(mapCanonicalArgs(base, schema, { type }))
+  if (bare.length) return bare.map((f) => `${f.field}: ${f.reason}`)
+  const json = schema.json_schema
+  if (!json) return []
+  return settingValues(json).flatMap(([setting, value]) =>
+    failed(mapCanonicalArgs({ ...base, [setting]: value }, schema, { type })).map((f) => `${setting}=${String(value)}: ${f.reason}`)
+  )
 }

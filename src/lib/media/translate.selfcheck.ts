@@ -6,8 +6,9 @@
  */
 import assert from 'node:assert/strict'
 
-import { mapCanonicalArgs, type CanonicalMapResult } from './canonical.ts'
+import { checkEverySetting, mapCanonicalArgs, type CanonicalMapResult } from './canonical.ts'
 import higgsfieldMap from './higgsfield-map.json' with { type: 'json' }
+import { higgsfieldRouteSchema, loadHiggsfieldMap } from './higgsfieldMap.ts'
 
 type Schema = Parameters<typeof mapCanonicalArgs>[1]
 const js = (json_schema: Record<string, unknown>): Schema => ({ json_schema })
@@ -194,5 +195,59 @@ assert.equal(body(mapCanonicalArgs({ prompt: 'p', aspect_ratio: 'uhd', resolutio
 // extra must name the model's own inputs; a suggestion sent back unchanged works.
 assert.equal(problems(mapCanonicalArgs({ prompt: 'p', extra: { fps: 24 } }, veo31))[0]?.field, 'extra.fps')
 assert.equal(body(mapCanonicalArgs({ prompt: 'p', duration: veoLen[0]!.suggested }, veo31)).duration, '4s')
+
+// Sound named `audio` / `generate_audio_switch` (16 fal models); an audio file field is not sound.
+assert.equal(body(mapCanonicalArgs({ prompt: 'p', generate_audio: false }, js({ properties: { prompt: {}, audio: { type: 'boolean' } } }))).audio, false)
+assert.equal(
+  body(mapCanonicalArgs({ prompt: 'p', generate_audio: true }, js({ properties: { prompt: {}, generate_audio_switch: { type: 'boolean' } } })))
+    .generate_audio_switch,
+  true
+)
+assert.deepEqual(
+  problems(mapCanonicalArgs({ prompt: 'p', generate_audio: true }, js({ properties: { prompt: {}, audio: { type: 'string', format: 'uri' } } }))).map(
+    (f) => [f.field, f.reason]
+  ),
+  [['generate_audio', 'not_supported']]
+)
+
+// Every-setting check: each allowed value of each setting translates and passes the schema.
+assert.deepEqual(checkEverySetting(veo31, 'video'), [])
+assert.deepEqual(checkEverySetting(gptImage2, 'image'), [])
+assert.deepEqual(checkEverySetting(hf('kling-video/v3.0/pro/image-to-video'), 'video'), [])
+assert.deepEqual(checkEverySetting(hf('alibaba/happy-wan-prime/text-to-video'), 'video'), [], 'linked rules are questions, not failures')
+assert.deepEqual(
+  checkEverySetting(js({ properties: { prompt: { type: 'string' }, elements: { type: 'array' } }, required: ['prompt', 'elements'] }), 'video'),
+  ['extra.elements: missing'],
+  'a required input we cannot name fails'
+)
+assert.deepEqual(
+  checkEverySetting(js({ properties: { prompt: { type: 'string' }, duration: { enum: ['5', '10'], type: 'integer' } } }), 'video'),
+  ['duration=5: not_allowed', 'duration=10: not_allowed'],
+  'a value we would send in the wrong type fails'
+)
+
+// 100% of Higgsfield map entries pass every setting, or are on this hidden list (no input we can supply).
+const failing = loadHiggsfieldMap().flatMap((e) => {
+  if (!e.rest_model_path || e.hidden_reason) return []
+  const s = higgsfieldRouteSchema(e)
+  return !s || checkEverySetting(s, e.type).length ? [e.rest_model_path] : []
+})
+assert.deepEqual(failing.sort(), [
+  'bytedance/seedance-2.5/finalize-draft',
+  'higgsfield/ai-influencer',
+  'higgsfield/genjutsu/restyle/v1.0',
+  'kling-image/v4.0/edit/series',
+  'kling-image/v4.0/text-to-image/series',
+  'kling-video/v4.0-flash/reference-to-video',
+  'kling-video/v4.0/reference-to-video',
+  'kling-video/v4.5-preview/finalize-draft',
+  'soul-id',
+])
+const seedreamEdit = higgsfieldRouteSchema(loadHiggsfieldMap().find((e) => e.rest_model_path === 'bytedance/seedream/v5.0/pro/edit')!)!
+assert.deepEqual(
+  body(mapCanonicalArgs({ prompt: 'p', image_refs: ['https://x/1', 'https://x/2'] }, seedreamEdit)).image_urls,
+  ['https://x/1', 'https://x/2'],
+  'estimate_probe gap filled from the docs types'
+)
 
 console.log('translate.selfcheck: ok')

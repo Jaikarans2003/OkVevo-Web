@@ -33,7 +33,10 @@ import {
 } from './syncLease'
 import type { FalDiscoveredEndpoint } from './falDiscover'
 import { higgsfieldConfigured } from './higgsfieldClient'
-import { higgsfieldReferenceCost, type HiggsfieldMapEntry } from './higgsfieldMap'
+import { higgsfieldReferenceCost, higgsfieldRouteSchema, type HiggsfieldMapEntry } from './higgsfieldMap'
+import { checkEverySetting, type RouteSchema } from './canonical'
+import { sendOpsAlert, utcDay } from '@/lib/ops/alert'
+import { alertStore } from '@/lib/ops/alertStore'
 import { liveRouteCost, referenceArgs, resolveMediaPrice, type RoutePrice } from './mediaPrice'
 import {
   canonicalModelIdFromFalEndpoint,
@@ -132,6 +135,40 @@ function otherRouteAvailable(endpoint: string) {
   `
 }
 
+/**
+ * Every-setting check, run with this hourly sync. A failing route is hidden with one admin
+ * alert (when it goes hidden); a stored schema that passed is kept over a new one that fails.
+ */
+async function checkedSchema(
+  vendor: 'fal' | 'higgsfield',
+  path: string,
+  type: 'image' | 'video',
+  fresh: RouteSchema | null
+): Promise<{ schema: RouteSchema | null; hiddenReason: string | null }> {
+  const [row] = await sql<{ vendor_input_schema: RouteSchema | null; available: boolean }[]>`
+    select vendor_input_schema, available from public.media_model_routes
+     where vendor = ${vendor} and vendor_model_id = ${path}
+  `
+  const stored = row?.vendor_input_schema
+  const prev = stored && (stored.json_schema || Object.keys(stored.fields ?? {}).length) ? stored : null
+  const schema = fresh ?? prev
+  if (!schema) return { schema: null, hiddenReason: 'needs_schema' }
+  const failures = checkEverySetting(schema, type)
+  if (failures.length === 0) return { schema, hiddenReason: null }
+  const nowMs = Date.now()
+  const alert = (text: string) =>
+    sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-settings-check', id: `${vendor}:${path}:${utcDay(nowMs)}`, text },
+      { nowMs, store: alertStore(sql) }
+    )
+  if (prev && schema !== prev && checkEverySetting(prev, type).length === 0) {
+    await alert(`media settings check: kept the last good schema for ${path}; the new one fails ${failures.join('; ')}`)
+    return { schema: prev, hiddenReason: null }
+  }
+  if (row?.available !== false) await alert(`media settings check: hid ${path}: ${failures.join('; ')}`)
+  return { schema, hiddenReason: 'settings_check' }
+}
+
 async function upsertFalEndpoint(
   endpoint: string,
   discovered?: Pick<FalDiscoveredEndpoint, 'type' | 'displayName' | 'description' | 'modes'>
@@ -146,9 +183,10 @@ async function upsertFalEndpoint(
   const modes = discovered?.modes?.length ? discovered.modes : inferModes(endpoint, typeResolved)
   const live = await liveRouteCost('fal', endpoint, referenceArgs(typeResolved))
   const price = await resolveMediaPrice({ vendor: 'fal', vendorModelId: endpoint, tierKey: 'default', live })
-  const available = Boolean(price)
+  const checked = price ? await checkedSchema('fal', endpoint, typeResolved, await readFalInputSchema(endpoint)) : null
+  const available = Boolean(price) && !checked?.hiddenReason
   const status = available ? 'active' : 'hidden'
-  const hiddenReason = available ? null : 'needs_price'
+  const hiddenReason = available ? null : checked?.hiddenReason ?? 'needs_price'
 
   await sql`
     insert into public.media_models (
@@ -181,7 +219,7 @@ async function upsertFalEndpoint(
   `
 
   const pricingJson = price ? routePricingJson(price) : null
-  const inputSchema = available ? await readFalInputSchema(endpoint) : null
+  const inputSchema = checked?.schema ?? null
 
   await sql`
     insert into public.media_model_routes (
@@ -191,7 +229,7 @@ async function upsertFalEndpoint(
       ${'fal'},
       ${endpoint},
       ${pricingJson ? sql.json(pricingJson) : null},
-      ${sql.json(inputSchema ?? {})},
+      ${sql.json((inputSchema ?? {}) as never)},
       ${available},
       now(),
       ${available ? null : hiddenReason},
@@ -213,26 +251,13 @@ async function upsertFalEndpoint(
   return status
 }
 
-/** Route row → vendor_input_schema: canonical mapping fields + Higgsfield's schema as-is. */
-function higgsfieldRouteSchema(entry: HiggsfieldMapEntry) {
-  const s = entry.input_schema
-  if (!s) return {}
-  const props = s.properties ?? {}
-  const names = new Set([...Object.keys(props), ...(s.required ?? [])])
-  return {
-    fields: Object.fromEntries(
-      [...names].map((f) => [f, props[f]?.type === 'array' || (!props[f] && f.endsWith('s')) ? 'array' : 'scalar'])
-    ),
-    required: s.required ?? [],
-    json_schema: s,
-  }
-}
-
 async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active' | 'hidden'> {
   const modelId = entry.mcp_id
   const path = entry.rest_model_path
+  const checked =
+    path && !entry.hidden_reason ? await checkedSchema('higgsfield', path, entry.type, higgsfieldRouteSchema(entry)) : null
   const price =
-    path && !entry.hidden_reason
+    path && checked && !checked.hiddenReason
       ? await resolveMediaPrice({
           vendor: 'higgsfield',
           vendorModelId: path,
@@ -241,7 +266,7 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
         })
       : null
   const available = Boolean(price)
-  const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : 'needs_price'
+  const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : checked?.hiddenReason ?? 'needs_price'
 
   await sql`
     insert into public.media_models (
@@ -284,7 +309,7 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
         ${'higgsfield'},
         ${path},
         ${price ? sql.json(routePricingJson(price)) : null},
-        ${sql.json(higgsfieldRouteSchema(entry) as never)},
+        ${sql.json((checked?.schema ?? higgsfieldRouteSchema(entry) ?? {}) as never)},
         ${available},
         now(),
         ${hiddenReason},

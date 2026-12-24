@@ -120,6 +120,8 @@ type Json = Record<string, unknown>
 export type VendorInputSchema = {
   fields: Record<string, 'array' | 'scalar'>
   required: string[]
+  /** The vendor's own input schema; the translator and ajv read this. */
+  json_schema?: Record<string, unknown>
 }
 
 /** Root required fields for a Fal queue OpenAPI doc. Null when the schema is empty. */
@@ -185,7 +187,19 @@ export function inputSchemaFromOpenApi(doc: unknown, endpoint: string): VendorIn
   }
   visit({ $ref: `#/components/schemas/${name}` })
   if (Object.keys(fields).length === 0) return null
-  return { fields, required: [...required] }
+  return { fields, required: [...required], json_schema: inlineRefs(schemas[name], schemas, [name]) as Json }
+}
+
+/** The input schema with every `$ref` inlined, so it validates on its own. A cycle becomes `{}`. */
+function inlineRefs(node: unknown, schemas: Record<string, Json>, stack: string[]): unknown {
+  if (Array.isArray(node)) return node.map((n) => inlineRefs(n, schemas, stack))
+  if (!node || typeof node !== 'object') return node
+  const ref = (node as Json).$ref
+  if (typeof ref === 'string') {
+    const name = ref.split('/').pop() ?? ''
+    return schemas[name] && !stack.includes(name) ? inlineRefs(schemas[name], schemas, [...stack, name]) : {}
+  }
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, inlineRefs(v, schemas, stack)]))
 }
 
 export async function readFalInputSchema(endpoint: string): Promise<VendorInputSchema | null> {
