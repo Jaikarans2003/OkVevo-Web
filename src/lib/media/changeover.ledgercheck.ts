@@ -271,14 +271,14 @@ for (const [prefix, vendor, captured] of [['0bd9b832', 'higgsfield', true], ['94
 const endpoint = `ledger/v101-${stamp}`
 const legacySnapshot = { endpoint, unit: 'request', unitPrice: 0.05, source: 'fal_pricing', fetchedAt: new Date().toISOString(), rawUsd: 0.05 }
 const legacyHold = creditsFromUsd(0.05).credits
-async function v101Submit(tag: string) {
+async function v101Submit(tag: string, hold = legacyHold) {
   const { uid } = await newUser()
   const runId = `run-v101-${tag}-${stamp}`
   const reserved = await reserveFalRun({
     uid,
     runId,
     bodyHash: `hash-${runId}`,
-    estimatedCredits: legacyHold,
+    estimatedCredits: hold,
     extra: { runId, endpoint, requestedModel: endpoint, unit: 'request', unitPrice: 0.05, submitArgs: { prompt: 'x' }, priceSnapshot: legacySnapshot, reservedFalUsd: 0.05, falBody: { prompt: 'x' } },
   })
   const falId = `fal-v101-${tag}-${stamp}`
@@ -303,6 +303,25 @@ async function v101Submit(tag: string) {
   assert.equal(await debits(holdId), legacyHold, 'one charge')
   assert.equal(await wallet(uid), 5000 - legacyHold)
   await ledgerClean('v1.0.1 generation')
+}
+{
+  // v1.0.1 prices from the markup in media_pricing_settings, never a constant in code.
+  const [s] = await sql<{ markup: string; cpu: number }[]>`
+    select markup::text, credits_per_usd as cpu from public.media_pricing_settings
+     where valid_from <= now() and (valid_to is null or valid_to > now()) order by valid_from desc limit 1
+  `
+  assert.equal(s!.cpu, 1000)
+  await sql`insert into public.media_pricing_settings (markup, credits_per_usd) values (3, ${s!.cpu})`
+  try {
+    const { uid, holdId, base } = await v101Submit('markup', 200)
+    routes = { [`${base}/status`]: { status: 'COMPLETED', response_url: base }, [base]: payload }
+    await handleResponse(uid, holdId)
+    assert.equal(await debits(holdId), 150, 'v1.0.1 charge = 0.05 USD x markup 3 x 1000 credits per USD')
+    assert.equal(await wallet(uid), 5000 - 150)
+  } finally {
+    await sql`insert into public.media_pricing_settings (markup, credits_per_usd) values (${s!.markup}::numeric, ${s!.cpu})`
+  }
+  await ledgerClean('v1.0.1 markup')
 }
 {
   const { uid, holdId, base } = await v101Submit('fail')

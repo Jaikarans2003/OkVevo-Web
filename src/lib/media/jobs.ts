@@ -232,6 +232,20 @@ export async function finishMediaJob(
   await markMediaJobTerminal(job.id, ok ? 'completed' : 'failed', credits, final ? 'final' : 'provisional')
 }
 
+/** v1.0.1 path (no quote): ceil(cost × markup × credits_per_usd) from the settings row in force now. */
+export async function legacyMediaCredits(costUsd: number): Promise<{ credits: number; priceUsd: number }> {
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return { credits: 0, priceUsd: 0 }
+  const [r] = await sql<{ credits: number; price: string }[]>`
+    select ceil(${String(costUsd)}::numeric * markup * credits_per_usd)::int as credits,
+           (${String(costUsd)}::numeric * markup)::text as price
+      from public.media_pricing_settings
+     where valid_from <= now() and (valid_to is null or valid_to > now())
+     order by valid_from desc limit 1
+  `
+  if (!r) throw new Error('no media_pricing_settings row in force')
+  return { credits: r.credits, priceUsd: Number(r.price) }
+}
+
 /**
  * Credits for a billed media job, in SQL numeric (no float drift):
  * formula = ceil(cost × markup × (1 − percent_off/100) × credits_per_usd),

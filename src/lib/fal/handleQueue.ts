@@ -15,6 +15,7 @@ import { auth } from '@/lib/firebase-admin';
 import { isMeterableEndpoint } from '@/lib/media/meterable';
 import {
   insertMediaJobRunning,
+  legacyMediaCredits,
   resolveModelIdForVendor,
 } from '@/lib/media/jobs';
 import { mediaQuoteSnapshot, quoteWithin, type MediaQuoteResult } from '@/lib/media/quote';
@@ -112,7 +113,6 @@ import {
   endCustomerRefFromRequest,
   orgPublicIdFromRequest,
 } from '@/lib/orgs/orgContext';
-import { creditsFromUsd } from '@/lib/gateway/pricing';
 import {
   MAX_JOB_CREDITS,
   submitPriceGate,
@@ -168,7 +168,7 @@ export async function uidFromRequest(request: NextRequest): Promise<string | nul
 
 /**
  * Live Fal meter only (B2): quantity → estimate API, else unitPrice × qty.
- * Hand rateCard / settleFromSnapshot removed — quote == vendor × MARGIN.
+ * Hand rateCard / settleFromSnapshot removed — quote == vendor × media_pricing_settings.markup.
  */
 export async function meterRawUsd(opts: {
   endpoint: string;
@@ -294,7 +294,8 @@ export async function settleFalJob(opts: {
         media: job.media,
         snapshot: job.priceSnapshot as PriceSnapshot | undefined,
       });
-      const formula = creditsFromUsd(rawUsd).credits;
+      const legacy = await legacyMediaCredits(rawUsd);
+      const formula = legacy.credits;
       const actual = Math.min(formula, job.estimatedCredits);
       // Formula above the reserve: the user is never charged more than approved;
       // OkVevo absorbs the difference and flags it.
@@ -306,7 +307,7 @@ export async function settleFalJob(opts: {
         actualCredits: actual,
         provider: 'fal',
         model: endpoint,
-        costUsd: creditsFromUsd(rawUsd).costUsd,
+        costUsd: legacy.priceUsd,
         priceUsd: rawUsd,
         final: false,
         gateway: { settledFalUsd: rawUsd },
@@ -1049,7 +1050,7 @@ async function handleSubmit(
       const msg = err instanceof Error ? err.message : 'cannot meter this request';
       return jsonError(400, msg);
     }
-    estimated = creditsFromUsd(rawUsd).credits;
+    estimated = (await legacyMediaCredits(rawUsd)).credits;
   }
   if (!skipLimits) {
     if (!(rawUsd > 0) || estimated <= 0) {
