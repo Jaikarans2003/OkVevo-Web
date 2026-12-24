@@ -366,17 +366,16 @@ export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
 export const STOPPED_BILL_WAIT_MS = 2 * 60 * 1000;
 
 /**
- * The app resent a reply that was cut off (dropped connection): that is the same
- * answer, so the cut-off part waiting for its bill is released free, and only
- * the resent reply is charged. A live reply has a full hold TTL, so it is never matched.
+ * The app resent the same messages (a stop, a dropped or silently dead connection):
+ * that is the same answer, so the earlier reply's hold is released (OkVevo absorbs
+ * that part) and only the resent reply is charged. A released hold never settles,
+ * so an earlier reply still running on the server is not charged when it finishes.
  */
 export async function releaseResentReplies(uid: string, requestId: string, requestHash: string): Promise<void> {
   const rows = await sql<{ id: string }[]>`
     select id from gateway_jobs
      where user_id = ${uid} and provider = 'openrouter' and status = 'reserved'
        and request_hash = ${requestHash} and id <> ${requestId}
-       and generation_id is not null
-       and hold_expires_at <= ${new Date(Date.now() + STOPPED_BILL_WAIT_MS)}
   `;
   for (const r of rows) await releaseCredits(r.id, { from: ['reserved'], patch: { releaseReason: 'resent' } });
 }
@@ -1003,9 +1002,12 @@ export async function reconcileCredits(opts: {
   priceUsd?: number;
   /** Runs in the same transaction, only when this call books the charge. */
   inTx?: (tx: TxSql, debitAmount: number) => Promise<void>;
-}): Promise<void> {
+  /** Charge at most what the job held; the rest is absorbed. */
+  capAtHold?: boolean;
+}): Promise<number> {
   const { requestId, actualCredits, provider } = opts;
-  if (!requestId) return;
+  if (!requestId) return 0;
+  let absorbed = 0;
 
   await withTx(async (tx) => {
     if (await creditTransactionExists(tx, requestId)) return;
@@ -1025,8 +1027,9 @@ export async function reconcileCredits(opts: {
     // Limits are checked only at reserve. Admitted work is always charged (§5.1),
     // even if the plan lapsed mid-call. creditLimit still floors prepaid settle.
     const creditLimit = await computeCreditLimit(tx, billing.id);
-    const result = applyReconcile(readBalances(billing), job, actualCredits, creditLimit);
+    const result = applyReconcile(readBalances(billing), job, actualCredits, creditLimit, opts.capAtHold);
     if (result.skipped) return;
+    absorbed = result.absorbed;
 
     await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     await updateJob(tx, requestId, {
@@ -1133,6 +1136,7 @@ export async function reconcileCredits(opts: {
       });
     }
   });
+  return absorbed;
 }
 
 /**

@@ -27,10 +27,11 @@ const MODEL = `ledger/chat-${stamp}`
 // 1e-6 / 2e-6 USD per token: the hold (4,096 + 4,096 tokens) is 25 credits.
 const pricing = { prompt: '0.000001', completion: '0.000002' }
 
-type Upstream = { chunks: string[]; fail?: boolean }
+type Upstream = { chunks: string[]; fail?: boolean; until?: Promise<void> }
 let upstream: Upstream = { chunks: [] }
 const sentBodies: Record<string, unknown>[] = []
 const generations: Record<string, unknown> = {}
+const unreadable = new Set<string>()
 auth.verifyIdToken = (async (token: string) => ({ uid: token })) as typeof auth.verifyIdToken
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input)
@@ -39,15 +40,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.startsWith('https://openrouter.ai/api/v1/generation?id=')) {
     const id = decodeURIComponent(url.split('id=')[1]!)
+    if (unreadable.has(id)) return new Response('upstream error', { status: 502 })
     return id in generations ? Response.json({ data: generations[id] }) : new Response('not found', { status: 404 })
   }
   if (url === 'https://openrouter.ai/api/v1/chat/completions') {
     sentBodies.push(JSON.parse(String(init?.body)))
     const chunks = [...upstream.chunks]
-    const { fail } = upstream
+    const { fail, until } = upstream
     const enc = new TextEncoder()
     const body = new ReadableStream<Uint8Array>({
-      pull(c) {
+      async pull(c) {
+        await until
         const ch = chunks.shift()
         if (ch !== undefined) c.enqueue(enc.encode(`data: ${ch}\n\n`))
         else if (fail) c.error(new Error('client went away'))
@@ -126,6 +129,38 @@ await chat(c)
 await releaseExpiredHolds(later)
 assert.deepEqual(await debits(c), [])
 assert.equal(await balance(c), 10_000)
+const alerted = async (condition: string, uid: string) => {
+  const [job] = await sql<{ id: string }[]>`select id from gateway_jobs where user_id = ${uid} order by created_at desc limit 1`
+  return (await sql`select 1 from public.ops_alerts where id like ${`falDrift-${condition}-${job!.id}-%`}`).length > 0
+}
+assert.ok(await alerted('chat-bill-unreadable', c), 'released without a bill: admin alerted')
+
+// The bill can't be read yet (OpenRouter error or lag): kept and retried, then charged once it reads.
+const eU = await user(10_000)
+const genE = `gen-e-${stamp}`
+upstream = { chunks: reply(genE).slice(0, 1), fail: true }
+await chat(eU)
+unreadable.add(genE)
+await releaseExpiredHolds(new Date(Date.now() + 6 * 60_000))
+const [holdE] = await sql<{ status: string }[]>`select status from gateway_jobs where user_id = ${eU}`
+assert.equal(holdE!.status, 'reserved', 'an unreadable bill is retried, not released free')
+unreadable.delete(genE)
+generations[genE] = { id: genE, total_cost: 0.002 }
+await releaseExpiredHolds(new Date(Date.now() + 7 * 60_000))
+assert.deepEqual(await debits(eU), [4])
+
+// Billed above the hold: the user pays at most the hold; the rest is absorbed with an admin alert.
+const o = await user(10_000)
+const genO = `gen-o-${stamp}`
+upstream = { chunks: reply(genO).slice(0, 1), fail: true }
+await chat(o)
+const [holdO] = await sql<{ estimated_credits: number }[]>`select estimated_credits from gateway_jobs where user_id = ${o}`
+generations[genO] = { id: genO, total_cost: 5 }
+await releaseExpiredHolds(later)
+assert.deepEqual(await debits(o), [holdO!.estimated_credits], 'charged the hold, never more')
+const [absO] = await sql<{ absorbed: number }[]>`select absorbed from public.credit_transactions where user_id = ${o} and type = 'debit'`
+assert.equal(absO!.absorbed, 10_000 - holdO!.estimated_credits, 'the rest is absorbed')
+assert.ok(await alerted('chat-bill-over-hold', o), 'admin alerted')
 
 // A stop before any reply chunk: nothing to bill, released at once.
 const c2 = await user(10_000)
@@ -144,6 +179,22 @@ assert.equal((await chat(r1)).status, 200)
 await releaseExpiredHolds(later)
 assert.deepEqual(await debits(r1), [8], 'the resent reply is charged once; the cut-off part is not charged again')
 assert.equal(await balance(r1), 10_000 - 8)
+// Silent disconnect: the first reply is still running when the app resends; one charge.
+const r3 = await user(10_000)
+let finishFirst!: () => void
+upstream = {
+  chunks: reply(`gen-slow-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.006 }),
+  until: new Promise<void>((done) => (finishFirst = done)),
+}
+const sent = sentBodies.length
+const first = chat(r3)
+while (sentBodies.length === sent) await new Promise((r) => setTimeout(r, 10))
+upstream = { chunks: reply(`gen-again-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
+assert.equal((await chat(r3)).status, 200)
+finishFirst()
+await first
+assert.deepEqual(await debits(r3), [8], 'only the resent reply is charged')
+assert.equal(await balance(r3), 10_000 - 8)
 // A different message after a stop is not a resend: the stopped part is still charged.
 const r2 = await user(10_000)
 const genStop = `gen-stop-${stamp}`
