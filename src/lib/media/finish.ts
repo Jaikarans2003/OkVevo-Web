@@ -72,9 +72,9 @@ async function closeJob(
       settle_state = ${o.final ? 'final' : 'provisional'},
       settled_at = case when ${o.ok} then now() else settled_at end,
       finalizing_until = null,
-      absorbed_credits = ${o.absorbed?.credits ?? null},
-      absorbed_usd = ${o.absorbed?.usd ?? null},
-      absorbed_reason = ${o.absorbed?.reason ?? null},
+      absorbed_credits = case when ${o.absorbed != null} then coalesce(absorbed_credits, 0) + ${o.absorbed?.credits ?? 0} else absorbed_credits end,
+      absorbed_usd = case when ${o.absorbed != null} then coalesce(absorbed_usd, 0) + ${o.absorbed?.usd ?? 0} else absorbed_usd end,
+      absorbed_reason = coalesce(absorbed_reason, ${o.absorbed?.reason ?? null}),
       updated_at = now()
      where id = ${o.holdId} and state not in ('completed', 'failed')
     returning run_id
