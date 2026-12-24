@@ -15,7 +15,7 @@ const { NextRequest } = await import('next/server')
 const { sql } = await import('@/lib/db/client')
 const { auth } = await import('@/lib/firebase-admin')
 const { ensureUserAndBilling, getBillingByUserId } = await import('@/lib/db/wallet')
-const { grantCredits } = await import('@/lib/gateway/debit')
+const { grantCredits, releaseCredits, reserveCredits } = await import('@/lib/gateway/debit')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { reserveMediaRun, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
@@ -28,6 +28,8 @@ const { checkJob, readTimerJob } = await import('./timer')
 const listRoute = await import('@/app/api/gateway/media/jobs/route')
 const jobRoute = await import('@/app/api/gateway/media/jobs/[id]/route')
 const cancelRoute = await import('@/app/api/gateway/media/jobs/[id]/cancel/route')
+const quoteRoute = await import('@/app/api/gateway/media/quote/route')
+const queueRoute = await import('@/app/api/gateway/media/queue/[...path]/route')
 type Submitters = import('./attempts').VendorSubmitters
 type SubmitResult = Awaited<ReturnType<Submitters['submit']>>
 
@@ -256,6 +258,34 @@ const slow = await start(uid, 'slow')
     assert.equal(job.credits, 0)
     assert.doesNotMatch(JSON.stringify(job), /\bfal\b|higgsfield/i, 'no vendor name')
   }
+}
+
+// --- Section E through the routes: quote's credits_short and the submit's error body carry the real amounts. ---
+{
+  const u = await newUser()
+  await reserveCredits({ uid: u, requestId: `run-held-${stamp}`, provider: 'tavily', estimatedCredits: 4500 })
+  const post = (path: string, body: unknown) =>
+    new NextRequest(`http://localhost/api/gateway/media/${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${u}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const quote = await (await quoteRoute.POST(post('quote', { model: modelId, args: { prompt: 'x' } }))).json()
+  assert.equal(quote.affordable, false)
+  assert.equal(quote.credits_short.kind, 'credits_held')
+  assert.equal(quote.credits_short.message, '4,500 credits are reserved for generations still running. Please try again shortly.')
+  const res = await queueRoute.POST(post(`queue/${modelId}`, { run_id: `run-short-${stamp}`, prompt: 'x' }), { params: Promise.resolve({ path: [modelId] }) })
+  const body = await res.json()
+  assert.equal(res.status, 429)
+  assert.equal(body.error.code, 'credits_held')
+  assert.equal(body.error.message, quote.credits_short.message)
+  assert.deepEqual(
+    [body.error.credits_needed, body.error.credits_available, body.error.credits_held, body.error.credits_refunding],
+    [quote.credits, 500, 4500, 0]
+  )
+  assert.doesNotMatch(JSON.stringify(body), /\bfal\b|higgsfield/i, 'no vendor name')
+  await releaseCredits(`run-held-${stamp}`)
+  await ledgerClean('section E routes')
 }
 
 await sql.end()

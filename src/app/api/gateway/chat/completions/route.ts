@@ -215,11 +215,10 @@ export async function POST(request: NextRequest) {
       try {
         await reserve(estimated);
       } catch (err) {
-        // Balance below the hold: lower this call's max_tokens to what the balance covers.
-        const lowered =
-          err instanceof InsufficientCreditsError && err.shortfall?.kind === 'insufficient'
-            ? affordableMaxTokens(rates, maxTokens, err.shortfall.available)
-            : 0;
+        // Available credits below the hold (out, or partly held by running jobs): lower this call's max_tokens to fit.
+        const available =
+          err instanceof InsufficientCreditsError || err instanceof InFlightBudgetError ? (err.shortfall?.available ?? 0) : 0;
+        const lowered = available > 0 ? affordableMaxTokens(rates, maxTokens, available) : 0;
         if (lowered < MIN_REPLY_TOKENS) throw err;
         estimated = estimateChatCredits({ ...rates, maxTokens: lowered });
         rawBody = JSON.stringify({ ...(parsed as object), max_tokens: lowered, max_completion_tokens: undefined });
@@ -299,7 +298,8 @@ export async function POST(request: NextRequest) {
             feedSseBytes(scan, carry, value, decoder);
             if (mustMeter && scan.id && !savedGenerationId) {
               savedGenerationId = true;
-              await updateJob(sql, requestId, { generationId: scan.id });
+              // Only needed if the reply stops; a failed write must not cut the reply.
+              await updateJob(sql, requestId, { generationId: scan.id }).catch((e) => console.error('gateway: generation id not saved', e));
             }
           }
         }

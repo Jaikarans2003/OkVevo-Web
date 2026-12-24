@@ -20,6 +20,7 @@ async function generationCostUsd(id: string): Promise<{ usd: number; model: stri
     const res = await fetch(`https://openrouter.ai/api/v1/generation?id=${encodeURIComponent(id)}`, {
       headers: { Authorization: `Bearer ${key}` },
       cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
     })
     if (!res.ok) return null
     const data = ((await res.json()) as { data?: { total_cost?: unknown; model?: unknown } }).data

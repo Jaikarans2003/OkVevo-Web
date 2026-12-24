@@ -424,7 +424,8 @@ export async function creditShortfallFor(opts: {
     orgPublicId: opts.orgPublicId,
     endCustomerRef: opts.endCustomerRef,
   });
-  if (!paying.ok) return creditShortfall({ needed: opts.credits, available: 0, held: 0, refund: 0 });
+  // Not a credit problem (no access to the org): the submit answers 403.
+  if (!paying.ok) return null;
   const billing = await getBillingById(sql, paying.billingAccountId);
   if (!billing) return creditShortfall({ needed: opts.credits, available: 0, held: 0, refund: 0 });
   const creditLimit = await computeCreditLimit(sql, billing.id);

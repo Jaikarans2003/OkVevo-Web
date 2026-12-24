@@ -235,6 +235,13 @@ await releaseCredits(`run-f-${stamp}`)
 upstream = { chunks: reply(`gen-f-${stamp}`, { prompt_tokens: 10, completion_tokens: 10, cost: 0.001 }) }
 const after = await chat(f)
 assert.equal(after.status, 200, `the next message works at once after the refund: ${after.text}`)
+// Some credits held, the rest enough for a shorter reply: lower max_tokens instead of a 429.
+const gU = await user(46)
+await reserveCredits({ uid: gU, requestId: `run-gu-${stamp}`, provider: 'tavily', estimatedCredits: 26 })
+upstream = { chunks: reply(`gen-gu-${stamp}`, { prompt_tokens: 10, completion_tokens: 10, cost: 0.0001 }) }
+const partly = await chat(gU)
+assert.equal(partly.status, 200, `chats while a job runs: ${partly.text}`)
+assert.ok(Number(sentBodies.at(-1)!.max_tokens) <= 2952, 'max_tokens lowered to the 20 credits left')
 
 // --- refund on its way: refund first, with the reference --------------------
 const g = await user(30)
