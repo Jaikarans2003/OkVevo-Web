@@ -25,6 +25,8 @@ const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { finishDeps } = await import('../finish')
 const { jobRouteDeps } = await import('../jobRoutes')
 const { supplierNamesIn } = await import('../supplierNames')
+const { quoteMediaModel } = await import('../quote')
+const { handleFalQueue } = await import('@/lib/fal/handleQueue')
 const { vendorOfSnapshot, vendors } = await import('./index')
 type MediaVendor = import('./index').MediaVendor
 const quoteRoute = await import('@/app/api/gateway/media/quote/route')
@@ -122,6 +124,22 @@ const replay = await api(
 )
 assert.equal(replay.job_id, id, 'the same run_id again (app reopened) is the same job')
 assert.equal(submitted.length, 1, 'and no second generation')
+const quotedAgain = await quoteMediaModel({ modelOrEndpoint: modelId, args: { ...input, run_id: runId }, runId, uid, canonical: true })
+assert.ok(!('error' in quotedAgain))
+// Not added to `replies`: the v1.0.1 address itself says /fal/queue and must not change.
+const v101 = await (
+  await handleFalQueue(
+    new NextRequest(`http://localhost/api/gateway/fal/queue/${modelId}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${uid}`, 'content-type': 'application/json' },
+      body: JSON.stringify(quotedAgain.request),
+    }),
+    [modelId],
+    quotedAgain
+  )
+).json()
+assert.match(v101.status_url, /\/api\/gateway\/fal\/queue\//, 'a v1.0.1 /fal/queue reply keeps /fal/queue links')
+assert.equal(submitted.length, 1, 'still one generation')
 const job = await api(await jobRoute.GET(req(`/jobs/${id}?wait=25`), { params: Promise.resolve({ id }) }))
 assert.equal(job.state, 'completed', JSON.stringify(job))
 assert.equal(job.outputs.length, 1)
