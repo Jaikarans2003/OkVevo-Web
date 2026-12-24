@@ -268,7 +268,8 @@ export function classifyFalSubmitError(err: unknown): {
 
 export async function submitFalQueue(
   endpoint: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  attemptKey?: string
 ): Promise<{
   request_id: string;
   response_url: string;
@@ -277,7 +278,7 @@ export async function submitFalQueue(
 }> {
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
-  const webhook = `${env.siteUrl}/api/webhooks/fal`;
+  const webhook = `${env.siteUrl}/api/webhooks/fal${attemptKey ? `?attempt=${encodeURIComponent(attemptKey)}` : ''}`;
   const url = `https://queue.fal.run/${endpoint}?fal_webhook=${encodeURIComponent(webhook)}`;
   let res: Response;
   try {

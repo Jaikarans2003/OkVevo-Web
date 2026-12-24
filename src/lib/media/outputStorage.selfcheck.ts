@@ -40,6 +40,7 @@ const mixed = {
   last_frame: { url: 'https://cdn.example/last.png' },
   preview_image: 'https://cdn.example/p.png',
   input_image: { url: 'https://cdn.example/in.png' },
+  image_url: 'https://cdn.example/echoed-input.png',
   okvevo_media_outputs: [{ signedUrl: 'https://signed.example/x' }],
 }
 assert.deepEqual(extractOutputUrls(mixed), ['https://cdn.example/v.mp4'])

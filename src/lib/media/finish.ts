@@ -88,6 +88,23 @@ async function closeJob(
   }
 }
 
+/** The user gets nothing: return the whole hold in one transaction with the job row, record any vendor cost as absorbed, alert admin. */
+export async function returnHold(
+  holdId: string,
+  o: { reason: string; why: string; from?: NonNullable<Parameters<typeof releaseCredits>[1]>['from']; absorbed?: Absorbed; patch?: Record<string, unknown> }
+): Promise<boolean> {
+  const released = await releaseCredits(holdId, {
+    from: o.from ?? ['submitted'],
+    patch: o.patch,
+    inTx: (tx) => closeJob(tx, { holdId, ok: false, credits: 0, final: true, kind: o.reason, error: { code: o.reason }, absorbed: o.absorbed }),
+  })
+  if (released) await sendOpsAlert(
+    { severity: 'HIGH', condition: `media-${o.reason.replaceAll('_', '-')}`, id: holdId, text: `${o.why}; hold returned${o.absorbed ? `, ${o.absorbed.credits} credits absorbed` : ''}` },
+    { nowMs: Date.now(), store: alertStore(sql) }
+  )
+  return released
+}
+
 /**
  * Finish a submitted run. Success: save every output (lease renewed per file),
  * then one transaction charges the producing attempt, releases the rest of the
@@ -133,15 +150,7 @@ export async function finishJob(o: {
   }
   if (o.requireFile && urls.length === 0) {
     const absorbed = { credits: o.charge?.actualCredits ?? 0, usd: o.charge?.priceUsd ?? 0, reason: 'no_output' }
-    const released = await releaseCredits(o.holdId, {
-      from: ['submitted'],
-      patch: o.release?.patch,
-      inTx: (tx) => closeJob(tx, { holdId: o.holdId, ok: false, credits: 0, final: true, kind: 'no_output', error: { code: 'no_output' }, absorbed }),
-    })
-    if (released) await sendOpsAlert(
-      { severity: 'HIGH', condition: 'media-no-output', id: o.holdId, text: `vendor reported success with no file; hold returned, ${absorbed.credits} credits absorbed` },
-      { nowMs: Date.now(), store: alertStore(sql) }
-    )
+    await returnHold(o.holdId, { reason: 'no_output', why: 'vendor reported success with no file', absorbed, patch: o.release?.patch })
     return 'finished'
   }
   try {
@@ -176,7 +185,7 @@ export async function finishJob(o: {
         settledAt: new Date(),
         settledCredits: debit,
         ...(final ? { captured: true, capturedAt: new Date() } : {}),
-        ...(gateway ?? {}),
+        ...gateway,
         ...(reply !== undefined ? { payload: reply } : {}),
       })
     },

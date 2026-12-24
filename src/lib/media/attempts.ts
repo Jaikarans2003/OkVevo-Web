@@ -26,7 +26,7 @@ export type VendorSubmitters = {
 }
 
 export const defaultSubmitters: VendorSubmitters = {
-  submit: (vendor, vendorModelId, args) => vendors[vendor].submit(vendorModelId, args),
+  submit: (vendor, vendorModelId, args, key) => vendors[vendor].submit(vendorModelId, args, key),
   cancel: (vendor, cancelUrl) => vendors[vendor].cancel(cancelUrl),
 }
 
@@ -45,6 +45,9 @@ export type AttemptRow = {
   response_url: string | null
   cancel_url: string | null
   failure_reason: string | null
+  result: unknown
+  result_state: 'success' | 'failed' | 'pending' | null
+  result_at: Date | null
 }
 
 // ponytail: keyword match on vendor error text; upgrade to per-vendor error codes when documented.

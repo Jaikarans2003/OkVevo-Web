@@ -66,7 +66,8 @@ export type MediaVendor<Listing = unknown> = {
   chargesUpTo(model: string): boolean
   /** Vendor-specific request fixes applied before planning attempts. */
   prepareArgs(model: string, args: Record<string, unknown>): Record<string, unknown>
-  submit(model: string, args: Record<string, unknown>): Promise<VendorSubmitOk | VendorSubmitFail>
+  /** `attemptKey` (run_id:attempt_n) rides on the webhook URL and is the vendor idempotency key where supported. */
+  submit(model: string, args: Record<string, unknown>, attemptKey?: string): Promise<VendorSubmitOk | VendorSubmitFail>
   getResult(statusUrl: string): Promise<VendorResult>
   cancel(cancelUrl: string): Promise<void>
   /** Cancel, then true only once the vendor reports the job failed or cancelled. */

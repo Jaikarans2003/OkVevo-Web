@@ -112,7 +112,8 @@ export async function estimateHiggsfield(
 
 export async function submitHiggsfield(
   restModelPath: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  attemptKey?: string
 ): Promise<
   | { ok: true; requestId: string; statusUrl: string; responseUrl: string; cancelUrl: string }
   | { ok: false; status: number | null; ambiguous?: boolean; message: string }
@@ -128,7 +129,7 @@ export async function submitHiggsfield(
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? '').trim().replace(/\/$/, '')
   const webhook =
     siteUrl.length > 0
-      ? `?hf_webhook=${encodeURIComponent(`${siteUrl}/api/webhooks/higgsfield`)}`
+      ? `?hf_webhook=${encodeURIComponent(`${siteUrl}/api/webhooks/higgsfield${attemptKey ? `?attempt=${encodeURIComponent(attemptKey)}` : ''}`)}`
       : ''
   let res: Response
   try {
@@ -137,6 +138,7 @@ export async function submitHiggsfield(
       headers: {
         Authorization: auth,
         'Content-Type': 'application/json',
+        ...(attemptKey ? { 'Idempotency-Key': attemptKey } : {}),
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),

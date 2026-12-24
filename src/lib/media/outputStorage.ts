@@ -65,7 +65,7 @@ export async function copyVendorOutputToStorage(opts: {
 }
 
 /** Keys that hold the result file(s). Each value is a URL, `{ url }`, or a list of either. */
-const OUTPUT_KEYS = ['images', 'image', 'videos', 'video', 'video_url', 'image_url', 'output', 'outputs']
+const OUTPUT_KEYS = ['images', 'image', 'videos', 'video', 'video_url', 'audio', 'output', 'outputs']
 /** Keys that are never results: inputs, previews, frames, queue links and our own saved copies. */
 const NOT_RESULT = /input|preview|thumb|frame|mask|reference|source|prompt|request|status_url|response_url|cancel_url|okvevo_/i
 

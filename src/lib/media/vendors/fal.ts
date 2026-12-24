@@ -97,9 +97,9 @@ export const fal: MediaVendor<FalListing> = {
 
   prepareArgs: applyFalSafetyOff,
 
-  async submit(model, args) {
+  async submit(model, args, attemptKey) {
     try {
-      const r = await submitFalQueue(model, args)
+      const r = await submitFalQueue(model, args, attemptKey)
       return {
         ok: true,
         requestId: r.request_id,

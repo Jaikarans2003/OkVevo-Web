@@ -802,6 +802,28 @@ export async function sweepStuckDispatching(holdId: string, nowMs: number): Prom
   return true;
 }
 
+/**
+ * A media submit stuck in `submitting` for over 2 minutes (server stopped mid-call):
+ * vendors that dedupe by Idempotency-Key get the same body and key again; others wait.
+ */
+export async function resumeStuckMediaSubmit(
+  holdId: string,
+  submitters: VendorSubmitters = defaultSubmitters
+): Promise<boolean> {
+  const job = await readGatewayJob(holdId);
+  if (job?.status !== 'dispatching' || typeof job.uid !== 'string' || typeof job.runId !== 'string') return false;
+  const safe = Object.values(vendors).filter((v) => v.resendSafe).map((v) => v.name);
+  const reset = await sql`
+    update public.media_job_attempts set status = 'planned', updated_at = now()
+     where hold_id = ${holdId} and status = 'submitting' and vendor_request_id is null
+       and vendor = any(${safe}) and updated_at < now() - interval '2 minutes'
+    returning 1
+  `;
+  if (reset.length === 0) return false;
+  await submitMediaRun(job.uid, job.runId, holdId, job.estimatedCredits, false, submitters);
+  return true;
+}
+
 /** Sweep: Fal's status body decides. Success settles; failed or cancelled releases in full. */
 export async function sweepSubmittedJob(
   holdId: string,

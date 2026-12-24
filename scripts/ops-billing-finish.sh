@@ -152,7 +152,8 @@ upsert_cron okvevo-media-cost-drift "20 */12 * * *" fal-drift 180s nia-fal-drift
 upsert_cron okvevo-media-dispatch "* * * * *" fal-dispatch 180s nia-fal-dispatch
 upsert_cron okvevo-media-catalog-sync "0 * * * *" media-catalog-sync 320s
 upsert_cron okvevo-media-price-sync "*/10 * * * *" media-price-sync 320s
-upsert_cron okvevo-media-sweeper "*/10 * * * *" media-sweeper 320s
+# Media timer: finishes jobs whether or not the app is open; the route stops at 45 s.
+upsert_cron okvevo-media-sweeper "* * * * *" media-sweeper 60s
 upsert_cron okvevo-media-reconcile "30 1 * * *" media-reconcile 320s
 
 # Capture job + its timer (okvevo-media-capture), bucket lifecycle, storage
