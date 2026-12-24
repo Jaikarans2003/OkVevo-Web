@@ -51,6 +51,7 @@ const PROMPT_PAD_TOKENS = 4096;
 const DEFAULT_MAX_TOKENS = 4096;
 const MAX_TOKENS_CLAMP = 8192;
 /** Below this a lowered reply is too short to be useful: refuse with the Section E 402 instead. */
+const RELEASED_POLL_MS = 2_000;
 const MIN_REPLY_TOKENS = 256;
 
 function openaiError(status: number, message: string, type: string, code: string) {
@@ -289,6 +290,16 @@ export async function POST(request: NextRequest) {
 
   const out = new ReadableStream<Uint8Array>({
     async start(controller) {
+      // ponytail: one status read every 2 s per streaming reply; a resend may release this hold, and then the reply stops (at most ~2 s more is free).
+      const released = mustMeter
+        ? setInterval(() => {
+            void sql<{ status: string }[]>`select status from gateway_jobs where id = ${requestId}`
+              .then(([job]) => {
+                if (job && job.status !== 'reserved') void reader.cancel();
+              })
+              .catch(() => {});
+          }, RELEASED_POLL_MS)
+        : undefined;
       try {
         for (;;) {
           const { done, value } = await reader.read();
@@ -313,6 +324,7 @@ export async function POST(request: NextRequest) {
           await settleCompletedChat({ uid, requestId, model, scan, upstreamOk });
         }
       } finally {
+        clearInterval(released);
         try {
           controller.close();
         } catch {

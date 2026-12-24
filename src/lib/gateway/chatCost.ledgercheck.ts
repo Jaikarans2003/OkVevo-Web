@@ -189,11 +189,11 @@ upstream = {
 const sent = sentBodies.length
 const first = chat(r3)
 while (sentBodies.length === sent) await new Promise((r) => setTimeout(r, 10))
-await sql`update gateway_jobs set created_at = now() - interval '1 minute' where user_id = ${r3}`
 upstream = { chunks: reply(`gen-again-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
 assert.equal((await chat(r3)).status, 200)
+const cut = await first
+assert.doesNotMatch(cut.text, /gen-slow/, 'the released first reply stops streaming; never delivered in full')
 finishFirst()
-await first
 assert.deepEqual(await debits(r3), [8], 'only the resent reply is charged')
 assert.equal(await balance(r3), 10_000 - 8)
 // Same messages fired straight after with other settings is not a resend: both are charged.
