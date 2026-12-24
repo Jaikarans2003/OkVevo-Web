@@ -10,6 +10,7 @@ import Ajv, { type ValidateFunction } from 'ajv'
 import type { VendorInputSchema } from '@/lib/fal/catalogEligibility'
 
 import type { FieldProblem } from './errors'
+import { SAMPLE_MEDIA } from './higgsfieldMap'
 import { askFor, MEDIA_SETTING_KEYS } from './request'
 
 type Json = Record<string, unknown>
@@ -346,14 +347,24 @@ export function mapCanonicalArgs(
   return { body, settings }
 }
 
-const SAMPLE = 'https://okvevo.invalid/sample'
 const SAMPLE_FILES: Record<string, unknown> = {
-  start_image: `${SAMPLE}.png`,
-  end_image: `${SAMPLE}-end.png`,
-  mask_image: `${SAMPLE}-mask.png`,
-  image_refs: [`${SAMPLE}.png`],
-  video_refs: [`${SAMPLE}.mp4`],
-  audio_refs: [`${SAMPLE}.mp3`],
+  start_image: SAMPLE_MEDIA.image,
+  end_image: SAMPLE_MEDIA.image,
+  mask_image: SAMPLE_MEDIA.image,
+  image_refs: [SAMPLE_MEDIA.image],
+  video_refs: [SAMPLE_MEDIA.video],
+  audio_refs: [SAMPLE_MEDIA.audio],
+}
+
+/** The smallest request this route takes: a prompt (when it has one) plus sample files for required inputs. */
+export function sampleRequest(schema: RouteSchema, type: 'image' | 'video'): Record<string, unknown> {
+  const base: Record<string, unknown> = { prompt: 'a red square' }
+  const r = mapCanonicalArgs(base, schema, { type })
+  for (const f of 'fields' in r ? r.fields : []) {
+    if (f.reason === 'missing' && f.field in SAMPLE_FILES) base[f.field] = SAMPLE_FILES[f.field]
+    if (f.reason === 'not_supported' && f.field === 'prompt') delete base.prompt
+  }
+  return base
 }
 
 /** Each allowed value of each setting, in OkVevo spelling, read from the vendor schema. */
@@ -388,11 +399,7 @@ function settingValues(json: Json): Array<[string, unknown]> {
  */
 export function checkEverySetting(schema: RouteSchema, type: 'image' | 'video'): string[] {
   const failed = (r: CanonicalMapResult) => ('fields' in r ? r.fields.filter((f) => f.reason !== 'needs_other') : [])
-  const base: Record<string, unknown> = { prompt: 'check' }
-  for (const f of failed(mapCanonicalArgs(base, schema, { type }))) {
-    if (f.reason === 'missing' && f.field in SAMPLE_FILES) base[f.field] = SAMPLE_FILES[f.field]
-    if (f.reason === 'not_supported' && f.field === 'prompt') delete base.prompt
-  }
+  const base = sampleRequest(schema, type)
   const bare = failed(mapCanonicalArgs(base, schema, { type }))
   if (bare.length) return bare.map((f) => `${f.field}: ${f.reason}`)
   const json = schema.json_schema
@@ -400,4 +407,60 @@ export function checkEverySetting(schema: RouteSchema, type: 'image' | 'video'):
   return settingValues(json).flatMap(([setting, value]) =>
     failed(mapCanonicalArgs({ ...base, [setting]: value }, schema, { type })).map((f) => `${setting}=${String(value)}: ${f.reason}`)
   )
+}
+
+export type SettingInfo = { allowed?: unknown[]; min?: number; max?: number; default?: unknown; required?: true }
+
+/** One route's settings in OkVevo names: allowed values or limits, the default, required files. */
+function routeSettings(schema: RouteSchema, type: 'image' | 'video'): Record<string, SettingInfo> {
+  const json = schema.json_schema
+  const props = (json?.properties as Json | undefined) ?? Object.fromEntries(Object.keys(schema.fields ?? {}).map((k) => [k, {}]))
+  const required = new Set((json?.required as string[] | undefined) ?? schema.required ?? [])
+  const base = sampleRequest(schema, type)
+  const mapped = mapCanonicalArgs(base, schema, { type })
+  const defaults = 'settings' in mapped ? mapped.settings : {}
+  const out: Record<string, SettingInfo> = {}
+  const claimed = new Set<string>()
+  for (const [setting, names] of Object.entries(TARGETS)) {
+    const field =
+      names.find((f) => f in props && (setting !== 'generate_audio' || isSwitch(props, f, !json))) ??
+      (setting === 'aspect_ratio' && 'image_size' in props ? 'image_size' : undefined) ??
+      (setting === 'resolution' && 'quality' in props ? 'quality' : undefined)
+    if (!field || (field === 'image_url' && type === 'image')) continue
+    claimed.add(field)
+    const p = describe(props[field])
+    const info: SettingInfo = {}
+    if (setting === 'duration' && p.enum?.length) info.allowed = p.enum.map(secondsOf).filter((v) => v !== null)
+    else if (setting === 'aspect_ratio' && field === 'image_size')
+      info.allowed = [...new Set((p.enum ?? []).flatMap((e) => (typeof e === 'string' && PRESETS[e] ? [PRESETS[e]!.shape] : [])))]
+    else if (setting === 'generate_audio') info.allowed = [true, false]
+    else if (p.enum?.length) info.allowed = p.enum
+    if (!info.allowed && p.min != null) info.min = p.min
+    if (!info.allowed && p.max != null) info.max = p.max
+    if (!(setting in base) && defaults[setting] !== undefined) info.default = defaults[setting]
+    if ((setting === 'prompt' && required.has('prompt')) || (setting !== 'prompt' && setting in base)) info.required = true
+    out[setting] = info
+  }
+  for (const [setting, { single, list }] of Object.entries(REF_FIELDS)) {
+    if (!list.some((f) => f in props) && !single.some((f) => f in props && !claimed.has(f))) continue
+    out[setting] = setting in base ? { required: true } : {}
+  }
+  return out
+}
+
+/** A model's settings across its vendors: every value either one takes; required only when all need it. */
+export function modelSettings(schemas: RouteSchema[], type: 'image' | 'video'): Record<string, SettingInfo> {
+  const routes = schemas.map((s) => routeSettings(s, type))
+  const merged: Record<string, SettingInfo> = {}
+  for (const r of routes) {
+    for (const [setting, info] of Object.entries(r)) {
+      const m = (merged[setting] ??= {})
+      if (info.allowed) m.allowed = [...new Set([...(m.allowed ?? []), ...info.allowed])]
+      if (info.min != null) m.min = Math.min(m.min ?? Infinity, info.min)
+      if (info.max != null) m.max = Math.max(m.max ?? -Infinity, info.max)
+      if (m.default === undefined && info.default !== undefined) m.default = info.default
+    }
+  }
+  for (const [setting, m] of Object.entries(merged)) if (routes.every((r) => r[setting]?.required)) m.required = true
+  return merged
 }

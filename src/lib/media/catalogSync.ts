@@ -33,11 +33,11 @@ import {
 } from './syncLease'
 import type { FalDiscoveredEndpoint } from './falDiscover'
 import { higgsfieldConfigured } from './higgsfieldClient'
-import { higgsfieldReferenceCost, higgsfieldRouteSchema, type HiggsfieldMapEntry } from './higgsfieldMap'
-import { checkEverySetting, type RouteSchema } from './canonical'
-import { sendOpsAlert, utcDay } from '@/lib/ops/alert'
+import { higgsfieldRouteSchema, type HiggsfieldMapEntry } from './higgsfieldMap'
+import { checkEverySetting, mapCanonicalArgs, sampleRequest, type RouteSchema } from './canonical'
+import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
-import { liveRouteCost, referenceArgs, resolveMediaPrice, type RoutePrice } from './mediaPrice'
+import { liveRouteCost, referenceScale, resolveMediaPrice, tierKeyFor, type RoutePrice } from './mediaPrice'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
@@ -95,14 +95,16 @@ function inferModes(endpoint: string, type: 'image' | 'video'): string[] {
   return [type === 'video' ? 'text_to_video' : 'text_to_image']
 }
 
-/** Reference-job snapshot on the route row (display only; charges re-resolve). */
-function routePricingJson(price: RoutePrice) {
+/** List-price snapshot on the route row: the price at the model's default settings (display only; quotes re-price). */
+function routePricingJson(price: RoutePrice, settings: Record<string, unknown>) {
   return {
     currency: 'USD',
     fetched_at: new Date().toISOString(),
     cost_source: price.costSource,
     reference_cost_usd: price.vendorCostUsd,
     reference_price_credits: price.priceCredits,
+    tier_key: price.tierKey,
+    settings,
   }
 }
 
@@ -158,7 +160,7 @@ async function checkedSchema(
   const nowMs = Date.now()
   const alert = (text: string) =>
     sendOpsAlert(
-      { severity: 'HIGH', condition: 'media-settings-check', id: `${vendor}:${path}:${utcDay(nowMs)}`, text },
+      { severity: 'HIGH', condition: 'media-settings-check', id: `${vendor}:${path}`, text },
       { nowMs, store: alertStore(sql) }
     )
   if (prev && schema !== prev && checkEverySetting(prev, type).length === 0) {
@@ -167,6 +169,26 @@ async function checkedSchema(
   }
   if (row?.available !== false) await alert(`media settings check: hid ${path}: ${failures.join('; ')}`)
   return { schema, hiddenReason: 'settings_check' }
+}
+
+/** List price: the live estimate (or approved manual price) at the route's own default settings. */
+async function defaultPrice(
+  vendor: 'fal' | 'higgsfield',
+  path: string,
+  type: 'image' | 'video',
+  schema: RouteSchema
+): Promise<{ price: RoutePrice; settings: Record<string, unknown> } | null> {
+  const mapped = mapCanonicalArgs(sampleRequest(schema, type), schema, { type })
+  if (!('body' in mapped)) return null
+  const price = await resolveMediaPrice({
+    vendor,
+    vendorModelId: path,
+    tierKey: tierKeyFor(mapped.body),
+    live: await liveRouteCost(vendor, path, mapped.body),
+    scale: referenceScale(type, mapped.body, schema.fields),
+  })
+  const { prompt: _prompt, ...settings } = mapped.settings
+  return price ? { price, settings } : null
 }
 
 async function upsertFalEndpoint(
@@ -181,12 +203,12 @@ async function upsertFalEndpoint(
     discovered?.displayName?.trim() || modelId.replace(/-/g, ' ')
   const description = stripMediaVendorNames(discovered?.description ?? '')
   const modes = discovered?.modes?.length ? discovered.modes : inferModes(endpoint, typeResolved)
-  const live = await liveRouteCost('fal', endpoint, referenceArgs(typeResolved))
-  const price = await resolveMediaPrice({ vendor: 'fal', vendorModelId: endpoint, tierKey: 'default', live })
-  const checked = price ? await checkedSchema('fal', endpoint, typeResolved, await readFalInputSchema(endpoint)) : null
-  const available = Boolean(price) && !checked?.hiddenReason
+  const checked = await checkedSchema('fal', endpoint, typeResolved, await readFalInputSchema(endpoint))
+  const listed = checked.schema && !checked.hiddenReason ? await defaultPrice('fal', endpoint, typeResolved, checked.schema) : null
+  const price = listed?.price ?? null
+  const available = Boolean(price)
   const status = available ? 'active' : 'hidden'
-  const hiddenReason = available ? null : checked?.hiddenReason ?? 'needs_price'
+  const hiddenReason = available ? null : checked.hiddenReason ?? 'needs_price'
 
   await sql`
     insert into public.media_models (
@@ -218,8 +240,8 @@ async function upsertFalEndpoint(
       updated_at = now()
   `
 
-  const pricingJson = price ? routePricingJson(price) : null
-  const inputSchema = checked?.schema ?? null
+  const pricingJson = listed ? routePricingJson(listed.price, listed.settings) : null
+  const inputSchema = checked.schema
 
   await sql`
     insert into public.media_model_routes (
@@ -228,7 +250,7 @@ async function upsertFalEndpoint(
       ${modelId},
       ${'fal'},
       ${endpoint},
-      ${pricingJson ? sql.json(pricingJson) : null},
+      ${pricingJson ? sql.json(pricingJson as never) : null},
       ${sql.json((inputSchema ?? {}) as never)},
       ${available},
       now(),
@@ -256,15 +278,9 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
   const path = entry.rest_model_path
   const checked =
     path && !entry.hidden_reason ? await checkedSchema('higgsfield', path, entry.type, higgsfieldRouteSchema(entry)) : null
-  const price =
-    path && checked && !checked.hiddenReason
-      ? await resolveMediaPrice({
-          vendor: 'higgsfield',
-          vendorModelId: path,
-          tierKey: 'default',
-          live: await higgsfieldReferenceCost(entry),
-        })
-      : null
+  const listed =
+    path && checked?.schema && !checked.hiddenReason ? await defaultPrice('higgsfield', path, entry.type, checked.schema) : null
+  const price = listed?.price ?? null
   const available = Boolean(price)
   const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : checked?.hiddenReason ?? 'needs_price'
 
@@ -308,7 +324,7 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
         ${modelId},
         ${'higgsfield'},
         ${path},
-        ${price ? sql.json(routePricingJson(price)) : null},
+        ${listed ? sql.json(routePricingJson(listed.price, listed.settings) as never) : null},
         ${sql.json((checked?.schema ?? higgsfieldRouteSchema(entry) ?? {}) as never)},
         ${available},
         now(),

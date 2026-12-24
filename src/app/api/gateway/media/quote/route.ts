@@ -18,7 +18,8 @@ function jsonError(status: number, message: string) {
 
 /**
  * Read-only credit quote for canonical model ids (B8).
- * NEVER reserves or debits. `credits` = the hold: one number, no range.
+ * NEVER reserves or debits. `credits` = the hold (v1.0.1 reads it); `credits_min`..`credits_max`
+ * = the live prices of the vendors that can make it; `settings` = what is priced, defaults included.
  * `upTo` = the hold is a ceiling, not a fixed price (per-token routes settle at actual usage).
  * `affordable` = the caller's wallet covers it (desktop blocks before approval).
  */
@@ -65,6 +66,10 @@ export async function POST(request: NextRequest) {
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS).toISOString()
   return NextResponse.json({
     credits: quoted.holdCredits,
+    credits_min: quoted.creditsMin,
+    credits_max: quoted.creditsMax,
+    settings: quoted.settings,
+    message: quoted.message,
     affordable: await canAffordCredits({
       uid,
       credits: quoted.holdCredits,

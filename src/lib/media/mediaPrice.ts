@@ -69,7 +69,10 @@ export function referenceScale(
   return Number.isInteger(n) && n > 0 ? n : 1
 }
 
-/** Per-job live vendor cost, cached 5 min by route + params. Per-token Fal routes: worst-case token hold. */
+/**
+ * Per-job live vendor cost for this exact body, cached 5 min. A failed estimate is retried
+ * once and never cached. Per-token Fal routes: worst-case token hold.
+ */
 export async function liveRouteCost(
   vendor: MediaVendor,
   vendorModelId: string,
@@ -80,10 +83,26 @@ export async function liveRouteCost(
   const key = `${vendor}|${vendorModelId}|${JSON.stringify(args)}`
   const hit = liveCache.get(key)
   if (hit && Date.now() - hit.at < LIVE_TTL_MS) return hit.value
-  const [est] = await vendors[vendor].estimateCost([{ model: vendorModelId, args }])
-  const value = est ? { costUsd: est.costUsd, listUsd: est.listUsd } : null
-  liveCache.set(key, { at: Date.now(), value })
-  return value
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [est] = await vendors[vendor].estimateCost([{ model: vendorModelId, args }])
+    if (!est) continue
+    const value = { costUsd: est.costUsd, listUsd: est.listUsd }
+    liveCache.set(key, { at: Date.now(), value })
+    return value
+  }
+  return null
+}
+
+/** Karan approved an exact `manual` price for these exact settings, with the vendor page it came from. */
+async function approvedManual(vendor: MediaVendor, modelPath: string, tierKey: string): Promise<boolean> {
+  const [row] = await sql`
+    select 1 from public.media_vendor_cost_overrides
+     where vendor = ${vendor} and model_path = ${modelPath} and tier_key = ${tierKey}
+       and source = 'manual' and screenshot_url is not null
+       and valid_from <= now() and (valid_to is null or valid_to > now())
+     limit 1
+  `
+  return Boolean(row)
 }
 
 type ResolveRow = {
@@ -97,7 +116,10 @@ type ResolveRow = {
   floor_applied: boolean | null
 }
 
-/** Credits for one route via resolve_media_price; tier falls back to 'default'. Null = hidden. */
+/**
+ * Credits for one route via resolve_media_price, for this exact tier only. The live estimate
+ * is the price; without one, only an approved `manual` price stands in. Null = not priced.
+ */
 export async function resolveMediaPrice(opts: {
   vendor: MediaVendor
   vendorModelId: string
@@ -105,30 +127,27 @@ export async function resolveMediaPrice(opts: {
   live?: LiveCost | null
   scale?: number
 }): Promise<RoutePrice | null> {
-  const tiers = opts.tierKey === 'default' ? ['default'] : [opts.tierKey, 'default']
-  for (const tierKey of tiers) {
-    const rows = await sql<ResolveRow[]>`
-      select * from public.resolve_media_price(
-        ${opts.vendor}, ${opts.vendorModelId}, ${tierKey},
-        ${opts.live?.costUsd ?? null}::numeric, now(),
-        ${opts.live?.listUsd ?? null}::numeric, ${opts.scale ?? 1}::numeric
-      )
-    `
-    const r = rows[0]
-    if (!r?.price_credits || !r.settings_row_id || !r.cost_source) continue
-    return {
-      vendor: opts.vendor,
-      vendorModelId: opts.vendorModelId,
-      tierKey,
-      vendorCostUsd: Number(r.vendor_cost_usd),
-      costSource: r.cost_source,
-      costRowId: r.cost_row_id,
-      settingsRowId: r.settings_row_id,
-      promotionId: r.promotion_id,
-      percentOffApplied: r.percent_off_applied ?? 0,
-      priceCredits: r.price_credits,
-      floorApplied: r.floor_applied === true,
-    }
+  if (!opts.live && !(await approvedManual(opts.vendor, opts.vendorModelId, opts.tierKey))) return null
+  const [r] = await sql<ResolveRow[]>`
+    select * from public.resolve_media_price(
+      ${opts.vendor}, ${opts.vendorModelId}, ${opts.tierKey},
+      ${opts.live?.costUsd ?? null}::numeric, now(),
+      ${opts.live?.listUsd ?? null}::numeric, ${opts.scale ?? 1}::numeric
+    )
+  `
+  if (!r?.price_credits || !r.settings_row_id || !r.cost_source) return null
+  if (!opts.live && r.cost_source !== 'manual') return null
+  return {
+    vendor: opts.vendor,
+    vendorModelId: opts.vendorModelId,
+    tierKey: opts.tierKey,
+    vendorCostUsd: Number(r.vendor_cost_usd),
+    costSource: r.cost_source,
+    costRowId: r.cost_row_id,
+    settingsRowId: r.settings_row_id,
+    promotionId: r.promotion_id,
+    percentOffApplied: r.percent_off_applied ?? 0,
+    priceCredits: r.price_credits,
+    floorApplied: r.floor_applied === true,
   }
-  return null
 }

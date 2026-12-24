@@ -29,6 +29,14 @@ export function manualCostReport(rows: ManualCostRow[], nowMs: number) {
   }
 }
 
+/** Daily admin line for models hidden as needs_price: the ones added in the last day, and the total. */
+export function needsPriceAlert(rows: Array<{ id: string; created_at: Date }>, nowMs: number): string | null {
+  const added = rows.filter((r) => nowMs - r.created_at.getTime() <= 86_400_000).map((r) => r.id)
+  if (added.length === 0) return null
+  const waits = added.length === 1 ? 'model waits' : 'models wait'
+  return `${added.length} new ${waits} for an approved price (hidden as needs_price): ${added.join(', ')}. ${rows.length} in all.`
+}
+
 export function driftExceedsThreshold(
   ledgerUsd: number,
   falUsageUsd: number,

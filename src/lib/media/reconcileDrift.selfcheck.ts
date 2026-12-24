@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 
-import { driftExceedsThreshold, driftPct, manualCostReport } from './reconcileDrift.ts'
+import { driftExceedsThreshold, driftPct, manualCostReport, needsPriceAlert } from './reconcileDrift.ts'
 
 assert.equal(driftPct(1.0, 1.0), 0)
 assert.ok((driftPct(1.06, 1.0) ?? 0) > 0.05)
@@ -25,5 +25,18 @@ const report = manualCostReport(
 )
 assert.deepEqual(report.stale, ['fal a [default] $0.1'])
 assert.deepEqual(report.estimates, ['higgsfield c [resolution=720p] $0.3'])
+
+// Models hidden as needs_price: the daily alert names the ones added in the last day, and the total.
+assert.equal(
+  needsPriceAlert(
+    [
+      { id: 'new-video', created_at: new Date(now - 3600_000) },
+      { id: 'old-image', created_at: new Date(now - 3 * 864e5) },
+    ],
+    now
+  ),
+  '1 new model waits for an approved price (hidden as needs_price): new-video. 2 in all.'
+)
+assert.equal(needsPriceAlert([{ id: 'old-image', created_at: new Date(now - 3 * 864e5) }], now), null, 'nothing new → no alert')
 
 console.log('reconcileDrift.selfcheck: ok')

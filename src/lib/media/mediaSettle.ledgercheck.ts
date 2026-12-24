@@ -19,6 +19,9 @@ const { mediaCaptureOutcome } = await import('@/lib/fal/capture')
 const { captureCreditsOn } = await import('@/lib/gateway/captureCredits')
 const { mediaQuoteSnapshot, quoteMediaModel } = await import('./quote')
 const { resolveMediaPrice } = await import('./mediaPrice')
+const { vendors } = await import('./vendors')
+// Approved manual prices only: every estimate fails, nothing leaves the machine.
+for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const {
   claimMediaJobFinalizing,
   finalizeMediaCapture,
@@ -40,8 +43,8 @@ await sql`
   values (${modelId}, 'fal', ${path}, true)
 `
 await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note)
-  values ('fal', ${path}, 'default', 0.10, 'manual', 'ledgercheck')
+  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url)
+  values ('fal', ${path}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing')
 `
 
 // Pricing correctness: the approval number equals resolve_media_price.

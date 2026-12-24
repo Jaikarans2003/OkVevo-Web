@@ -29,10 +29,9 @@ type Unit = 'second' | 'image' | 'layer' | 'request'
 type FalCost = { unit: Unit; tiers: Record<string, number> }
 
 // Fal per-unit costs live in a private JSON beside the sheet ("OkVevo fal costs.json",
-// never in git), transcribed from the sheet's pasted Fal text. Where a price also varies
-// by audio, quality, fps, or input size, the tier takes the highest variant: Fal settles
-// at the billed cost, capped at the hold, so the hold must never sit below it. Video-in +
-// video-out models store in+out per second (reference job = 5 s in + 5 s out).
+// never in git), transcribed from the sheet's pasted Fal text. Video-in + video-out models
+// store in+out per second (reference job = 5 s in + 5 s out). Rows are not prices until
+// Karan approves them with the vendor page (screenshot_url).
 export function loadFalCosts(file: string): Record<string, FalCost> {
   const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
   if (!raw || typeof raw !== 'object') throw new Error(`fal costs: ${file} is not an object`)
@@ -45,16 +44,13 @@ export function loadFalCosts(file: string): Record<string, FalCost> {
   return raw as Record<string, FalCost>
 }
 
-const VIDEO_MIDDLE = ['480p', '720p', '1080p']
-const IMAGE_MIDDLE = ['2k', '4k']
-const RES_ORDER = ['360p', '480p', '540p', '720p', '768p', '1080p', '1k', '2k', '4k', '8k']
 
 export type SeedRow = {
   vendor: 'fal' | 'higgsfield'
   model_path: string
   tier_key: string
   cost_usd: number
-  source: 'manual' | 'manual_estimate'
+  source: 'manual'
   note: string
   sheet_row: number
 }
@@ -85,17 +81,13 @@ function falRows(falCosts: Record<string, FalCost>, rowNum: number, modelPath: s
     note,
     sheet_row: rowNum,
   }))
-  if (!cost.tiers.default) {
-    const max = Math.max(...entries.map(([, v]) => v))
-    rows.push({ ...rows[0], tier_key: 'default', cost_usd: referenceCost(cost.unit, max) })
-  }
   return rows
 }
 
 const HF_PRICE =
   /^\$([\d.]+)(?:\s*–\s*\$([\d.]+))?\s*\/\s*(sec|image|request)(?:\s*·\s*(\d+[pk])(?:\s*–\s*(\d+[pk]))?)?/i
 
-/** Higgsfield console line → tiers (Q4: low / midpoints / high as manual_estimate). */
+/** Higgsfield console line → exact tiers only: a range gives its two end prices; nothing is averaged or guessed. */
 export function hfRows(rowNum: number, modelPath: string, text: string): SeedRow[] {
   const m = HF_PRICE.exec(text.trim())
   if (!m) return []
@@ -105,33 +97,19 @@ export function hfRows(rowNum: number, modelPath: string, text: string): SeedRow
   const resLow = m[4]?.toLowerCase() ?? null
   const resHigh = m[5]?.toLowerCase() ?? null
   const isRange = high !== low
-  const source = isRange ? ('manual_estimate' as const) : ('manual' as const)
   const note = `${BATCH} row ${rowNum}: ${text}`
   const row = (tier: string, perUnit: number): SeedRow => ({
     vendor: 'higgsfield',
     model_path: modelPath,
     tier_key: tier,
     cost_usd: referenceCost(unit, perUnit),
-    source,
+    source: 'manual',
     note,
     sheet_row: rowNum,
   })
-  const out: SeedRow[] = []
-  if (resLow && resHigh) {
-    const lo = RES_ORDER.indexOf(resLow)
-    const hi = RES_ORDER.indexOf(resHigh)
-    const middles = (unit === 'image' ? IMAGE_MIDDLE : VIDEO_MIDDLE).filter((r) => {
-      const i = RES_ORDER.indexOf(r)
-      return i > lo && i < hi
-    })
-    out.push(row(tierKey(resLow), low))
-    for (const r of middles) out.push(row(tierKey(r), (low + high) / 2))
-    out.push(row(tierKey(resHigh), high))
-  } else if (resLow) {
-    out.push(row(tierKey(resLow), high))
-  }
-  out.push(row('default', high))
-  return out
+  if (resLow && resHigh) return [row(tierKey(resLow), low), row(tierKey(resHigh), high)]
+  if (isRange) return []
+  return [row(tierKey(resLow), low)]
 }
 
 export function readXlsxRows(file: string): Map<number, Record<string, string>> {
@@ -258,8 +236,7 @@ async function main() {
           target: local ? 'local' : 'remote',
           rows_planned: seed.length,
           rows_to_write: todo.length,
-          manual: seed.filter((r) => r.source === 'manual').length,
-          manual_estimate: seed.filter((r) => r.source === 'manual_estimate').length,
+          manual: seed.length,
           happy_wan_honoured_tiers: happyWan.length,
           corrections_found: corrections.length,
           corrections: replaceCorrections ? 'REPLACED by sheet' : 'kept',

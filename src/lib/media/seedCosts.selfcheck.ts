@@ -14,14 +14,12 @@ const range = hfRows(151, 'vendor/model-a', '$0.10 – $1.10 / sec · 480p – 4
 assert.deepEqual(
   range.map((r) => [r.tier_key, r.cost_usd, r.source]),
   [
-    ['resolution=480p', 0.5, 'manual_estimate'],
-    ['resolution=720p', 3, 'manual_estimate'],
-    ['resolution=1080p', 3, 'manual_estimate'],
-    ['resolution=4k', 5.5, 'manual_estimate'],
-    ['default', 5.5, 'manual_estimate'],
+    ['resolution=480p', 0.5, 'manual'],
+    ['resolution=4k', 5.5, 'manual'],
   ],
-  'range: low / midpoints / high, reference 5 s'
+  'range: only the two published end prices, reference 5 s; no midpoint average, no default'
 )
+assert.deepEqual(hfRows(152, 'vendor/model-e', '$0.10 – $1.10 / sec'), [], 'a range with no settings is not an exact price')
 
 const single = hfRows(106, 'model-b', '$2.00 / request')
 assert.deepEqual(single.map((r) => [r.tier_key, r.cost_usd, r.source]), [['default', 2, 'manual']])
@@ -43,9 +41,8 @@ assert.deepEqual(
     ['resolution=480p', 0.5],
     ['resolution=720p', 1],
     ['resolution=1080p', 2],
-    ['default', 2],
   ],
-  'Fal per-second rows store a 5 s reference job; default = highest tier'
+  'Fal per-second rows store a 5 s reference job; no synthesized default'
 )
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'fal-costs-'))

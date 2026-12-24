@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 
-import { checkEverySetting, mapCanonicalArgs, type CanonicalMapResult } from './canonical.ts'
+import { checkEverySetting, mapCanonicalArgs, modelSettings, type CanonicalMapResult } from './canonical.ts'
 import higgsfieldMap from './higgsfield-map.json' with { type: 'json' }
 import { higgsfieldRouteSchema, loadHiggsfieldMap } from './higgsfieldMap.ts'
 
@@ -225,6 +225,28 @@ assert.deepEqual(
   ['duration=5: not_allowed', 'duration=10: not_allowed'],
   'a value we would send in the wrong type fails'
 )
+
+// Model detail: settings in OkVevo names, merged across vendors; no prices.
+assert.deepEqual(modelSettings([veo31], 'video'), {
+  prompt: { required: true },
+  duration: { allowed: [4, 6, 8], default: 8 },
+  aspect_ratio: { allowed: ['16:9', '9:16'], default: '16:9' },
+  resolution: { allowed: ['720p', '1080p', '4k'], default: '720p' },
+  generate_audio: { allowed: [true, false], default: true },
+  seed: {},
+})
+assert.deepEqual(modelSettings([veo31Flf], 'video'), {
+  prompt: { required: true },
+  start_image: { required: true },
+  end_image: { required: true },
+  duration: { allowed: [4, 6, 8], default: 8 },
+})
+assert.deepEqual(
+  modelSettings([veo31Flf, hf('kling-video/v3.0/pro/image-to-video')], 'video').duration,
+  { allowed: [4, 6, 8], default: 8, min: 3, max: 15 },
+  'two vendors: every value either one takes'
+)
+assert.equal(modelSettings([veo31Flf, hf('kling-video/v3.0/pro/image-to-video')], 'video').end_image?.required, undefined, 'required only when every vendor needs it')
 
 // 100% of Higgsfield map entries pass every setting, or are on this hidden list (no input we can supply).
 const failing = loadHiggsfieldMap().flatMap((e) => {

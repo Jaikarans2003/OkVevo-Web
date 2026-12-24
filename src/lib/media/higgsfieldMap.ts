@@ -72,6 +72,30 @@ function sampleFor(field: string, isArray: boolean): unknown {
   return isArray ? [SAMPLE_MEDIA[kind]] : SAMPLE_MEDIA[kind]
 }
 
+function firstEnum(node: unknown): unknown {
+  const n = (node ?? {}) as { enum?: unknown[]; allOf?: unknown[]; anyOf?: unknown[]; oneOf?: unknown[] }
+  if (n.enum?.length) return n.enum[0]
+  for (const child of [...(n.allOf ?? []), ...(n.anyOf ?? []), ...(n.oneOf ?? [])]) {
+    const v = firstEnum(child)
+    if (v !== undefined) return v
+  }
+  return undefined
+}
+
+/** Required inputs an estimate needs: sample files for URL fields, the default or first enum value. Null when one has no sample. */
+export function fillRequired(body: Record<string, unknown>, schema: HiggsfieldJsonSchema | null | undefined): Record<string, unknown> | null {
+  const props = schema?.properties ?? {}
+  const out = { ...body }
+  for (const field of schema?.required ?? []) {
+    if (field in out) continue
+    const p = props[field]
+    const value = p?.default ?? firstEnum(p) ?? sampleFor(field, p?.type === 'array' || field.endsWith('s'))
+    if (value === undefined || value === null) return null
+    out[field] = value
+  }
+  return out
+}
+
 /**
  * Body for one reference job (1 image, or 5 s of video) plus the factor that
  * turns its estimate into the reference cost. Null when the endpoint cannot
@@ -83,14 +107,9 @@ export function higgsfieldReferenceBody(
 ): { body: Record<string, unknown>; toReference: number } | null {
   const props = entry.input_schema?.properties ?? {}
   const required = entry.input_schema?.required ?? ['prompt']
-  const body: Record<string, unknown> = {}
-  if ('prompt' in props || required.includes('prompt') || !entry.input_schema) body.prompt = 'a red square'
-  for (const field of required) {
-    if (field in body) continue
-    const value = sampleFor(field, props[field]?.type === 'array' || field.endsWith('s'))
-    if (value === undefined) return null
-    body[field] = value
-  }
+  const prompt = 'prompt' in props || required.includes('prompt') || !entry.input_schema ? { prompt: 'a red square' } : {}
+  const body = fillRequired(prompt, { ...entry.input_schema, required })
+  if (!body) return null
   let toReference = 1
   if (entry.type === 'video') {
     const d = props.duration

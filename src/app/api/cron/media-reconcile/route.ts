@@ -1,7 +1,7 @@
 /**
  * Daily Fal usage vs ledger drift (Decision 9): aggregates media_settlements
  * fal_usd for the previous UTC day. Also flags manual costs older than 30
- * days and lists every manual_estimate row (r6). No tagged true-up.
+ * days, lists every manual_estimate row (r6) and new needs_price models. No tagged true-up.
  */
 import { NextRequest, NextResponse } from 'next/server'
 
@@ -12,6 +12,7 @@ import {
   driftExceedsThreshold,
   driftPct,
   manualCostReport,
+  needsPriceAlert,
   type ManualCostRow,
 } from '@/lib/media/reconcileDrift'
 import { sendOpsAlert, utcDay } from '@/lib/ops/alert'
@@ -105,6 +106,21 @@ export async function POST(request: NextRequest) {
     if (list.length === 0) continue
     await sendOpsAlert(
       { severity: 'INFO', condition, id: day, text: `${list.length} ${what}: ${list.join('; ')}` },
+      { nowMs, store: alertStore(sql) }
+    )
+  }
+
+  const needsPrice = needsPriceAlert(
+    await sql<{ id: string; created_at: Date }[]>`
+      select id, created_at from public.media_models
+       where status = 'hidden' and hidden_reason = 'needs_price'
+       order by id
+    `,
+    nowMs
+  )
+  if (needsPrice) {
+    await sendOpsAlert(
+      { severity: 'INFO', condition: 'media-needs-price', id: day, text: needsPrice },
       { nowMs, store: alertStore(sql) }
     )
   }

@@ -16,6 +16,9 @@ import {
   type LiveCost,
   type RoutePrice,
 } from './mediaPrice'
+import { sendOpsAlert } from '@/lib/ops/alert'
+import { alertStore } from '@/lib/ops/alertStore'
+
 import { mapCanonicalArgs } from './canonical'
 import { mediaErrorBody, mediaErrorStatus, type MediaErrorCode } from './errors'
 import { findModel, normalizeRequest } from './request'
@@ -24,13 +27,18 @@ import { listAvailableRoutes, resolveActiveModelId } from './routes'
 import { isClipPriced, sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './sourceClip'
 import { capTokenArgs } from './tokenHold'
 
-/** A priced route plus the body that route receives (canonical args mapped per route). */
-export type QuoteCandidate = RoutePrice & { args: Record<string, unknown> }
+/** A priced route plus the body that route receives and the settings it uses, in OkVevo names. */
+export type QuoteCandidate = RoutePrice & { args: Record<string, unknown>; settings: Record<string, unknown> }
 
 export type MediaQuoteResult = {
   modelId: string
   /** Approval number = hold = highest candidate-route quote. */
   holdCredits: number
+  creditsMin: number
+  creditsMax: number
+  /** Settings the first vendor uses, defaults included (OkVevo names). */
+  settings: Record<string, unknown>
+  message: string
   chosen: QuoteCandidate
   /** Ordered by certainty, then cheapest (attempt order). */
   candidates: QuoteCandidate[]
@@ -107,11 +115,13 @@ export async function quoteMediaModel(opts: {
   }
 
   const mapped = routes.map((route) =>
-    opts.canonical ? mapCanonicalArgs(request, route.vendor_input_schema, { type: model.type }) : { body: request }
+    opts.canonical
+      ? mapCanonicalArgs(request, route.vendor_input_schema, { type: model.type })
+      : { body: request, settings: {} }
   )
   const usable = routes.flatMap((route, i) => {
     const m = mapped[i]!
-    return 'body' in m ? [{ route, args: capTokenArgs(route.vendor_model_id, m.body) }] : []
+    return 'body' in m ? [{ route, args: capTokenArgs(route.vendor_model_id, m.body), settings: m.settings }] : []
   })
   if (usable.length === 0) {
     const fewest = mapped
@@ -121,11 +131,11 @@ export async function quoteMediaModel(opts: {
   }
 
   const priced = await Promise.all(
-    usable.map(async ({ route, args }) => {
+    usable.map(async ({ route, args, settings }) => {
       let live: LiveCost | null = null
       let scale = referenceScale(model.type, args, route.vendor_input_schema?.fields)
       // Output length follows the source clip and the live estimate ignores it: price the
-      // measured portal upload at the sheet rate, never as the 5 s reference.
+      // measured portal upload at the approved exact rate, never as the 5 s reference.
       if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema)) {
         const seconds = await sourceClipBilledSeconds(args.video_url, route.vendor_model_id)
         if (seconds == null) return 'unreadable_clip' as const
@@ -140,7 +150,7 @@ export async function quoteMediaModel(opts: {
         live,
         scale,
       })
-      return price ? { ...price, args } : null
+      return price ? { ...price, args, settings } : null
     })
   )
   const prices = priced.filter((p): p is QuoteCandidate => p != null && p !== 'unreadable_clip')
@@ -160,11 +170,28 @@ export async function quoteMediaModel(opts: {
     (c) => prices.find((p) => p.vendor === c.vendor && p.vendorModelId === c.vendorModelId)!
   )
   const chosen = candidates[0]
-  if (!chosen) return { error: 'could not price any route', status: 502 }
+  if (!chosen) {
+    const nowMs = Date.now()
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-no-vendor', id: modelId, text: `media quote: no vendor could price ${modelId}` },
+      { nowMs, store: alertStore(sql) }
+    )
+    return coded('model_unavailable', { message: 'This model is temporarily unavailable. Please try again later.' })
+  }
 
+  const all = candidates.map((c) => c.priceCredits)
+  const creditsMin = Math.min(...all)
+  const creditsMax = Math.max(...all)
   return {
     modelId,
-    holdCredits: Math.max(...candidates.map((c) => c.priceCredits)),
+    holdCredits: creditsMax,
+    creditsMin,
+    creditsMax,
+    settings: chosen.settings,
+    message:
+      creditsMin === creditsMax
+        ? 'Price from the live estimate for these settings.'
+        : 'Two makers can make this. You pay the price of the one that makes it; up to the higher price is held.',
     chosen,
     candidates,
     vendorArgs: chosen.args,
