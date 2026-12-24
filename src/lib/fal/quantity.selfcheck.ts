@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 
-import { adjustedUsd, quantity } from './quantity.ts';
+import { FAL_PAGES, adjustedUsd, pageRatio, quantity } from './quantity.ts';
 import { parseFalQueuePath } from './queuePath.ts';
 
 const UNIT_PRICE = 3.25 / 7;
@@ -111,6 +111,11 @@ assert.ok(Math.abs(veoFast({ generate_audio: false, resolution: '1080p' }) - 0.1
 assert.ok(Math.abs(veoFast({ generate_audio: true, resolution: '4k' }) - 0.35 * 8) < 1e-9);
 const veoLite = adjustedUsd({ endpoint: 'fal-ai/veo3.1/lite', args: { generate_audio: true, resolution: '1080p' }, unitPrice: 0.05, qty: 8 });
 assert.ok(Math.abs(veoLite - 0.08 * 8) < 1e-9);
+// A missing resolution or sound setting is never guessed: no page rate, so no unit price.
+const veoPage = FAL_PAGES['fal-ai/veo3.1/lite']!;
+assert.equal(pageRatio(veoPage, { generate_audio: false }), null);
+assert.equal(pageRatio(veoPage, { resolution: '1080p' }), null);
+assert.equal(pageRatio(FAL_PAGES['fal-ai/veo3.1']!, { generate_audio: true }), null);
 
 const submit = parseFalQueuePath(['fal-ai', 'flux-2', 'klein', '9b']);
 assert.deepEqual(submit, { kind: 'submit', endpoint: 'fal-ai/flux-2/klein/9b' });

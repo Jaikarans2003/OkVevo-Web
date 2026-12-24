@@ -302,16 +302,21 @@ export type FalPage = {
   oneImage?: true;
 };
 
-// Missing = the Veo schema default (sound on, 720p).
+// Missing = no page rate; a default is never guessed.
 const veoSound = (args: Record<string, unknown>) =>
-  args.generate_audio !== false && args.generate_audio !== 'false' ? 'sound' : 'quiet';
-const veoRes = (args: Record<string, unknown>) => String(args.resolution ?? '720p').toLowerCase();
+  args.generate_audio == null ? null : args.generate_audio !== false && args.generate_audio !== 'false' ? 'sound' : 'quiet';
+const veoRes = (args: Record<string, unknown>) => (args.resolution == null ? null : String(args.resolution).toLowerCase());
 const veoKey = (args: Record<string, unknown>) => {
   const res = veoRes(args);
   const tier = res === '720p' || res === '1080p' ? 'hd' : res === '4k' ? '4k' : null;
-  return tier && `${veoSound(args)}|${tier}`;
+  const sound = veoSound(args);
+  return tier && sound && `${sound}|${tier}`;
 };
-const veoLiteKey = (args: Record<string, unknown>) => `${veoSound(args)}|${veoRes(args)}`;
+const veoLiteKey = (args: Record<string, unknown>) => {
+  const res = veoRes(args);
+  const sound = veoSound(args);
+  return res && sound && `${sound}|${res}`;
+};
 const resolutionKey = (args: Record<string, unknown>) =>
   typeof args.resolution === 'string' ? args.resolution.toLowerCase() : null;
 
