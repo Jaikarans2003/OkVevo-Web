@@ -8,6 +8,8 @@ import { sql } from '@/lib/db/client'
 import { withTx } from '@/lib/db/tx'
 import { insertJob, lockJob, updateJob } from '@/lib/db/wallet'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
+import { sendOpsAlert } from '@/lib/ops/alert'
+import { alertStore } from '@/lib/ops/alertStore'
 
 import type { MediaErrorCode } from './errors'
 import { classifyVendorFailure } from './fallback'
@@ -53,16 +55,47 @@ export type AttemptRow = {
 // ponytail: keyword match on vendor error text; upgrade to per-vendor error codes when documented.
 const MODERATION_RE = /nsfw|moderat|safety|content[ _-]?(policy|filter|violation)|prohibited/i
 
+// ponytail: keyword match on the vendor's refusal text; upgrade when vendors document a minors category.
+const MINORS_RE = /\b(minors?|child|children|underage|csam)\b/i
+const REFUSAL_ALERT_COUNT = 10
+
 export function isModerationFailure(detail: unknown): boolean {
   if (detail == null) return false
   return MODERATION_RE.test(typeof detail === 'string' ? detail : JSON.stringify(detail))
+}
+
+/** After a refusal: a minors refusal stops the run (true); 10 refusals for one user in 24 h alert. */
+async function refusalStopsRun(a: AttemptRow, detail: unknown): Promise<boolean> {
+  const minors = detail != null && MINORS_RE.test(typeof detail === 'string' ? detail : JSON.stringify(detail))
+  const [u] = await sql<{ user_id: string; n: number }[]>`
+    select m.user_id, (
+      select count(*)::int from public.media_job_attempts x join public.media_jobs j on j.id = x.hold_id
+       where j.user_id = m.user_id and x.failure_reason = 'content_moderation' and x.updated_at > now() - interval '24 hours'
+    ) as n
+      from public.media_jobs m where m.id = ${a.hold_id}
+  `
+  const store = alertStore(sql)
+  if (minors) {
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-minors-refusal', id: a.hold_id, text: `vendor refused a request as involving minors (user ${u?.user_id ?? 'unknown'}); run stopped` },
+      { nowMs: Date.now(), store }
+    )
+  }
+  if (u && u.n >= REFUSAL_ALERT_COUNT) {
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-refusals', id: u.user_id, text: `${u.n} refused media requests in 24 h` },
+      { nowMs: Date.now(), store }
+    )
+  }
+  return minors
 }
 
 /** One planned attempt per quote candidate, in attempt order. Idempotent per hold. */
 export async function planMediaAttempts(holdId: string, runId: string, quote: MediaQuoteResult): Promise<void> {
   for (const [i, c] of quote.candidates.entries()) {
     const n = i + 1
-    const args = vendors[c.vendor].prepareArgs(c.vendorModelId, c.args)
+    // A retry after a refusal keeps the vendor's default safety.
+    const args = n === 1 ? vendors[c.vendor].prepareArgs(c.vendorModelId, c.args) : c.args
     await sql`
       insert into public.media_job_attempts (
         hold_id, attempt_n, run_id, idempotency_key, vendor, vendor_model_id, args, price_snapshot
@@ -194,6 +227,10 @@ export async function runMediaAttempts(
       message: res.message,
       latencyMs,
     })
+    if (moderation && (await refusalStopsRun(a, res.body ?? res.message))) {
+      await abandonPlanned(holdId)
+      return { kind: 'rejected', status: res.status ?? 422, code: 'content_rejected' }
+    }
     if (!c.fallback) {
       await abandonPlanned(holdId)
       return { kind: 'rejected', status: res.status ?? 400, code: vendorErr.code }
@@ -294,6 +331,10 @@ export async function resolveAttemptResult(
     return { action: 'ignore' }
   }
   if (!moderation) recordRouteFailure(a.vendor, breakerModelId(a))
+  if (moderation && (await refusalStopsRun(a, opts.failureDetail))) {
+    await abandonPlanned(a.hold_id)
+    return { action: 'settle', contentBlocked: true }
+  }
   const next = await runMediaAttempts(a.hold_id, submitters)
   if (next.kind === 'submitted') {
     await adoptAttempt(next.attempt)

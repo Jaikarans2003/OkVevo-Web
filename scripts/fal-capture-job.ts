@@ -18,7 +18,7 @@ import {
 } from '../src/lib/fal/capture';
 import { sql } from '../src/lib/db/client';
 import { captureCreditsOn } from '../src/lib/gateway/captureCredits';
-import { captureLateBill } from '../src/lib/media/finish';
+import { absorbStrayFalBills, captureLateBill } from '../src/lib/media/finish';
 import { finalizeMediaCapture, mediaCaptureInputs } from '../src/lib/media/jobs';
 import { driftExceedsThreshold } from '../src/lib/media/reconcileDrift';
 import { sendOpsAlert } from '../src/lib/ops/alert';
@@ -132,7 +132,8 @@ async function main() {
       if (lag != null) console.log(JSON.stringify({ captureLagMs: lag, id: row.id }));
     }
   }
-  console.log(JSON.stringify({ captured, pending, timedOut, looked: rows.length }));
+  const strayBills = await absorbStrayFalBills(fetchEvents);
+  console.log(JSON.stringify({ captured, pending, timedOut, strayBills, looked: rows.length }));
   await sql.end({ timeout: 5 });
 }
 

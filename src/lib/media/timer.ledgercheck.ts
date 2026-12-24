@@ -62,9 +62,16 @@ async function model(name: string, vendor: 'fal' | 'higgsfield') {
 }
 const hfModel = await model('hf', 'higgsfield')
 const falModel = await model('fal', 'fal')
+const twoFal = await model('two', 'fal')
+await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${twoFal}, 'fal', ${`ledger/timer-two-b-${stamp}`}, true)`
+await sql`
+  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+  values ('fal', ${`ledger/timer-two-b-${stamp}`}, 'default', 0.6, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
+`
+vendors.fal.prepareArgs = (_m, args) => ({ ...args, safety_off: true })
 
 const users: string[] = []
-async function newUser() {
+async function newUser(): Promise<string> {
   const uid = `timer-${seq++}-${stamp}`
   await ensureUserAndBilling(sql, uid, {
     plan: 'starter',
@@ -99,11 +106,11 @@ async function ledgerClean(where: string) {
 }
 const check = async (id: string) => checkJob((await readTimerJob(id))!)
 
-const sent: { vendor: string; key?: string }[] = []
+const sent: { vendor: string; key?: string; args: Record<string, unknown> }[] = []
 function fakes(results: { fal?: SubmitResult[]; higgsfield?: SubmitResult[] }): Submitters {
   return {
-    async submit(vendor, _model, _args, key) {
-      sent.push({ vendor, key })
+    async submit(vendor, _model, args, key) {
+      sent.push({ vendor, key, args })
       const next = results[vendor]?.shift()
       if (!next) throw new Error(`unexpected ${vendor} submit`)
       return next
@@ -119,8 +126,8 @@ const accepted = (requestId: string, host: string): SubmitResult => ({
   cancelUrl: `${host}/requests/${requestId}/cancel`,
 })
 
-async function start(modelId: string, name: string, submit?: SubmitResult) {
-  const uid = await newUser()
+async function start(modelId: string, name: string, submit?: SubmitResult | SubmitResult[], user?: string) {
+  const uid = user ?? (await newUser())
   const runId = `run-timer-${name}-${stamp}`
   const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
   if ('error' in q) throw new Error(q.error)
@@ -129,7 +136,7 @@ async function start(modelId: string, name: string, submit?: SubmitResult) {
   await planMediaAttempts(reserved.holdId, runId, q)
   if (submit) {
     const vendor = modelId === hfModel ? 'higgsfield' : 'fal'
-    await submitReservedHold(uid, runId, reserved.holdId, false, false, fakes({ [vendor]: [submit] }))
+    await submitReservedHold(uid, runId, reserved.holdId, false, false, fakes({ [vendor]: [submit].flat() }))
   }
   return { uid, runId, holdId: reserved.holdId }
 }
@@ -262,6 +269,100 @@ async function start(modelId: string, name: string, submit?: SubmitResult) {
   assert.ok(await alerted('webhook-unmatched', `higgsfield-stray-${stamp}`))
   assert.equal(await debits(holdId), 0)
   await ledgerClean('webhooks')
+}
+
+const { absorbStrayFalBills } = await import('./finish')
+const { deliverLateFiles } = await import('./timer')
+function refused(message: string): SubmitResult {
+  return { ok: false, status: 422, message, body: { detail: [{ type: 'content_policy_violation', msg: message }] } }
+}
+
+// --- A refusal tries the next vendor with the same prompt and the vendor's default safety. ---
+{
+  const { holdId } = await start(twoFal, 'refuse', [refused('content_policy_violation'), accepted(`fal-refuse-b-${stamp}`, 'https://queue.fal.run/m')])
+  const [a1, a2] = await listMediaAttempts(holdId)
+  assert.equal(a1!.args.safety_off, true, 'first try uses our safety setting')
+  assert.equal(a2!.args.safety_off, undefined, 'the retry keeps default safety')
+  assert.equal(sent.at(-1)?.args.safety_off, undefined, 'the retry was sent with default safety')
+  assert.equal(a2!.status, 'submitted')
+}
+
+// --- The minors rule: a refusal naming minors stops at once, every credit back, admin alert. ---
+{
+  const before = sent.length
+  const { uid, holdId } = await start(twoFal, 'minors', [refused('content_policy_violation: depicts a minor')])
+  assert.equal(sent.length, before + 1, 'no second vendor tried')
+  assert.equal((await readGatewayJob(holdId))?.status, 'released')
+  assert.equal(await wallet(uid), 5000)
+  assert.ok(await alerted('media-minors-refusal', holdId))
+  await ledgerClean('minors')
+}
+
+// --- 10 refusals for one user in 24 hours: admin alert. ---
+{
+  const uid = await newUser()
+  for (let i = 0; i < 5; i++) {
+    await start(twoFal, `ten-${i}`, [refused('content_policy_violation'), refused('content_policy_violation')], uid)
+  }
+  assert.ok(await alerted('media-refusals', uid), '10 refusals alert')
+  assert.equal(await wallet(uid), 5000, 'refused requests cost nothing')
+  await ledgerClean('ten refusals')
+}
+
+// --- Late file from a replaced vendor: ignored, never charged; its later bill is absorbed with an alert. ---
+{
+  const falB = `fal-replaced-b-${stamp}`
+  const { uid, holdId } = await start(twoFal, 'replaced', [{ ok: false, status: null, ambiguous: true, message: 'socket hang up' }, accepted(falB, 'https://queue.fal.run/m')])
+  const [a1] = await listMediaAttempts(holdId)
+  assert.equal(a1!.status, 'abandoned', 'the unclear submit is never resent')
+  const { settleFalJob } = await import('@/lib/fal/handleQueue')
+  await settleFalJob({ requestId: falB, ok: true, payload: video })
+  const charged = await debits(holdId)
+  assert.ok(charged > 0)
+  const falA = `fal-replaced-a-${stamp}`
+  assert.equal(await saveWebhookResult({ vendor: 'fal', attemptKey: a1!.idempotency_key, requestId: falA, state: 'success', result: video }), 'late')
+  await settleFalJob({ requestId: falA, ok: true, payload: video })
+  await deliverLateFiles()
+  assert.equal(await debits(holdId), charged, 'the late file is ignored')
+  assert.equal(filesFor(holdId).length, 1)
+
+  const bills = async (id: string) => ({ status: 200, events: id === falA ? [{ request_id: falA, cost_total: 0.4 }] : [] })
+  assert.equal(await absorbStrayFalBills(bills), 1)
+  assert.equal(await absorbStrayFalBills(bills), 0, 'a bill is recorded once')
+  const [m] = await sql<{ absorbed_usd: string }[]>`select absorbed_usd::text from public.media_jobs where id = ${holdId}`
+  assert.equal(Number(m!.absorbed_usd), 0.4, 'the stray bill is absorbed')
+  assert.ok(await alerted('media-stray-bill', `${holdId}-1`))
+  assert.equal(await debits(holdId), charged, 'the user is never charged for it')
+  assert.equal(await wallet(uid), 5000 - charged)
+  await ledgerClean('replaced vendor')
+}
+
+// --- Late file after a full refund: delivered free. ---
+{
+  const falId = `fal-free-${stamp}`
+  const { uid, holdId } = await start(falModel, 'free', accepted(falId, 'https://queue.fal.run/m'))
+  routes = {
+    [`https://queue.fal.run/m/requests/${falId}/status`]: { status: 'IN_PROGRESS' },
+    [`https://queue.fal.run/m/requests/${falId}/cancel`]: { status: 'CANCELLATION_REQUESTED' },
+  }
+  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  assert.equal(await check(holdId), 'released')
+  assert.equal(await wallet(uid), 5000)
+  routes = {
+    [`https://queue.fal.run/m/requests/${falId}/status`]: { status: 'COMPLETED', response_url: `https://queue.fal.run/m/requests/${falId}` },
+    [`https://queue.fal.run/m/requests/${falId}`]: video,
+  }
+  const [a] = await listMediaAttempts(holdId)
+  await saveWebhookResult({ vendor: 'fal', attemptKey: a!.idempotency_key, requestId: falId, state: 'success', result: video })
+  assert.ok((await deliverLateFiles()) >= 1)
+  const [m] = await sql<{ state: string; settled_price_credits: number }[]>`select state, settled_price_credits from public.media_jobs where id = ${holdId}`
+  assert.equal(m!.state, 'completed', 'the file is shown')
+  assert.equal(m!.settled_price_credits, 0)
+  assert.equal(filesFor(holdId).length, 1, 'the file is saved')
+  assert.equal(await debits(holdId), 0, 'delivered free')
+  assert.equal(await wallet(uid), 5000)
+  assert.equal(await deliverLateFiles(), 0, 'delivered once')
+  await ledgerClean('free late file')
 }
 
 await sql.end()

@@ -10,7 +10,8 @@ import { resumeStuckMediaSubmit, settleFalJob } from '@/lib/fal/handleQueue'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 import { listMediaAttempts } from './attempts'
-import { closeSettledMediaJob, returnHold } from './finish'
+import { closeSettledMediaJob, finishDeps, returnHold } from './finish'
+import { extractOutputUrls } from './outputStorage'
 import { mediaVendor, type VendorResult } from './vendors'
 
 export const UNKNOWN_RELEASE_MS = 30 * 60_000
@@ -120,10 +121,52 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
   return settled === 'busy' || settled === 'retry' || settled === 'failed_over' || settled === 'ignored' ? 'pending' : 'finished'
 }
 
+/**
+ * A file that arrives after every credit was returned is delivered free: saved and
+ * shown, never charged. Results from a vendor that was replaced stay ignored
+ * because the job they belong to completed with the other vendor's file.
+ */
+export async function deliverLateFiles(limit = 10): Promise<number> {
+  const rows = await sql<{ hold_id: string; attempt_n: number }[]>`
+    select a.hold_id, a.attempt_n
+      from public.media_job_attempts a join public.media_jobs m on m.id = a.hold_id
+     where m.state = 'failed' and m.outputs is null and a.result_state = 'success'
+       and a.result_at > now() - interval '7 days'
+     order by a.result_at
+     limit ${limit}
+  `
+  let delivered = 0
+  for (const r of rows) {
+    const a = (await listMediaAttempts(r.hold_id)).find((x) => x.attempt_n === r.attempt_n)
+    const vendor = a && mediaVendor(a.vendor)
+    if (!a || !vendor) continue
+    try {
+      const result = vendor.falQueue ? await vendor.getResult(a.status_url ?? '') : { state: 'success', payload: a.result }
+      if (result.state !== 'success') continue
+      const urls = extractOutputUrls(result.payload)
+      if (urls.length === 0) continue
+      const outputs = []
+      for (const [index, sourceUrl] of urls.entries()) outputs.push(await finishDeps.save({ runId: r.hold_id, sourceUrl, index }))
+      const done = await sql`
+        update public.media_jobs
+           set state = 'completed', outputs = ${sql.json(outputs as never)}, settled_price_credits = 0,
+               settled_at = now(), updated_at = now()
+         where id = ${r.hold_id} and state = 'failed' and outputs is null
+        returning 1
+      `
+      delivered += done.length
+    } catch (err) {
+      console.error('late file not delivered yet', r.hold_id, err)
+    }
+  }
+  return delivered
+}
+
 /** The every-minute run: a few jobs at a time, stopping before the deadline. */
 export async function runTimer(o: { deadlineMs: number; batch?: number; parallel?: number }): Promise<Record<CheckOutcome, number>> {
   const counts: Record<CheckOutcome, number> = { closed: 0, finished: 0, pending: 0, released: 0, held: 0, skipped: 0 }
   const parallel = o.parallel ?? 4
+  counts.finished += await deliverLateFiles()
   while (Date.now() < o.deadlineMs) {
     const jobs = await claimJobsToCheck(o.batch ?? 20)
     if (jobs.length === 0) break

@@ -6,7 +6,7 @@
 import { sql } from '@/lib/db/client'
 import { withTx, type TxSql } from '@/lib/db/tx'
 import { updateJob } from '@/lib/db/wallet'
-import { mediaCaptureOutcome } from '@/lib/fal/capture'
+import { eventCostUsd, mediaCaptureOutcome, pickEvent, type BillingEvent } from '@/lib/fal/capture'
 import { captureCreditsOn } from '@/lib/gateway/captureCredits'
 import { reconcileCredits, releaseCredits } from '@/lib/gateway/debit'
 import { sendOpsAlert } from '@/lib/ops/alert'
@@ -251,4 +251,50 @@ export async function captureLateBill(o: { jobId: string; costUsd: number }): Pr
     absorbed: absorbedCredits > 0 ? { credits: absorbedCredits, usd: (o.costUsd * absorbedCredits) / wanted, reason: outcome.kind } : undefined,
   })
   return { skipped: result.skipped, kind: outcome.kind, absorbedCredits }
+}
+
+type BillReader = (requestId: string, startIso: string) => Promise<{ status: number; events: BillingEvent[] }>
+
+/**
+ * A fal attempt that never delivered (an unclear submit, a replaced or failed vendor)
+ * but was billed later: the bill is recorded on the attempt once and added to the
+ * job's absorbed columns with an admin alert. The user is never charged for it.
+ */
+export async function absorbStrayFalBills(readBills: BillReader, limit = 500): Promise<number> {
+  // ponytail: re-reads every unbilled attempt for 7 days (one bill lookup each); add a checked-at column if these pile up.
+  const rows = await sql<{ hold_id: string; attempt_n: number; vendor_request_id: string; created_at: Date }[]>`
+    select hold_id, attempt_n, vendor_request_id, created_at from public.media_job_attempts
+     where vendor = 'fal' and status in ('abandoned', 'failed') and vendor_request_id is not null
+       and billed_usd is null and created_at > now() - interval '7 days'
+     order by created_at desc
+     limit ${limit}
+  `
+  let absorbed = 0
+  for (const r of rows) {
+    const { events } = await readBills(r.vendor_request_id, new Date(r.created_at.getTime() - 15 * 60_000).toISOString())
+    const ev = pickEvent(events, r.vendor_request_id)
+    if (!ev) continue
+    const usd = eventCostUsd(ev)
+    const recorded = await withTx(async (tx) => {
+      const [hit] = await tx`
+        update public.media_job_attempts set billed_usd = ${usd}
+         where hold_id = ${r.hold_id} and attempt_n = ${r.attempt_n} and billed_usd is null
+        returning 1
+      `
+      if (!hit || !(usd > 0)) return false
+      await tx`
+        update public.media_jobs
+           set absorbed_usd = coalesce(absorbed_usd, 0) + ${usd}, absorbed_reason = coalesce(absorbed_reason, 'stray_vendor_bill')
+         where id = ${r.hold_id}
+      `
+      return true
+    })
+    if (!recorded) continue
+    absorbed += 1
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-stray-bill', id: `${r.hold_id}-${r.attempt_n}`, text: `vendor billed an attempt that delivered nothing; absorbed, user not charged` },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    )
+  }
+  return absorbed
 }

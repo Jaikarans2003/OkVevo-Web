@@ -55,13 +55,19 @@ export async function copyVendorOutputToStorage(opts: {
     throw new Error(`media output saved ${meta.size} of ${buf.length} bytes`)
   }
 
+  return { path, ...(await signMediaOutput(path)), bytes: buf.length }
+}
+
+/** A fresh 15-min read link for a saved output. */
+export async function signMediaOutput(path: string): Promise<{ signedUrl: string; expiresAt: string }> {
+  const { getAdminBucket } = await import('@/lib/firebase-admin')
   const expires = Date.now() + MEDIA_SIGNED_URL_TTL_MS
-  const [signedUrl] = await file.getSignedUrl({
+  const [signedUrl] = await getAdminBucket().file(path).getSignedUrl({
     version: 'v4',
     action: 'read',
     expires,
   })
-  return { path, signedUrl, expiresAt: new Date(expires).toISOString(), bytes: buf.length }
+  return { signedUrl, expiresAt: new Date(expires).toISOString() }
 }
 
 /** Keys that hold the result file(s). Each value is a URL, `{ url }`, or a list of either. */
