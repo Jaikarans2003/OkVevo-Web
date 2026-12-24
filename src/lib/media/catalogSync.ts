@@ -197,8 +197,7 @@ async function defaultPrice(
     Object.entries(mapped.settings).filter(([k]) => k !== 'prompt' && !/(_image|_refs)$/.test(k))
   )
   if (!price) return null
-  const listUsd = price.costSource === 'live' && live ? live.listUsd : price.vendorCostUsd
-  return { price, listUsd, settings: clipSeconds ? { ...settings, duration: clipSeconds } : settings }
+  return { price, listUsd: price.listUsd, settings: clipSeconds ? { ...settings, duration: clipSeconds } : settings }
 }
 
 /** Route pricing JSON for the list price, or null when the route has no price at its defaults. */

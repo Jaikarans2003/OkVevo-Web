@@ -18,6 +18,8 @@ export type RoutePrice = {
   vendorModelId: string
   tierKey: string
   vendorCostUsd: number
+  /** Vendor price before any vendor sale, for the same settings (the list re-prices from it). */
+  listUsd: number
   costSource: CostSource
   costRowId: string | null
   settingsRowId: string
@@ -127,6 +129,7 @@ type ResolveRow = {
   percent_off_applied: number | null
   price_credits: number | null
   floor_applied: boolean | null
+  row_list_cost_usd: string | null
 }
 
 /**
@@ -160,11 +163,14 @@ export async function resolveMediaPrice(opts: {
     scale = s
   }
   const [r] = await sql<ResolveRow[]>`
-    select * from public.resolve_media_price(
-      ${opts.vendor}, ${opts.vendorModelId}, ${opts.tierKey},
-      ${opts.live?.costUsd ?? null}::numeric, now(),
-      ${opts.live?.listUsd ?? null}::numeric, ${scale}::numeric
-    )
+    select p.*,
+           (select coalesce(h.list_cost_usd, h.cost_usd) * ${scale}::numeric
+              from public.media_vendor_cost_history h where h.id = p.cost_row_id) as row_list_cost_usd
+      from public.resolve_media_price(
+        ${opts.vendor}, ${opts.vendorModelId}, ${opts.tierKey},
+        ${opts.live?.costUsd ?? null}::numeric, now(),
+        ${opts.live?.listUsd ?? null}::numeric, ${scale}::numeric
+      ) p
   `
   if (!r?.price_credits || !r.settings_row_id || !r.cost_source) return null
   if (!opts.live && r.cost_source !== 'manual') return null
@@ -173,6 +179,7 @@ export async function resolveMediaPrice(opts: {
     vendorModelId: opts.vendorModelId,
     tierKey: opts.tierKey,
     vendorCostUsd: Number(r.vendor_cost_usd),
+    listUsd: opts.live ? opts.live.listUsd : Number(r.row_list_cost_usd ?? r.vendor_cost_usd),
     costSource: r.cost_source,
     costRowId: r.cost_row_id,
     settingsRowId: r.settings_row_id,

@@ -18,7 +18,8 @@ const { vendors } = await import('./vendors')
 const { quoteMediaModel } = await import('./quote')
 const { resolveMediaPrice } = await import('./mediaPrice')
 const { listMediaModels } = await import('./catalogApi')
-const { lastGoodPricing, recheckUnmeterableFalRoutes } = await import('./catalogSync')
+const { lastGoodPricing, listedPricing, recheckUnmeterableFalRoutes } = await import('./catalogSync')
+type RouteSchema = import('./canonical').RouteSchema
 const { indexPayloadMedia } = await import('@/lib/fal/mediaResolve')
 
 type Estimate = { costUsd: number; listUsd: number; percentDiscount: number } | null
@@ -348,6 +349,30 @@ const quote = (id: string, args: Record<string, unknown>) =>
   assert.equal(back.available, true)
   assert.equal(back.pricing?.reference_price_credits, credits(0.5), 'fresh live price replaces the kept one')
   globalThis.fetch = realFetch
+}
+
+// --- Manual price on an honoured vendor sale: the list price equals the quote at the same settings. ---
+{
+  const m = await model()
+  plans[m.fal] = [null]
+  plans[m.hf] = [null]
+  await sql`
+    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+    values ('higgsfield', ${m.hf}, 'resolution=720p', 0.05, 'manual', 'ledgercheck', 'https://higgsfield.ai/x', 'second')
+  `
+  await sql`
+    insert into public.media_vendor_cost_history
+      (vendor, model_path, tier_key, list_cost_usd, cost_usd, vendor_discount_pct, vendor_sale, source, vendor_sale_ends_at, honour_vendor_sale_end)
+    values ('higgsfield', ${m.hf}, 'resolution=720p', 0.10, 0.05, 50, true, 'manual', now() + interval '20 days', true)
+  `
+  const q = await quote(m.id, { prompt: 'p' })
+  assert.ok(!('error' in q), JSON.stringify(q))
+  const [r] = await sql<{ vendor_input_schema: RouteSchema }[]>`select vendor_input_schema from public.media_model_routes where vendor_model_id = ${m.hf}`
+  const pricing = await listedPricing('higgsfield', m.hf, 'video', r!.vendor_input_schema)
+  assert.ok(pricing, 'listed from the approved manual price')
+  await sql`update public.media_model_routes set pricing = ${sql.json(pricing as never)} where vendor_model_id = ${m.hf}`
+  const row = (await listMediaModels({ q: m.id })).models.find((x) => x.id === m.id)
+  assert.equal(row?.credits, q.holdCredits, 'list price = quote for the same settings')
 }
 
 console.log('livePrice.ledgercheck: ok')
