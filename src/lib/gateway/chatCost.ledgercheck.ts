@@ -202,6 +202,19 @@ const [hold6] = await sql<{ estimated_credits: number }[]>`select estimated_cred
 assert.deepEqual((await debits(r6)).sort((x, y) => x - y), [8, ...Array(4).fill(hold6!.estimated_credits)], 'only one of the six is free')
 const freed6 = await sql`select 1 from gateway_jobs where user_id = ${r6} and release_reason = 'resent'`
 assert.equal(freed6.length, 1)
+// Changing one character does not buy another free reply: one free per user in 15 min.
+const rv = await user(10_000)
+for (const text of ['hi', 'hi!']) {
+  const gen = `gen-vary-${text}-${stamp}`
+  generations[gen] = { id: gen, total_cost: 0.05 }
+  upstream = { chunks: reply(gen).slice(0, 1), fail: true }
+  await chat(rv, { messages: [{ role: 'user', content: text }] })
+  upstream = { chunks: reply(`gen-vary-done-${text}-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
+  assert.equal((await chat(rv, { messages: [{ role: 'user', content: text }] })).status, 200)
+}
+await releaseExpiredHolds(later)
+const [holdV] = await sql<{ estimated_credits: number }[]>`select estimated_credits from gateway_jobs where user_id = ${rv} order by created_at limit 1`
+assert.deepEqual((await debits(rv)).sort((x, y) => x - y), [8, 8, holdV!.estimated_credits].sort((x, y) => x - y), 'the second cut reply is charged')
 // Next day: one admin alert with the total our freed replies cost.
 const today = new Date().toISOString().slice(0, 10)
 await releaseExpiredHolds(new Date(Date.parse(today) + 864e5 + 3600e3))
