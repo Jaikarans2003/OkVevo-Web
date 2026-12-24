@@ -134,7 +134,7 @@ export async function quoteMediaModel(opts: {
       let clipSeconds: number | undefined
       // Output length follows the source clip and the live estimate ignores it: price the
       // measured portal upload at the approved exact rate, never as the 5 s reference.
-      if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema, route.vendor_model_id)) {
+      if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema)) {
         const seconds = await sourceClipBilledSeconds(args.video_url, route.vendor_model_id)
         if (seconds == null) return 'unreadable_clip' as const
         clipSeconds = seconds

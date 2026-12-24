@@ -182,12 +182,12 @@ async function defaultPrice(
   const mapped = mapCanonicalArgs(sampleRequest(schema, type), schema, { type })
   if (!('body' in mapped)) return null
   // Clip-priced routes list the price of a 5 s source clip; the quote measures the real one.
-  const clipSeconds = isClipPriced(vendor, schema, path) ? REFERENCE_SECONDS : undefined
+  const clipSeconds = isClipPriced(vendor, schema) ? REFERENCE_SECONDS : undefined
   const price = await resolveMediaPrice({
     vendor,
     vendorModelId: path,
     tierKey: tierKeyFor(mapped.body),
-    live: clipSeconds ? null : await liveRouteCost(vendor, path, mapped.body),
+    live: await liveRouteCost(vendor, path, mapped.body),
     body: mapped.body,
     clipSeconds,
   })

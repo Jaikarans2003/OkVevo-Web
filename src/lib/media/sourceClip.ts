@@ -22,17 +22,10 @@ export const UNREADABLE_CLIP_ERROR =
 
 type Schema = { fields?: Record<string, unknown> } | null | undefined
 
-/**
- * Routes billed by the attached clip's length whose free estimate ignores it (24 Dec probe:
- * same estimate for a 5 s and a 15 s clip; the vendor page bills per minute of video).
- */
-const ESTIMATE_IGNORES_CLIP = new Set(['fal-ai/sync-lipsync', 'fal-ai/sync-lipsync/v3'])
-
 /** Video routes that take a source clip and no `duration` on vendors billing the clip: output length = clip length. */
-export function isClipPriced(vendor: string, schema: Schema, vendorModelId = ''): boolean {
+export function isClipPriced(vendor: string, schema: Schema): boolean {
   const fields = schema?.fields ?? {}
-  const billsClip = mediaVendor(vendor)?.billsSourceClip === true || ESTIMATE_IGNORES_CLIP.has(vendorModelId)
-  return billsClip && 'video_url' in fields && !('duration' in fields)
+  return mediaVendor(vendor)?.billsSourceClip === true && 'video_url' in fields && !('duration' in fields)
 }
 
 /** Whole seconds the vendor bills: measured length rounded up, cut at a documented trim. */
