@@ -4,7 +4,9 @@
  * seconds, unreadable clip → refuse) → hidden, priced by
  * resolve_media_price. Hold = highest candidate quote (Q3); one number.
  */
+import { env } from '@/config/env'
 import { sql } from '@/lib/db/client'
+import { classifyMediaValue } from '@/lib/fal/mediaInputs'
 import { MediaResolveError, resolveUploadRefs } from '@/lib/fal/mediaResolve'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
@@ -20,6 +22,7 @@ import { alertStore } from '@/lib/ops/alertStore'
 
 import { mapCanonicalArgs } from './canonical'
 import { mediaErrorBody, mediaErrorStatus, type MediaErrorCode } from './errors'
+import { MEDIA_OUTPUT_PREFIX } from './outputStorage'
 import { findModel, normalizeRequest } from './request'
 import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
@@ -78,6 +81,19 @@ function certaintyOf(p: RoutePrice): PriceCertainty {
 
 export type MediaQuoteError = { error: string; status: number; body?: ReturnType<typeof mediaErrorBody> }
 
+const UNPINNED_LINK_ERROR =
+  'Media must be an upload (drama-upload://), a Fal output or an OkVevo output link. Upload other files through OkVevo first.'
+
+/** Links whose bytes can't change between quote and submit: uploads, fal outputs, our stored outputs. */
+function hasUnpinnedLink(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasUnpinnedLink)
+  if (value && typeof value === 'object') return Object.values(value).some(hasUnpinnedLink)
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false
+  if (typeof classifyMediaValue(value) !== 'string') return false
+  const url = new URL(value)
+  return !(url.host === 'storage.googleapis.com' && url.pathname.startsWith(`/${env.firebase.storageBucket}/${MEDIA_OUTPUT_PREFIX}/`))
+}
+
 function coded(code: MediaErrorCode, extra?: Parameters<typeof mediaErrorBody>[1]): MediaQuoteError {
   const body = mediaErrorBody(code, extra)
   return { error: body.error.message, status: mediaErrorStatus(code), body }
@@ -131,6 +147,7 @@ export async function quoteMediaModel(opts: {
     return coded('invalid_setting', { fields: fewest ?? [] })
   }
 
+  if (usable.some((u) => hasUnpinnedLink(u.args))) return { error: UNPINNED_LINK_ERROR, status: 400 }
   let estimateArgs: Record<string, unknown>[]
   try {
     estimateArgs = await Promise.all(usable.map((u) => resolveUploadRefs(u.args, opts.uid)))
@@ -146,7 +163,7 @@ export async function quoteMediaModel(opts: {
       // Output length follows the source clip and the live estimate ignores it: price the
       // measured portal upload at the approved exact rate, never as the 5 s reference.
       if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema)) {
-        const seconds = await sourceClipBilledSeconds(args.video_url, route.vendor_model_id)
+        const seconds = await sourceClipBilledSeconds(args.video_url ?? args.video_urls, route.vendor_model_id)
         if (seconds == null) return 'unreadable_clip' as const
         clipSeconds = seconds
       } else {

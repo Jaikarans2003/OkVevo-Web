@@ -14,6 +14,7 @@ const clipSchema = { fields: { video_url: 'scalar', image_urls: 'array', resolut
 assert.equal(isClipPriced('higgsfield', clipSchema), true)
 assert.equal(isClipPriced('higgsfield', { fields: { video_url: 'scalar', duration: 'scalar' } }), false)
 assert.equal(isClipPriced('fal', clipSchema), false)
+assert.equal(isClipPriced('higgsfield', { fields: { video_urls: 'array', prompt: 'scalar' } }), true, 'one-clip list input')
 assert.equal(isClipPriced('higgsfield', { fields: { prompt: 'scalar' } }), false)
 assert.equal(isClipPriced('higgsfield', null), false)
 

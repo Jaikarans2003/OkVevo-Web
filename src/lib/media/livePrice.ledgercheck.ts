@@ -11,6 +11,7 @@ process.env.OKVEVO_ENV ??= 'local'
 process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 process.env.FIRESTORE_EMULATOR_HOST ??= 'localhost:0'
 process.env.FAL_KEY ??= 'ledgercheck-key'
+process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ??= 'ledger-bucket'
 
 const { sql } = await import('@/lib/db/client')
 const { vendors } = await import('./vendors')
@@ -99,6 +100,24 @@ const quote = (id: string, args: Record<string, unknown>) =>
   assert.ok(calls.slice(before).every((c) => !JSON.stringify(c.args).includes('drama-upload://')), 'no upload link sent to a vendor')
 }
 
+// --- Only media whose bytes can't change before submit is priced: uploads, fal outputs, our stored outputs. ---
+{
+  const m = await model()
+  plans[m.fal] = [live(0.4)]
+  plans[m.hf] = [live(0.3)]
+  const bucket = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
+  for (const link of ['https://example.com/clip.mp4', 'http://v3b.fal.media/clip.mp4', 'https://storage.googleapis.com/other-bucket/media-outputs/r/0.mp4']) {
+    const before = calls.length
+    const q = await quote(m.id, { prompt: 'p', video_refs: [link] })
+    assert.ok('error' in q && q.status === 400, `${link} refused: ${JSON.stringify(q).slice(0, 200)}`)
+    assert.equal(calls.length, before, `${link} never reaches a vendor estimate`)
+  }
+  for (const link of ['https://v3b.fal.media/files/clip.mp4', `https://storage.googleapis.com/${bucket}/media-outputs/r/0.mp4?X-Goog-Signature=x`]) {
+    const q = await quote(m.id, { prompt: 'p', video_refs: [link] })
+    assert.ok(!('error' in q), `${link} priced: ${JSON.stringify(q).slice(0, 200)}`)
+  }
+}
+
 // --- Defaults are part of the settings used and of the priced body. ---
 {
   const m = await model()
@@ -175,7 +194,7 @@ const quote = (id: string, args: Record<string, unknown>) =>
   assert.equal(q.holdCredits, credits(0.1 * 2), 'exact rate × real length (10 s ÷ 5 s)')
 
   // An output-seconds rate ignores attached video seconds the vendor may bill: no price with a video.
-  const withVideo = await quote(m.id, { prompt: 'p', duration: 10, resolution: '1080p', video_refs: ['https://example.com/in.mp4'] })
+  const withVideo = await quote(m.id, { prompt: 'p', duration: 10, resolution: '1080p', video_refs: ['https://v3b.fal.media/files/in.mp4'] })
   assert.ok('error' in withVideo && withVideo.body?.error.code === 'model_unavailable', 'manual rate never prices an attached video')
 
   const other = await quote(m.id, { prompt: 'p', duration: 10, resolution: '720p' })
