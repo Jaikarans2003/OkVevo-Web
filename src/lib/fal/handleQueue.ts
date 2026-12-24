@@ -102,10 +102,8 @@ import {
   falRunDocId,
   IdempotencyConflictError,
   markFalRun,
-  patchGatewayJob,
   peekFalRun,
   readGatewayJob,
-  reconcileCredits,
   releaseCredits,
   reserveFalRun,
 } from '@/lib/gateway/debit';
