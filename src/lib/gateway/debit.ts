@@ -365,20 +365,35 @@ export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
 /** How long a stopped chat reply keeps its hold before its OpenRouter generation record is read. */
 export const STOPPED_BILL_WAIT_MS = 2 * 60 * 1000;
 
+/** At most one earlier reply per identical request is freed by a resend in this window. */
+export const RESEND_FREE_WINDOW_MS = 15 * 60 * 1000;
+
 /**
  * The app resent the same messages (a stop, a dropped or silently dead connection):
- * that is the same answer, so the earlier reply's hold is released (OkVevo absorbs
- * that part) and only the resent reply is charged. A released hold never settles,
- * so an earlier reply still running on the server is not charged; the chat route
- * stops streaming it within a few seconds, so nobody gets a full answer for free.
+ * that is the same answer, so the latest earlier reply's hold is released (OkVevo
+ * absorbs that part; its bill is recorded by the sweeper) and only the resent reply
+ * is charged. Only one is freed per request per RESEND_FREE_WINDOW_MS: any other
+ * earlier reply keeps its hold and is charged its real bill like any stopped reply.
+ * A released hold never settles; the chat route stops streaming it within a few
+ * seconds, so nobody gets a full answer for free.
  */
 export async function releaseResentReplies(uid: string, requestId: string, requestHash: string): Promise<void> {
-  const rows = await sql<{ id: string }[]>`
-    select id from gateway_jobs
-     where user_id = ${uid} and provider = 'openrouter' and status = 'reserved'
-       and request_hash = ${requestHash} and id <> ${requestId}
-  `;
-  for (const r of rows) await releaseCredits(r.id, { from: ['reserved'], patch: { releaseReason: 'resent' } });
+  const freed = await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${`resend:${uid}:${requestHash}`}))`;
+    const [row] = await tx<{ id: string }[]>`
+      update gateway_jobs set resend_freed_at = now()
+       where id = (select id from gateway_jobs
+                    where user_id = ${uid} and provider = 'openrouter' and status = 'reserved'
+                      and request_hash = ${requestHash} and id <> ${requestId}
+                    order by created_at desc limit 1)
+         and not exists (select 1 from gateway_jobs
+                          where user_id = ${uid} and request_hash = ${requestHash}
+                            and resend_freed_at > now() - make_interval(secs => ${RESEND_FREE_WINDOW_MS / 1000}))
+      returning id
+    `;
+    return row?.id;
+  });
+  if (freed) await releaseCredits(freed, { from: ['reserved'], patch: { releaseReason: 'resent' } });
 }
 
 /**

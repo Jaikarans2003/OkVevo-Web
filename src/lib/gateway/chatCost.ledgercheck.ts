@@ -185,6 +185,27 @@ assert.equal((await chat(r1)).status, 200)
 await releaseExpiredHolds(later)
 assert.deepEqual(await debits(r1), [8], 'the resent reply is charged once; the cut-off part is not charged again')
 assert.equal(await balance(r1), 10_000 - 8)
+const [freed1] = await sql<{ resend_cost_usd: string | null }[]>`select resend_cost_usd from gateway_jobs where generation_id = ${genCut}`
+assert.equal(Number(freed1!.resend_cost_usd), 0.002, 'our cost for the freed reply is recorded')
+// The same request sent 6 times, 5 cut off: only one earlier reply is freed in 15 min; the rest pay their bill (capped at the hold).
+const r6 = await user(10_000)
+for (let i = 0; i < 5; i++) {
+  const gen = `gen-six-${i}-${stamp}`
+  generations[gen] = { id: gen, total_cost: 0.05 }
+  upstream = { chunks: reply(gen).slice(0, 1), fail: true }
+  await chat(r6)
+}
+upstream = { chunks: reply(`gen-six-done-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
+assert.equal((await chat(r6)).status, 200)
+await releaseExpiredHolds(later)
+const [hold6] = await sql<{ estimated_credits: number }[]>`select estimated_credits from gateway_jobs where user_id = ${r6} order by created_at limit 1`
+assert.deepEqual((await debits(r6)).sort((x, y) => x - y), [8, ...Array(4).fill(hold6!.estimated_credits)], 'only one of the six is free')
+const freed6 = await sql`select 1 from gateway_jobs where user_id = ${r6} and release_reason = 'resent'`
+assert.equal(freed6.length, 1)
+// Next day: one admin alert with the total our freed replies cost.
+const today = new Date().toISOString().slice(0, 10)
+await releaseExpiredHolds(new Date(Date.parse(today) + 864e5 + 3600e3))
+assert.equal((await sql`select 1 from public.ops_alerts where id = ${`falDrift-chat-resend-cost-${today}-${new Date(Date.parse(today) + 864e5).toISOString().slice(0, 10)}`}`).length, 1, 'daily alert sent')
 // Silent disconnect: the first reply is still running when the app resends; one charge.
 const r3 = await user(10_000)
 let finishFirst!: () => void
