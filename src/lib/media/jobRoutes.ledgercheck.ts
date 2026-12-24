@@ -149,7 +149,8 @@ const done = await start(uid, 'wait')
   const both = await start(other, 'both')
   routes = completed(both.falId)
   jobRouteDeps.sleep = async () => {}
-  const [viaWait] = await Promise.all([getJob(other, both.holdId, 5), checkJob((await readTimerJob(both.holdId))!), checkJob((await readTimerJob(both.holdId))!)])
+  const timerJob = (await readTimerJob(both.holdId))!
+  const [viaWait] = await Promise.all([getJob(other, both.holdId, 5), checkJob(timerJob), checkJob(timerJob)])
   const job = viaWait.state === 'completed' ? viaWait : await getJob(other, both.holdId, 5)
   assert.equal(job.state, 'completed')
   assert.equal(job.outputs.length, 1)
