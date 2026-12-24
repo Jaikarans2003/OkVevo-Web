@@ -48,7 +48,7 @@ await sql`
 `
 
 // Pricing correctness: the approval number equals resolve_media_price.
-const quoteOrError = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId: 'r' })
+const quoteOrError = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId: 'r', uid: 'ledger-user' })
 if ('error' in quoteOrError) throw new Error(`manual cost must price the route: ${quoteOrError.error}`)
 const quoted = quoteOrError
 const direct = await resolveMediaPrice({ vendor: 'fal', vendorModelId: path, tierKey: 'default', body: { prompt: 'x' } })

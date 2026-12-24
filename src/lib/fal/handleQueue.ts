@@ -157,7 +157,7 @@ function proxyUrls(endpoint: string, requestId: string) {
   };
 }
 
-async function uidFromRequest(request: NextRequest): Promise<string | null> {
+export async function uidFromRequest(request: NextRequest): Promise<string | null> {
   const token = gatewayIdToken(request);
   if (!token) return null;
   try {

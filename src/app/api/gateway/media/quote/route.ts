@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
     randomUUID()
 
   const canonical = typeof body.model === 'string' && body.model.trim() !== ''
-  const quoted = await quoteMediaModel({ modelOrEndpoint, args, runId, canonical })
+  const quoted = await quoteMediaModel({ modelOrEndpoint, args, runId, uid, canonical })
   if ('error' in quoted) {
     return quoted.body ? NextResponse.json(quoted.body, { status: quoted.status }) : jsonError(quoted.status, quoted.error)
   }

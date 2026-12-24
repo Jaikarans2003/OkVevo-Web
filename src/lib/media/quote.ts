@@ -5,6 +5,7 @@
  * resolve_media_price. Hold = highest candidate quote (Q3); one number.
  */
 import { sql } from '@/lib/db/client'
+import { MediaResolveError, resolveUploadRefs } from '@/lib/fal/mediaResolve'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
 import {
@@ -86,6 +87,8 @@ export async function quoteMediaModel(opts: {
   modelOrEndpoint: string
   args: Record<string, unknown>
   runId: string
+  /** Caller: their uploads are signed for the vendor estimate (vendors can't read upload links). */
+  uid: string
   /** B4: args are an OkVevo request; translate them onto each route's vendor schema. */
   canonical?: boolean
 }): Promise<MediaQuoteResult | MediaQuoteError> {
@@ -128,8 +131,16 @@ export async function quoteMediaModel(opts: {
     return coded('invalid_setting', { fields: fewest ?? [] })
   }
 
+  let estimateArgs: Record<string, unknown>[]
+  try {
+    estimateArgs = await Promise.all(usable.map((u) => resolveUploadRefs(u.args, opts.uid)))
+  } catch (err) {
+    if (err instanceof MediaResolveError) return { error: err.message, status: 400 }
+    throw err
+  }
+
   const priced = await Promise.all(
-    usable.map(async ({ route, args, settings }) => {
+    usable.map(async ({ route, args, settings }, i) => {
       let live: LiveCost | null = null
       let clipSeconds: number | undefined
       // Output length follows the source clip and the live estimate ignores it: price the
@@ -139,7 +150,7 @@ export async function quoteMediaModel(opts: {
         if (seconds == null) return 'unreadable_clip' as const
         clipSeconds = seconds
       } else {
-        live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
+        live = await liveRouteCost(route.vendor, route.vendor_model_id, estimateArgs[i]!)
       }
       const price = await resolveMediaPrice({
         vendor: route.vendor,

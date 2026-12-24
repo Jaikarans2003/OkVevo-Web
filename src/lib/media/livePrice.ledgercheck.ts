@@ -63,7 +63,7 @@ async function model() {
   return { id, fal, hf }
 }
 const quote = (id: string, args: Record<string, unknown>) =>
-  quoteMediaModel({ modelOrEndpoint: id, args, runId: `run-${stamp}-${n}`, canonical: true })
+  quoteMediaModel({ modelOrEndpoint: id, args, runId: `run-${stamp}-${n}`, uid: 'ledger-user', canonical: true })
 
 // --- Quote = live estimate × markup; range lowest to highest; exact translated body. ---
 {
@@ -86,6 +86,17 @@ const quote = (id: string, args: Record<string, unknown>) =>
   }
   const falArgs = calls.filter((c) => c.model === m.fal).map((c) => JSON.stringify(c.args))
   assert.deepEqual([...new Set(falArgs)], [JSON.stringify({ prompt: 'p', duration: '8', resolution: '1080p' })], 'every spelling, one vendor body')
+}
+
+// --- An uploaded clip is resolved for the caller before any estimate: vendors can't read upload links. ---
+{
+  const m = await model()
+  plans[m.fal] = [live(0.4)]
+  plans[m.hf] = [live(0.3)]
+  const before = calls.length
+  const q = await quote(m.id, { prompt: 'p', video_refs: ['drama-upload://00000000-0000-4000-8000-000000000000'] })
+  assert.ok('error' in q && q.status === 400 && /upload the file first/.test(q.error), JSON.stringify(q))
+  assert.ok(calls.slice(before).every((c) => !JSON.stringify(c.args).includes('drama-upload://')), 'no upload link sent to a vendor')
 }
 
 // --- Defaults are part of the settings used and of the priced body. ---

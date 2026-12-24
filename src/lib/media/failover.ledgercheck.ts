@@ -81,7 +81,7 @@ async function startRun(submitters: Submitters, model = modelId, order = ['fal',
     topUpBalance: 0,
     currentPeriodEnd: new Date(Date.now() + 30 * 864e5),
   })
-  const q = await quoteMediaModel({ modelOrEndpoint: model, args: { prompt: 'x' }, runId, canonical: true })
+  const q = await quoteMediaModel({ modelOrEndpoint: model, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
   if ('error' in q) throw new Error(q.error)
   assert.deepEqual(
     q.candidates.map((c) => c.vendor),
@@ -305,7 +305,7 @@ async function finishMedia(holdId: string) {
 // --- Quote errors in OkVevo names: lookup by name, nearest models, fewest-problem route. ---
 {
   const quote = (model: string, args: Record<string, unknown>) =>
-    quoteMediaModel({ modelOrEndpoint: model, args, runId: `q-${stamp}`, canonical: true })
+    quoteMediaModel({ modelOrEndpoint: model, args, runId: `q-${stamp}`, uid: 'ledger-user', canonical: true })
   await sql`update public.media_models set display_name = ${`Ledger Failover ${stamp}`} where id = ${modelId}`
   const byName = await quote(`ledger FAILOVER ${stamp}`, { prompt: 'x' })
   assert.ok(!('error' in byName) && byName.modelId === modelId, 'display name finds the model')

@@ -7,7 +7,7 @@
  */
 import { NextRequest } from 'next/server'
 
-import { handleFalQueue } from '@/lib/fal/handleQueue'
+import { handleFalQueue, uidFromRequest } from '@/lib/fal/handleQueue'
 import { quoteMediaModel } from '@/lib/media/quote'
 import { resolveActiveModelId } from '@/lib/media/routes'
 
@@ -26,6 +26,8 @@ async function delegate(request: NextRequest, segments: string[]) {
   const modelOrEndpoint = segments.join('/')
   const modelId = await resolveActiveModelId(modelOrEndpoint)
   if (!modelId && segments.length > 1) return handleFalQueue(request, segments)
+  const uid = await uidFromRequest(request)
+  if (!uid) return jsonError(401, 'invalid_token')
 
   let body: Record<string, unknown>
   try {
@@ -39,7 +41,7 @@ async function delegate(request: NextRequest, segments: string[]) {
 
   // Model id (or a name to look up) → OkVevo request; a vendor id path keeps the vendor body.
   const canonical = !modelId || modelOrEndpoint === modelId
-  const quoted = await quoteMediaModel({ modelOrEndpoint, args: body, runId, canonical })
+  const quoted = await quoteMediaModel({ modelOrEndpoint, args: body, runId, uid, canonical })
   if ('error' in quoted) {
     return quoted.body ? Response.json(quoted.body, { status: quoted.status }) : jsonError(quoted.status, quoted.error)
   }
