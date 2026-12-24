@@ -87,7 +87,7 @@ export const fal: MediaVendor<FalListing> = {
     const res = await falQueueGet(statusUrl)
     const st = res.json as { status?: string; response_url?: string } | null
     const status = String(st?.status ?? '').toUpperCase()
-    if (status === 'FAILED' || status === 'ERROR') return { state: 'failed', payload: res.json }
+    if (falOutcome(res.json) === 'failed') return { state: 'failed', payload: res.json }
     if (status !== 'COMPLETED' && status !== 'OK') return { state: 'pending', payload: res.json }
     // The status reply has no file; the result lives at response_url.
     if (!st?.response_url) throw new Error('fal status has no response_url')
