@@ -182,9 +182,10 @@ export async function POST(request: NextRequest) {
     maxTokens,
   });
   const requestId = crypto.randomUUID();
-  // A resend is the exact same request (model, limits, messages); streaming options don't count.
-  const { stream: _stream, stream_options: _streamOptions, ...sameRequest } = parsed as Record<string, unknown>;
-  const requestHash = createHash('sha256').update(JSON.stringify(sameRequest)).digest('hex');
+  // A resend is the exact same streaming request (model, limits, messages); stream_options don't count.
+  // Only streaming replies are released by a resend: they stop once released, a non-streaming one can't.
+  const { stream_options: _streamOptions, ...sameRequest } = parsed as Record<string, unknown>;
+  const requestHash = stream ? createHash('sha256').update(JSON.stringify(sameRequest)).digest('hex') : undefined;
 
   // Router aliases must always reserve (positive ceiling rates). Free catalog
   // models still skip when estimated === 0.
@@ -237,7 +238,7 @@ export async function POST(request: NextRequest) {
       if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
       throw err;
     }
-    await releaseResentReplies(uid, requestId, requestHash);
+    if (requestHash) await releaseResentReplies(uid, requestId, requestHash);
   }
 
   let upstream: Response;
@@ -297,7 +298,7 @@ export async function POST(request: NextRequest) {
               .then(([job]) => {
                 if (job && job.status !== 'reserved') void reader.cancel();
               })
-              .catch(() => {});
+              .catch((e) => console.error('gateway: release check failed', e));
           }, RELEASED_POLL_MS)
         : undefined;
       try {

@@ -27,7 +27,7 @@ const MODEL = `ledger/chat-${stamp}`
 // 1e-6 / 2e-6 USD per token: the hold (4,096 + 4,096 tokens) is 25 credits.
 const pricing = { prompt: '0.000001', completion: '0.000002' }
 
-type Upstream = { chunks: string[]; fail?: boolean; until?: Promise<void> }
+type Upstream = { chunks: string[]; fail?: boolean; until?: Promise<void>; json?: unknown }
 let upstream: Upstream = { chunks: [] }
 const sentBodies: Record<string, unknown>[] = []
 const generations: Record<string, unknown> = {}
@@ -44,7 +44,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return id in generations ? Response.json({ data: generations[id] }) : new Response('not found', { status: 404 })
   }
   if (url === 'https://openrouter.ai/api/v1/chat/completions') {
-    sentBodies.push(JSON.parse(String(init?.body)))
+    const sentBody = JSON.parse(String(init?.body))
+    sentBodies.push(sentBody)
+    if (sentBody.stream === false) {
+      const { until, json } = upstream
+      await until
+      return Response.json(json)
+    }
     const chunks = [...upstream.chunks]
     const { fail, until } = upstream
     const enc = new TextEncoder()
@@ -211,6 +217,22 @@ assert.equal((await chat(r4, { max_tokens: 256 })).status, 200)
 finishBig()
 await big
 assert.deepEqual((await debits(r4)).sort((x, y) => x - y), [8, 12], 'the first reply is still charged')
+// A non-streaming request is never released by a resend (it can't be cut): charged as normal.
+const r5 = await user(10_000)
+let finishPlain!: () => void
+upstream = {
+  chunks: [],
+  json: { id: `gen-plain-${stamp}`, model: MODEL, choices: [{ message: { content: 'hello' } }], usage: { prompt_tokens: 100, completion_tokens: 50, cost: 0.006 } },
+  until: new Promise<void>((done) => (finishPlain = done)),
+}
+const sent5 = sentBodies.length
+const plain = chat(r5, { stream: false })
+while (sentBodies.length === sent5) await new Promise((r) => setTimeout(r, 10))
+upstream = { chunks: [], fail: true }
+await chat(r5)
+finishPlain()
+assert.equal((await plain).status, 200)
+assert.deepEqual(await debits(r5), [12], 'the non-streaming reply is charged; the cancelled streaming copy is free')
 // A different message after a stop is not a resend: the stopped part is still charged.
 const r2 = await user(10_000)
 const genStop = `gen-stop-${stamp}`
