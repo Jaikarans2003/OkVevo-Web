@@ -143,6 +143,20 @@ const done = await start(uid, 'wait')
   await ledgerClean('wait')
 }
 
+// --- The wait route and the timer finish the same job at the same moment: one charge, one file. ---
+{
+  const other = await newUser()
+  const both = await start(other, 'both')
+  routes = completed(both.falId)
+  jobRouteDeps.sleep = async () => {}
+  const [viaWait] = await Promise.all([getJob(other, both.holdId, 5), checkJob((await readTimerJob(both.holdId))!), checkJob((await readTimerJob(both.holdId))!)])
+  const job = viaWait.state === 'completed' ? viaWait : await getJob(other, both.holdId, 5)
+  assert.equal(job.state, 'completed')
+  assert.equal(job.outputs.length, 1)
+  assert.equal(await debits(both.holdId), 1000, 'charged once')
+  await ledgerClean('wait and timer together')
+}
+
 // --- A short wait answers with poll_after_s while the job runs. ---
 const slow = await start(uid, 'slow')
 {
