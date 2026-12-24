@@ -68,6 +68,12 @@ async function resolveUpload(id: string, uid: string): Promise<{ url: string; me
   };
 }
 
+/** True when the URL is a recorded output of this gateway (written at settle). */
+export async function isGatewayOutput(url: string): Promise<boolean> {
+  const rows = await sql`select 1 from fal_media_index where id = ${falIndexId(url)}`;
+  return rows.length > 0;
+}
+
 async function resolveFalUrl(url: string): Promise<MeasuredMedia> {
   // A Fal media URL is only trusted when it is a known output of this
   // gateway (fal_media_index, written at settle). The URL itself is the

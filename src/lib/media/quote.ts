@@ -7,7 +7,7 @@
 import { env } from '@/config/env'
 import { sql } from '@/lib/db/client'
 import { classifyMediaValue } from '@/lib/fal/mediaInputs'
-import { MediaResolveError, resolveUploadRefs } from '@/lib/fal/mediaResolve'
+import { isGatewayOutput, MediaResolveError, resolveUploadRefs } from '@/lib/fal/mediaResolve'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
 import {
@@ -82,16 +82,25 @@ function certaintyOf(p: RoutePrice): PriceCertainty {
 export type MediaQuoteError = { error: string; status: number; body?: ReturnType<typeof mediaErrorBody> }
 
 const UNPINNED_LINK_ERROR =
-  'Media must be an upload (drama-upload://), a Fal output or an OkVevo output link. Upload other files through OkVevo first.'
+  'Videos and audio must be files uploaded through OkVevo or earlier OkVevo results. Upload other files first.'
 
-/** Links whose bytes can't change between quote and submit: uploads, fal outputs, our stored outputs. */
-function hasUnpinnedLink(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasUnpinnedLink)
-  if (value && typeof value === 'object') return Object.values(value).some(hasUnpinnedLink)
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false
-  if (typeof classifyMediaValue(value) !== 'string') return false
-  const url = new URL(value)
-  return !(url.host === 'storage.googleapis.com' && url.pathname.startsWith(`/${env.firebase.storageBucket}/${MEDIA_OUTPUT_PREFIX}/`))
+/**
+ * Video/audio is priced by its length, so its bytes must not change between quote and submit:
+ * uploads (generation-pinned), fal CDN files, our stored outputs and recorded earlier outputs.
+ */
+async function hasUnpinnedLink(value: unknown, key = ''): Promise<boolean> {
+  if (Array.isArray(value)) return (await Promise.all(value.map((v) => hasUnpinnedLink(v, key)))).some(Boolean)
+  if (value && typeof value === 'object') {
+    return (await Promise.all(Object.entries(value).map(([k, v]) => hasUnpinnedLink(v, k)))).some(Boolean)
+  }
+  if (typeof value !== 'string' || !/video|audio/i.test(key)) return false
+  const link = value.trim()
+  if (!/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(link)) return false
+  if (typeof classifyMediaValue(link) !== 'string') return false
+  if (!URL.canParse(link)) return true
+  const url = new URL(link)
+  if (url.host === 'storage.googleapis.com' && url.pathname.startsWith(`/${env.firebase.storageBucket}/${MEDIA_OUTPUT_PREFIX}/`)) return false
+  return !(await isGatewayOutput(link))
 }
 
 function coded(code: MediaErrorCode, extra?: Parameters<typeof mediaErrorBody>[1]): MediaQuoteError {
@@ -147,7 +156,9 @@ export async function quoteMediaModel(opts: {
     return coded('invalid_setting', { fields: fewest ?? [] })
   }
 
-  if (usable.some((u) => hasUnpinnedLink(u.args))) return { error: UNPINNED_LINK_ERROR, status: 400 }
+  if ((await Promise.all(usable.map((u) => hasUnpinnedLink(u.args)))).some(Boolean)) {
+    return { error: UNPINNED_LINK_ERROR, status: 400 }
+  }
   let estimateArgs: Record<string, unknown>[]
   try {
     estimateArgs = await Promise.all(usable.map((u) => resolveUploadRefs(u.args, opts.uid)))

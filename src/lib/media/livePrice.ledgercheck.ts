@@ -19,6 +19,7 @@ const { quoteMediaModel } = await import('./quote')
 const { resolveMediaPrice } = await import('./mediaPrice')
 const { listMediaModels } = await import('./catalogApi')
 const { lastGoodPricing, recheckUnmeterableFalRoutes } = await import('./catalogSync')
+const { indexPayloadMedia } = await import('@/lib/fal/mediaResolve')
 
 type Estimate = { costUsd: number; listUsd: number; percentDiscount: number } | null
 const plans: Record<string, Estimate[]> = {}
@@ -55,7 +56,7 @@ async function model() {
     insert into public.media_model_routes (model_id, vendor, vendor_model_id, available, vendor_input_schema)
     values
       (${id}, 'fal', ${fal}, true, ${sql.json({
-        json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['5', '8', '10'], default: '5' }, resolution, video_url: { type: 'string' } } },
+        json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['5', '8', '10'], default: '5' }, resolution, video_url: { type: 'string' }, image_url: { type: 'string' } } },
       })}),
       (${id}, 'higgsfield', ${hf}, true, ${sql.json({
         json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'integer', minimum: 1, maximum: 15, default: 5 }, resolution } },
@@ -100,22 +101,28 @@ const quote = (id: string, args: Record<string, unknown>) =>
   assert.ok(calls.slice(before).every((c) => !JSON.stringify(c.args).includes('drama-upload://')), 'no upload link sent to a vendor')
 }
 
-// --- Only media whose bytes can't change before submit is priced: uploads, fal outputs, our stored outputs. ---
+// --- Video/audio is priced by length, so only links whose bytes can't change before submit: uploads, earlier outputs. ---
 {
   const m = await model()
   plans[m.fal] = [live(0.4)]
   plans[m.hf] = [live(0.3)]
   const bucket = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
-  for (const link of ['https://example.com/clip.mp4', 'http://v3b.fal.media/clip.mp4', 'https://storage.googleapis.com/other-bucket/media-outputs/r/0.mp4']) {
+  const refused = ['https://example.com/clip.mp4', ' https://example.com/clip.mp4', '//example.com/clip.mp4', 'https://', 'http://v3b.fal.media/clip.mp4', 'https://storage.googleapis.com/other-bucket/media-outputs/r/0.mp4']
+  for (const link of refused) {
     const before = calls.length
     const q = await quote(m.id, { prompt: 'p', video_refs: [link] })
     assert.ok('error' in q && q.status === 400, `${link} refused: ${JSON.stringify(q).slice(0, 200)}`)
     assert.equal(calls.length, before, `${link} never reaches a vendor estimate`)
   }
-  for (const link of ['https://v3b.fal.media/files/clip.mp4', `https://storage.googleapis.com/${bucket}/media-outputs/r/0.mp4?X-Goog-Signature=x`]) {
+  const earlier = `https://cdn.example/out-${stamp}.mp4`
+  await sql`insert into users (id) values ('ledger-user') on conflict (id) do nothing`
+  await indexPayloadMedia('ledger/earlier', { video: { url: earlier } }, {}, 'ledger-user', `req-${stamp}`)
+  for (const link of ['https://v3b.fal.media/files/clip.mp4', `https://storage.googleapis.com/${bucket}/media-outputs/r/0.mp4?X-Goog-Signature=x`, earlier]) {
     const q = await quote(m.id, { prompt: 'p', video_refs: [link] })
     assert.ok(!('error' in q), `${link} priced: ${JSON.stringify(q).slice(0, 200)}`)
   }
+  const image = await quote(m.id, { prompt: 'p', start_image: 'https://example.com/a.png' })
+  assert.ok(!('error' in image), `an image link still works: ${JSON.stringify(image).slice(0, 200)}`)
 }
 
 // --- Defaults are part of the settings used and of the priced body. ---
