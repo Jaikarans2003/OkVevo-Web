@@ -12,14 +12,15 @@ import {
   captureCharge,
   captureLagMs,
   eventCostUsd,
-  mediaCaptureOutcome,
   MEDIA_CAPTURE_TIMEOUT_MS,
   pickEvent,
   type BillingEvent,
 } from '../src/lib/fal/capture';
 import { sql } from '../src/lib/db/client';
 import { captureCreditsOn } from '../src/lib/gateway/captureCredits';
-import { finalizeMediaCapture, mediaCaptureInputs } from '../src/lib/media/jobs';
+import { absorbStrayFalBills, captureLateBill } from '../src/lib/media/finish';
+import { finalizeMediaCapture, legacyMediaCredits, mediaCaptureInputs } from '../src/lib/media/jobs';
+import { driftExceedsThreshold } from '../src/lib/media/reconcileDrift';
 import { sendOpsAlert } from '../src/lib/ops/alert';
 import { alertStore } from '../src/lib/ops/alertStore';
 
@@ -27,6 +28,7 @@ type Row = {
   id: string;
   fal_request_id: string | null;
   estimated_credits: number;
+  settled_credits: number | null;
   endpoint: string | null;
   created_at: Date;
   settled_at: Date | null;
@@ -52,7 +54,7 @@ async function alert(condition: string, id: string, text: string) {
 
 async function main() {
   const rows = await sql<Row[]>`
-    select g.id, g.fal_request_id, g.estimated_credits, g.endpoint, g.created_at, g.settled_at,
+    select g.id, g.fal_request_id, g.estimated_credits, g.settled_credits, g.endpoint, g.created_at, g.settled_at,
            m.id as media_id, m.run_id
       from public.gateway_jobs g
       left join public.media_jobs m on m.id = g.id
@@ -85,43 +87,40 @@ async function main() {
         pending += 1;
         continue;
       }
-      const result = await captureCreditsOn({ requestId: row.id, falUsd: 0, falCredits: hold });
+      const charged = Number(row.settled_credits ?? hold);
+      const result = await captureCreditsOn({ requestId: row.id, falUsd: 0, falCredits: charged });
       await finalizeMediaCapture({
         jobId: row.id,
         runId: row.run_id!,
-        credits: hold,
+        credits: charged,
         costUsd: null,
         kind: zeroEvent ? 'capture_zero_event' : 'capture_timeout',
       });
       await alert(
         zeroEvent ? 'fal-capture-zero' : 'fal-capture-timeout',
         row.id,
-        `${row.endpoint}: ${zeroEvent ? 'only a $0 billing event' : 'no billing event'} in ${MEDIA_CAPTURE_TIMEOUT_MS / 60_000} min; final at hold ${hold}`
+        `${row.endpoint}: ${zeroEvent ? 'only a $0 billing event' : 'no billing event'} in ${MEDIA_CAPTURE_TIMEOUT_MS / 60_000} min; final at the charge ${charged}`
       );
       if (!result.skipped) timedOut += 1;
       continue;
     }
 
     if (media) {
-      const outcome = mediaCaptureOutcome({ ...media, holdCredits: hold });
-      const result = await captureCreditsOn({ requestId: row.id, falUsd: costUsd, falCredits: outcome.finalCredits });
-      await finalizeMediaCapture({
-        jobId: row.id,
-        runId: row.run_id!,
-        credits: outcome.finalCredits,
-        costUsd,
-        kind: outcome.kind,
-      });
+      const outcome = await captureLateBill({ jobId: row.id, costUsd });
+      if (!outcome) continue;
+      if (media.quotedUsd != null && driftExceedsThreshold(media.quotedUsd, costUsd)) {
+        await alert('media-cost-drift', row.id, `${row.endpoint}: billed $${costUsd}, quoted $${media.quotedUsd}`);
+      }
       if (outcome.kind !== 'capture') {
         await alert(
           outcome.kind === 'absorbed_cost_overage' ? 'fal-over-reserve' : 'fal-honoured-sale',
           row.id,
-          `${row.endpoint}: billed $${costUsd} prices above hold ${hold}; ${outcome.kind}`
+          `${row.endpoint}: billed ${costUsd} prices above the charge; ${outcome.kind}, absorbed ${outcome.absorbedCredits}`
         );
       }
-      if (!result.skipped) captured += 1;
+      if (!outcome.skipped) captured += 1;
     } else {
-      const charge = captureCharge(costUsd, hold);
+      const charge = captureCharge(costUsd, hold, (await legacyMediaCredits(costUsd)).credits);
       const result = await captureCreditsOn({ requestId: row.id, falUsd: costUsd, falCredits: charge.falCredits });
       if (result.overReserve) {
         await alert('fal-over-reserve', row.id, `Fal billed more than reserve on ${row.endpoint}; absorbed`);
@@ -133,7 +132,8 @@ async function main() {
       if (lag != null) console.log(JSON.stringify({ captureLagMs: lag, id: row.id }));
     }
   }
-  console.log(JSON.stringify({ captured, pending, timedOut, looked: rows.length }));
+  const strayBills = await absorbStrayFalBills(fetchEvents);
+  console.log(JSON.stringify({ captured, pending, timedOut, strayBills, looked: rows.length }));
   await sql.end({ timeout: 5 });
 }
 

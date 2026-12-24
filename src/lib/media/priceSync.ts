@@ -1,20 +1,20 @@
 /**
  * Live price sync (Decision 19). Every run (10 min) resumes a cursor over all
- * available routes until the deadline: Fal one reference job per model × tier
- * at public pricing (`items` batches of 20), Higgsfield one estimate per
- * route. A change appends a history row (the trigger closes the old one)
+ * available routes until the deadline, estimating the request each route's
+ * list price is for (its defaults and default length): Fal once per price tier
+ * (`items` batches of 20), Higgsfield once per route. A change appends a history row (the trigger closes the old one)
  * and sends an ops alert. After vendor_sale_ends_at + 5 min the next run
  * re-estimates that model; billing never trusts the date.
  */
 import { sql } from '@/lib/db/client'
-import { estimateFalItems } from '@/lib/fal/client'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 
 import { higgsfieldConfigured } from './higgsfieldClient'
-import { findHiggsfieldEntry, higgsfieldReferenceCost } from './higgsfieldMap'
-import { referenceArgs, tierKeyFor, TIER_AUDIO_KEYS, TIER_STRING_KEYS, type MediaVendor } from './mediaPrice'
+import { listedRequest, type RouteSchema } from './canonical'
+import { liveRouteCost, tierKeyFor, TIER_AUDIO_KEYS, TIER_STRING_KEYS, type MediaVendor } from './mediaPrice'
 import { claimMediaSyncLease, releaseMediaSyncLease, saveMediaSyncCheckpoint } from './syncLease'
+import { vendors } from './vendors'
 
 export const PRICE_SYNC_LEASE_ID = 'price'
 const BATCH = 20
@@ -104,21 +104,6 @@ async function falTierDims(endpoint: string): Promise<Dim[]> {
 
 type Observed = { costUsd: number; listUsd: number; percentDiscount: number }
 
-/**
- * Tiered routes get a `default` row at their highest tier cost, like the sheet seed: requests
- * naming only some tier inputs fall back to `default`, and the hold must never sit below the bill.
- */
-export function defaultTierCosts(priced: Array<{ path: string; tierKey: string; est: Observed }>) {
-  const max = new Map<string, Observed>()
-  const hasDefault = new Set(priced.filter((p) => p.tierKey === 'default').map((p) => p.path))
-  for (const p of priced) {
-    if (hasDefault.has(p.path)) continue
-    const cur = max.get(p.path)
-    if (!cur || p.est.costUsd > cur.costUsd) max.set(p.path, p.est)
-  }
-  return [...max].map(([path, est]) => ({ path, est }))
-}
-
 /** Append an api history row when the observed cost differs from the active one. */
 export async function recordCost(
   vendor: MediaVendor,
@@ -171,6 +156,65 @@ export type PriceSyncResult = {
   cutShort?: boolean
 }
 
+export type PricedRoute = {
+  vendor: MediaVendor
+  vendor_model_id: string
+  type: 'image' | 'video'
+  vendor_input_schema: RouteSchema | null
+}
+type Tally = { falItems: number; falPriced: number; hfPriced: number; changed: number; added: number }
+
+/** The vendor body the route's list price is for (defaults and default length); null if it has none. */
+function listedBody(r: PricedRoute): Record<string, unknown> | null {
+  const mapped = r.vendor_input_schema ? listedRequest(r.vendor_input_schema, r.type, r.vendor_model_id) : null
+  return mapped && 'body' in mapped ? mapped.body : null
+}
+
+/**
+ * Record each route's current vendor cost (one history row per change) for the exact request its
+ * list price is for, keyed like that price, so the sale label's was/now match the list price.
+ */
+export async function priceRoutes(rows: PricedRoute[], out: Tally): Promise<void> {
+  const tally = (r: 'unchanged' | 'new' | 'changed') => {
+    if (r === 'new') out.added += 1
+    if (r === 'changed') out.changed += 1
+  }
+  const byVendor: Record<MediaVendor, (rows: PricedRoute[]) => Promise<void>> = {
+    fal: async (fal) => {
+      const dims = await Promise.all(fal.map((r) => falTierDims(r.vendor_model_id)))
+      const items = fal.flatMap((r, j) => {
+        const body = listedBody(r)
+        if (!body) return []
+        return tierInputs(dims[j]!).map((tier) => {
+          const input = { ...body, ...tier }
+          return { path: r.vendor_model_id, tierKey: tierKeyFor(input), input }
+        })
+      })
+      out.falItems += items.length
+      for (let i = 0; i < items.length; i += BATCH) {
+        const batch = items.slice(i, i + BATCH)
+        const estimates = await vendors.fal.estimateCost(batch.map((b) => ({ model: b.path, args: b.input })))
+        for (const [j, est] of estimates.entries()) {
+          if (!est) continue
+          out.falPriced += 1
+          tally(await recordCost('fal', batch[j]!.path, batch[j]!.tierKey, est))
+        }
+      }
+    },
+    higgsfield: async (hf) => {
+      if (!higgsfieldConfigured()) return
+      for (const r of hf) {
+        const body = listedBody(r)
+        const est = body ? await liveRouteCost('higgsfield', r.vendor_model_id, body) : null
+        if (!body || !est) continue
+        out.hfPriced += 1
+        tally(await recordCost('higgsfield', r.vendor_model_id, tierKeyFor(body), { ...est, percentDiscount: 0 }))
+      }
+    },
+  }
+  for (const [v, price] of Object.entries(byVendor)) await price(rows.filter((r) => r.vendor === v))
+}
+
 export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncResult> {
   const lease = await claimMediaSyncLease(5 * 60_000, sql, PRICE_SYNC_LEASE_ID)
   if (!lease) return { claimed: false }
@@ -178,34 +222,23 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
   const cp = (lease.cursor_checkpoint ?? {}) as { cursor?: number; lastRunAt?: string }
   const lastRunAt = new Date(Date.parse(cp.lastRunAt ?? '') || 0)
   const out = { claimed: true, falItems: 0, falPriced: 0, hfPriced: 0, changed: 0, added: 0, cutShort: false }
-  const tally = (r: 'unchanged' | 'new' | 'changed') => {
-    if (r === 'new') out.added += 1
-    if (r === 'changed') out.changed += 1
-  }
-  const hfOn = higgsfieldConfigured()
-  const priceHf = async (path: string) => {
-    const entry = findHiggsfieldEntry(path)
-    const est = entry ? await higgsfieldReferenceCost(entry) : null
-    if (!est) return
-    out.hfPriced += 1
-    tally(await recordCost('higgsfield', path, 'default', { ...est, percentDiscount: 0 }))
-  }
   try {
-    const routes = await sql<{ vendor: MediaVendor; vendor_model_id: string; type: 'image' | 'video' }[]>`
-      select r.vendor, r.vendor_model_id, m.type
+    const routes = await sql<PricedRoute[]>`
+      select r.vendor, r.vendor_model_id, m.type, r.vendor_input_schema
         from public.media_model_routes r
         join public.media_models m on m.id = r.model_id
        where r.available
        order by r.vendor, r.vendor_model_id
     `
 
-    const saleEnded = await sql<{ model_path: string }[]>`
-      select distinct model_path from public.media_vendor_cost_history
+    const saleEnded = await sql<{ vendor: string; model_path: string }[]>`
+      select distinct vendor, model_path from public.media_vendor_cost_history
        where vendor = 'higgsfield' and vendor_sale_ends_at is not null
          and vendor_sale_ends_at + interval '5 minutes' <= now()
          and vendor_sale_ends_at + interval '5 minutes' > ${lastRunAt}
     `
-    if (hfOn) for (const r of saleEnded) await priceHf(r.model_path)
+    const ended = new Set(saleEnded.map((r) => `${r.vendor}|${r.model_path}`))
+    await priceRoutes(routes.filter((r) => ended.has(`${r.vendor}|${r.vendor_model_id}`)), out)
 
     // ponytail: one cursor walks every route (~120 Fal or ~60 HF routes per 50 s run), so a full
     // refresh takes several runs; split the cursor per vendor if Fal needs a faster cycle.
@@ -214,34 +247,7 @@ export async function runMediaPriceSync(nowMs = Date.now()): Promise<PriceSyncRe
     let done = 0
     while (done < total && Date.now() - started < DEADLINE_MS) {
       const chunk = Array.from({ length: Math.min(10, total - done) }, (_, k) => routes[(cursor + k) % total]!)
-      const fal = chunk.filter((r) => r.vendor === 'fal')
-      const dims = await Promise.all(fal.map((r) => falTierDims(r.vendor_model_id)))
-      const items = fal.flatMap((r, j) =>
-        tierInputs(dims[j]!).map((tier) => {
-          const input = { ...referenceArgs(r.type), ...tier }
-          return { path: r.vendor_model_id, tierKey: tierKeyFor(input), input }
-        })
-      )
-      out.falItems += items.length
-      const priced: Array<{ path: string; tierKey: string; est: Observed }> = []
-      const unpriced = new Set<string>()
-      for (let i = 0; i < items.length; i += BATCH) {
-        const batch = items.slice(i, i + BATCH)
-        const estimates = await estimateFalItems(batch.map((b) => ({ endpoint: b.path, input: b.input })))
-        for (const [j, est] of estimates.entries()) {
-          if (!est) {
-            unpriced.add(batch[j]!.path)
-            continue
-          }
-          out.falPriced += 1
-          priced.push({ path: batch[j]!.path, tierKey: batch[j]!.tierKey, est })
-          tally(await recordCost('fal', batch[j]!.path, batch[j]!.tierKey, est))
-        }
-      }
-      for (const d of defaultTierCosts(priced.filter((p) => !unpriced.has(p.path)))) tally(await recordCost('fal', d.path, 'default', d.est))
-      if (hfOn) {
-        for (const r of chunk) if (r.vendor === 'higgsfield') await priceHf(r.vendor_model_id)
-      }
+      await priceRoutes(chunk, out)
       cursor = (cursor + chunk.length) % total
       done += chunk.length
     }

@@ -5,10 +5,12 @@
  */
 import { createHash } from 'node:crypto'
 
+import type { Vendor } from './vendors'
+
 export type PriceCertainty = 'live' | 'manual' | 'manual_estimate'
 
 export type MediaRouteCandidate = {
-  vendor: 'fal' | 'higgsfield'
+  vendor: Vendor
   vendorModelId: string
   /** Credits this route would charge (resolve_media_price). */
   priceCredits: number

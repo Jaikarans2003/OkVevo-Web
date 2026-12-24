@@ -14,7 +14,7 @@
 # (ops-billing-finish.sh), so a healthy gap stays quiet and a missed run emails.
 #
 # Read-before-write:
-#   Bucket lifecycle is merged (drama-inputs/ 7d Delete via matchesPrefix).
+#   Bucket lifecycle is merged (drama-inputs/ 7d, media-outputs/ 90d Delete via matchesPrefix).
 #   Storage rules: repo is source. If deployed has match paths the repo does
 #   not, STOP. Otherwise dry-run shows the diff; apply deploys the repo file.
 set -euo pipefail
@@ -141,14 +141,14 @@ except Exception:
 if not isinstance(data, dict):
     data = {}
 rules = list(data.get("rule") or data.get("lifecycle", {}).get("rule") or [])
-prefix = "drama-inputs/"
+ages = {"drama-inputs/": age, "media-outputs/": 90}
 def is_ours(r):
     cond = r.get("condition") or {}
     prefs = cond.get("matchesPrefix") or []
-    return prefix in prefs and (r.get("action") or {}).get("type") == "Delete"
-ours = {"action": {"type": "Delete"}, "condition": {"age": age, "matchesPrefix": [prefix]}}
+    return any(p in prefs for p in ages) and (r.get("action") or {}).get("type") == "Delete"
+ours = [{"action": {"type": "Delete"}, "condition": {"age": a, "matchesPrefix": [p]}} for p, a in ages.items()]
 kept = [r for r in rules if not is_ours(r)]
-out = {"rule": kept + [ours]}
+out = {"rule": kept + ours}
 print(json.dumps({
     "before": {"rule": rules},
     "after": out,
@@ -178,7 +178,7 @@ lifecycle_merge() {
   python3 -c 'import json,sys; print(json.dumps(json.loads(sys.stdin.read())["after"]))' <<<"$merged" >"$tmp"
   gsutil lifecycle set "$tmp" "gs://${BUCKET}"
   rm -f "$tmp"
-  log "lifecycle merged age=${RETENTION_DAYS} matchesPrefix=drama-inputs/"
+  log "lifecycle merged drama-inputs/ ${RETENTION_DAYS}d, media-outputs/ 90d"
 }
 
 lifecycle_rollback() {

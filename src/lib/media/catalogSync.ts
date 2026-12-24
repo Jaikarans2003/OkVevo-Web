@@ -31,19 +31,19 @@ import {
   saveMediaSyncCheckpoint,
   type SyncLeaseRow,
 } from './syncLease'
-import { BOOTSTRAP_FAL_ENDPOINTS } from './bootstrapFalEndpoints'
-import {
-  listFalCommercialCatalog,
-  type FalDiscoveredEndpoint,
-  type FalOtherEndpoint,
-} from './falDiscover'
+import type { FalDiscoveredEndpoint } from './falDiscover'
 import { higgsfieldConfigured } from './higgsfieldClient'
-import { higgsfieldReferenceCost, loadHiggsfieldMap, type HiggsfieldMapEntry } from './higgsfieldMap'
-import { liveRouteCost, referenceArgs, resolveMediaPrice, type RoutePrice } from './mediaPrice'
+import { higgsfieldRouteSchema, type HiggsfieldMapEntry } from './higgsfieldMap'
+import { checkEverySetting, listedRequest, type RouteSchema } from './canonical'
+import { sendOpsAlert } from '@/lib/ops/alert'
+import { alertStore } from '@/lib/ops/alertStore'
+import { liveRouteCost, REFERENCE_SECONDS, resolveMediaPrice, tierKeyFor, type RoutePrice } from './mediaPrice'
+import { isClipPriced } from './sourceClip'
 import {
   canonicalModelIdFromFalEndpoint,
   stripMediaVendorNames,
 } from './vendorNames'
+import { vendors, type Vendor } from './vendors'
 
 /** Endpoints priced per cron claim (App Hosting ~60s budget + 429 backoff). */
 export const FAL_SYNC_CHUNK = Number(process.env.FAL_SYNC_CHUNK_OVERRIDE || 40) || 40
@@ -96,14 +96,17 @@ function inferModes(endpoint: string, type: 'image' | 'video'): string[] {
   return [type === 'video' ? 'text_to_video' : 'text_to_image']
 }
 
-/** Reference-job snapshot on the route row (display only; charges re-resolve). */
-function routePricingJson(price: RoutePrice) {
+/** List-price snapshot on the route row: the price at the model's default settings (display only; quotes re-price). */
+function routePricingJson(price: RoutePrice, settings: Record<string, unknown>, listUsd: number) {
   return {
     currency: 'USD',
     fetched_at: new Date().toISOString(),
     cost_source: price.costSource,
     reference_cost_usd: price.vendorCostUsd,
+    reference_list_cost_usd: listUsd,
     reference_price_credits: price.priceCredits,
+    tier_key: price.tierKey,
+    settings,
   }
 }
 
@@ -136,6 +139,82 @@ function otherRouteAvailable(endpoint: string) {
   `
 }
 
+/**
+ * Every-setting check, run with this hourly sync. A failing route is hidden with one admin
+ * alert (when it goes hidden); a stored schema that passed is kept over a new one that fails.
+ */
+async function checkedSchema(
+  vendor: Vendor,
+  path: string,
+  type: 'image' | 'video',
+  fresh: RouteSchema | null
+): Promise<{ schema: RouteSchema | null; hiddenReason: string | null }> {
+  const [row] = await sql<{ vendor_input_schema: RouteSchema | null; available: boolean }[]>`
+    select vendor_input_schema, available from public.media_model_routes
+     where vendor = ${vendor} and vendor_model_id = ${path}
+  `
+  const stored = row?.vendor_input_schema
+  const prev = stored && (stored.json_schema || Object.keys(stored.fields ?? {}).length) ? stored : null
+  const schema = fresh ?? prev
+  if (!schema) return { schema: null, hiddenReason: 'needs_schema' }
+  const failures = checkEverySetting(schema, type)
+  if (failures.length === 0) return { schema, hiddenReason: null }
+  const nowMs = Date.now()
+  const alert = (text: string) =>
+    sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-settings-check', id: `${vendor}:${path}`, text },
+      { nowMs, store: alertStore(sql) }
+    )
+  if (prev && schema !== prev && checkEverySetting(prev, type).length === 0) {
+    await alert(`media settings check: kept the last good schema for ${path}; the new one fails ${failures.join('; ')}`)
+    return { schema: prev, hiddenReason: null }
+  }
+  if (row?.available !== false) await alert(`media settings check: hid ${path}: ${failures.join('; ')}`)
+  return { schema, hiddenReason: 'settings_check' }
+}
+
+/** List price: the live estimate (or approved manual price) at the route's own default settings. */
+async function defaultPrice(
+  vendor: Vendor,
+  path: string,
+  type: 'image' | 'video',
+  schema: RouteSchema
+): Promise<{ price: RoutePrice; listUsd: number; settings: Record<string, unknown> } | null> {
+  const mapped = listedRequest(schema, type, path)
+  if (!('body' in mapped)) return null
+  // Clip-priced routes list the price of a 5 s source clip; the quote measures the real one.
+  const clipSeconds = isClipPriced(vendor, schema) ? REFERENCE_SECONDS : undefined
+  const live = await liveRouteCost(vendor, path, mapped.body)
+  const price = await resolveMediaPrice({
+    vendor,
+    vendorModelId: path,
+    tierKey: tierKeyFor(mapped.body),
+    live,
+    body: mapped.body,
+    clipSeconds,
+  })
+  const settings = Object.fromEntries(
+    Object.entries(mapped.settings).filter(([k]) => k !== 'prompt' && !/(_image|_refs)$/.test(k))
+  )
+  if (!price) return null
+  return { price, listUsd: price.listUsd, settings: clipSeconds ? { ...settings, duration: clipSeconds } : settings }
+}
+
+/** Route pricing JSON for the list price, or null when the route has no price at its defaults. */
+export async function listedPricing(vendor: Vendor, path: string, type: 'image' | 'video', schema: RouteSchema) {
+  const listed = await defaultPrice(vendor, path, type, schema)
+  return listed ? routePricingJson(listed.price, listed.settings, listed.listUsd) : null
+}
+
+/** The route's stored live list price (it carries settings) while the route is available; else null. */
+export async function lastGoodPricing(vendor: Vendor, path: string): Promise<Record<string, unknown> | null> {
+  const [row] = await sql<{ pricing: Record<string, unknown> }[]>`
+    select pricing from public.media_model_routes
+     where vendor = ${vendor} and vendor_model_id = ${path} and available and pricing ? 'settings'
+  `
+  return row?.pricing ?? null
+}
+
 async function upsertFalEndpoint(
   endpoint: string,
   discovered?: Pick<FalDiscoveredEndpoint, 'type' | 'displayName' | 'description' | 'modes'>
@@ -148,11 +227,14 @@ async function upsertFalEndpoint(
     discovered?.displayName?.trim() || modelId.replace(/-/g, ' ')
   const description = stripMediaVendorNames(discovered?.description ?? '')
   const modes = discovered?.modes?.length ? discovered.modes : inferModes(endpoint, typeResolved)
-  const live = await liveRouteCost('fal', endpoint, referenceArgs(typeResolved))
-  const price = await resolveMediaPrice({ vendor: 'fal', vendorModelId: endpoint, tierKey: 'default', live })
-  const available = Boolean(price)
+  const checked = await checkedSchema('fal', endpoint, typeResolved, await readFalInputSchema(endpoint))
+  const schema = checked.hiddenReason ? null : checked.schema
+  const listed = schema ? await listedPricing('fal', endpoint, typeResolved, schema) : null
+  // A failed estimate here is one sync, not "never prices live": keep the last live list price.
+  const pricingJson = listed ?? (schema ? await lastGoodPricing('fal', endpoint) : null)
+  const available = Boolean(pricingJson)
   const status = available ? 'active' : 'hidden'
-  const hiddenReason = available ? null : 'needs_price'
+  const hiddenReason = available ? null : checked.hiddenReason ?? 'needs_price'
 
   await sql`
     insert into public.media_models (
@@ -184,8 +266,7 @@ async function upsertFalEndpoint(
       updated_at = now()
   `
 
-  const pricingJson = price ? routePricingJson(price) : null
-  const inputSchema = available ? await readFalInputSchema(endpoint) : null
+  const inputSchema = checked.schema
 
   await sql`
     insert into public.media_model_routes (
@@ -194,8 +275,8 @@ async function upsertFalEndpoint(
       ${modelId},
       ${'fal'},
       ${endpoint},
-      ${pricingJson ? sql.json(pricingJson) : null},
-      ${sql.json(inputSchema ?? {})},
+      ${pricingJson ? sql.json(pricingJson as never) : null},
+      ${sql.json((inputSchema ?? {}) as never)},
       ${available},
       now(),
       ${available ? null : hiddenReason},
@@ -217,35 +298,16 @@ async function upsertFalEndpoint(
   return status
 }
 
-/** Route row → vendor_input_schema: canonical mapping fields + Higgsfield's schema as-is. */
-function higgsfieldRouteSchema(entry: HiggsfieldMapEntry) {
-  const s = entry.input_schema
-  if (!s) return {}
-  const props = s.properties ?? {}
-  const names = new Set([...Object.keys(props), ...(s.required ?? [])])
-  return {
-    fields: Object.fromEntries(
-      [...names].map((f) => [f, props[f]?.type === 'array' || (!props[f] && f.endsWith('s')) ? 'array' : 'scalar'])
-    ),
-    required: s.required ?? [],
-    json_schema: s,
-  }
-}
-
 async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active' | 'hidden'> {
   const modelId = entry.mcp_id
   const path = entry.rest_model_path
-  const price =
-    path && !entry.hidden_reason
-      ? await resolveMediaPrice({
-          vendor: 'higgsfield',
-          vendorModelId: path,
-          tierKey: 'default',
-          live: await higgsfieldReferenceCost(entry),
-        })
-      : null
-  const available = Boolean(price)
-  const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : 'needs_price'
+  const checked =
+    path && !entry.hidden_reason ? await checkedSchema('higgsfield', path, entry.type, higgsfieldRouteSchema(entry)) : null
+  const schema = checked?.hiddenReason ? null : checked?.schema
+  const listed = path && schema ? await listedPricing('higgsfield', path, entry.type, schema) : null
+  const pricingJson = listed ?? (path && schema ? await lastGoodPricing('higgsfield', path) : null)
+  const available = Boolean(pricingJson)
+  const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : checked?.hiddenReason ?? 'needs_price'
 
   await sql`
     insert into public.media_models (
@@ -287,8 +349,8 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
         ${modelId},
         ${'higgsfield'},
         ${path},
-        ${price ? sql.json(routePricingJson(price)) : null},
-        ${sql.json(higgsfieldRouteSchema(entry) as never)},
+        ${pricingJson ? sql.json(pricingJson as never) : null},
+        ${sql.json((checked?.schema ?? higgsfieldRouteSchema(entry) ?? {}) as never)},
         ${available},
         now(),
         ${hiddenReason},
@@ -408,34 +470,6 @@ async function hideExistingFal(endpoint: string, reason: string): Promise<void> 
   `
 }
 
-async function falEndpointList(): Promise<{
-  visual: FalDiscoveredEndpoint[]
-  other: FalOtherEndpoint[]
-}> {
-  const listed = await listFalCommercialCatalog()
-  if (listed.visual.length > 0) return listed
-  // Fallback seed if discovery fails (rate limit / key).
-  return {
-    visual: BOOTSTRAP_FAL_ENDPOINTS.map((endpointId) => ({
-      endpointId,
-      category: '',
-      type: /video|veo|pixverse|kling|seedance|ltx/i.test(endpointId)
-        ? ('video' as const)
-        : ('image' as const),
-      displayName: endpointId,
-      description: '',
-      releasedAt: null,
-      groupKey: null,
-      groupLabel: null,
-      tags: [],
-      highlighted: false,
-      deprecated: false,
-      licenseType: 'commercial',
-    })),
-    other: [],
-  }
-}
-
 /**
  * Fal backups for Higgsfield models (same model, version, tier and mode; Fal prices them per
  * request). Fal groups them with other Kling endpoints, so selectCatalog would drop them as superseded.
@@ -497,7 +531,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
         endpoints && endpoints.length > 0 && endpoints.length <= DEFAULT_MAX_MODELS
       if (!curated) {
         const policy = await loadCatalogPolicy()
-        const discovered = await falEndpointList()
+        const discovered = await vendors.fal.listModels()
         const makerSet = new Set(policy.makers)
         const makerSignals = (ep: {
           endpointId: string
@@ -669,7 +703,7 @@ export async function runMediaCatalogSync(): Promise<CatalogSyncResult> {
     }
 
     if (cp.phase === 'hf') {
-      const hf = loadHiggsfieldMap()
+      const hf = await vendors.higgsfield.listModels()
       await saveMediaSyncCheckpoint({ phase: 'hf', pending: hf.length, i: 0 })
       if (higgsfieldConfigured()) {
         for (let i = 0; i < hf.length; i++) {

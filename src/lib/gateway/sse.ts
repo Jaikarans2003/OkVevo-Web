@@ -1,6 +1,8 @@
 export type OpenRouterUsage = {
   prompt_tokens?: number;
   completion_tokens?: number;
+  /** USD OpenRouter billed for this call. */
+  cost?: number;
 };
 
 export type UsageScan = {

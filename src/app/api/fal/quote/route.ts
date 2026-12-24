@@ -9,7 +9,7 @@ import { meterRawUsd } from '@/lib/fal/handleQueue'
 import { MediaResolveError, resolveMediaArgs } from '@/lib/fal/mediaResolve'
 import { QUOTE_TTL_MS } from '@/lib/fal/priceGate'
 import { gatewayIdToken } from '@/lib/gateway/auth'
-import { creditsFromUsd } from '@/lib/gateway/pricing'
+import { legacyMediaCredits } from '@/lib/media/jobs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -19,8 +19,8 @@ function jsonError(status: number, message: string) {
 }
 
 /**
- * Read-only credit quote for the approval gate. Same meterRawUsd + creditsFromUsd
- * as submit (live Fal estimate × MARGIN). NEVER reserves or debits.
+ * Read-only credit quote for the approval gate. Same meterRawUsd + legacyMediaCredits
+ * as submit (live Fal estimate × media_pricing_settings markup). NEVER reserves or debits.
  */
 export async function POST(request: NextRequest) {
   const token = gatewayIdToken(request)
@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
     return jsonError(400, msg)
   }
 
-  const { credits } = creditsFromUsd(rawUsd)
+  const { credits } = await legacyMediaCredits(rawUsd)
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS).toISOString()
   return NextResponse.json({
     credits,

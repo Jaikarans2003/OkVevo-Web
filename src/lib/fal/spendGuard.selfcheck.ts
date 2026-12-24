@@ -70,7 +70,8 @@ for (const forbidden of ['reserveCredits', 'reconcileCredits', 'releaseCredits',
     `quote route must stay read-only — found ${forbidden}`
   );
 }
-assert.ok(quoteSrc.includes('creditsFromUsd'), 'quote route must use the billing formula');
+assert.ok(quoteSrc.includes('legacyMediaCredits(rawUsd)'), 'quote route must use the billing formula');
+assert.ok(submitBody.includes('legacyMediaCredits(rawUsd)'), 'submit must use the same billing formula');
 assert.ok(quoteSrc.includes('meterRawUsd'), 'quote route must meter like submit');
 
 console.log('spendGuard.selfcheck: ok');

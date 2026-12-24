@@ -29,12 +29,12 @@ export function invalidTokenResponse(): NextResponse {
   );
 }
 
-/** Balance cannot cover this request even if open holds were released. */
-export function insufficientCreditsResponse(): NextResponse {
+/** Balance cannot cover this request even if open holds were released. `message` = the Section E sentence. */
+export function insufficientCreditsResponse(message = 'insufficient credits'): NextResponse {
   return NextResponse.json(
     {
       error: {
-        message: 'insufficient credits',
+        message,
         type: 'insufficient_quota',
         code: 'insufficient_quota',
       },
@@ -66,10 +66,10 @@ export function retryLaterResponse(
   );
 }
 
-export function inFlightBudgetResponse(nowMs?: number): NextResponse {
+export function inFlightBudgetResponse(nowMs?: number, message?: string): NextResponse {
   return retryLaterResponse(
     'in_flight_budget_exhausted',
-    'Too many requests are in flight. Retry after the given reset time.',
+    message ?? 'Too many requests are in flight. Retry after the given reset time.',
     nowMs
   );
 }

@@ -7,32 +7,15 @@
 import { sql } from '@/lib/db/client'
 import { withTx } from '@/lib/db/tx'
 import { insertJob, lockJob, updateJob } from '@/lib/db/wallet'
-import { classifyFalSubmitError, falQueueCancel, submitFalQueue } from '@/lib/fal/client'
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
-import { applyFalSafetyOff } from '@/lib/fal/safety'
+import { sendOpsAlert } from '@/lib/ops/alert'
+import { alertStore } from '@/lib/ops/alertStore'
 
+import type { MediaErrorCode } from './errors'
 import { classifyVendorFailure } from './fallback'
-import { cancelHiggsfield, submitHiggsfield } from './higgsfieldClient'
 import { mediaQuoteSnapshot, type MediaQuoteResult } from './quote'
 import { recordRouteFailure, recordRouteSuccess } from './router'
-
-export type Vendor = 'fal' | 'higgsfield'
-
-export type VendorSubmitOk = {
-  ok: true
-  requestId: string
-  statusUrl: string
-  responseUrl: string
-  cancelUrl: string
-}
-
-export type VendorSubmitFail = {
-  ok: false
-  status: number | null
-  /** Sent but no clear answer: the vendor may still run it. */
-  ambiguous?: boolean
-  message: string
-}
+import { vendors, type Vendor, type VendorSubmitFail, type VendorSubmitOk } from './vendors'
 
 export type VendorSubmitters = {
   submit(
@@ -45,32 +28,8 @@ export type VendorSubmitters = {
 }
 
 export const defaultSubmitters: VendorSubmitters = {
-  async submit(vendor, vendorModelId, args) {
-    if (vendor === 'higgsfield') return submitHiggsfield(vendorModelId, args)
-    try {
-      const r = await submitFalQueue(vendorModelId, args)
-      return {
-        ok: true,
-        requestId: r.request_id,
-        statusUrl: r.status_url,
-        responseUrl: r.response_url,
-        cancelUrl: r.cancel_url,
-      }
-    } catch (err) {
-      const f = classifyFalSubmitError(err)
-      return {
-        ok: false,
-        status: f.status || null,
-        ambiguous: f.kind === 'ambiguous',
-        message: err instanceof Error ? err.message : 'fal submit failed',
-      }
-    }
-  },
-  async cancel(vendor, cancelUrl) {
-    if (!cancelUrl) return
-    if (vendor === 'fal') await falQueueCancel(cancelUrl)
-    else await cancelHiggsfield(cancelUrl)
-  },
+  submit: (vendor, vendorModelId, args, key) => vendors[vendor].submit(vendorModelId, args, key),
+  cancel: (vendor, cancelUrl) => vendors[vendor].cancel(cancelUrl),
 }
 
 export type AttemptRow = {
@@ -88,21 +47,55 @@ export type AttemptRow = {
   response_url: string | null
   cancel_url: string | null
   failure_reason: string | null
+  result: unknown
+  result_state: 'success' | 'failed' | 'pending' | null
+  result_at: Date | null
 }
 
 // ponytail: keyword match on vendor error text; upgrade to per-vendor error codes when documented.
 const MODERATION_RE = /nsfw|moderat|safety|content[ _-]?(policy|filter|violation)|prohibited/i
+
+// ponytail: keyword match on the vendor's refusal text; upgrade when vendors document a minors category.
+const MINORS_RE = /\b(minors?|child|children|underage|csam)\b/i
+const REFUSAL_ALERT_COUNT = 10
 
 export function isModerationFailure(detail: unknown): boolean {
   if (detail == null) return false
   return MODERATION_RE.test(typeof detail === 'string' ? detail : JSON.stringify(detail))
 }
 
+/** After a refusal: a minors refusal stops the run (true); 10 refusals for one user in 24 h alert. */
+async function refusalStopsRun(a: AttemptRow, detail: unknown): Promise<boolean> {
+  const minors = detail != null && MINORS_RE.test(typeof detail === 'string' ? detail : JSON.stringify(detail))
+  const [u] = await sql<{ user_id: string; n: number }[]>`
+    select m.user_id, (
+      select count(*)::int from public.media_job_attempts x join public.media_jobs j on j.id = x.hold_id
+       where j.user_id = m.user_id and x.failure_reason = 'content_moderation' and x.updated_at > now() - interval '24 hours'
+    ) as n
+      from public.media_jobs m where m.id = ${a.hold_id}
+  `
+  const store = alertStore(sql)
+  if (minors) {
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-minors-refusal', id: a.hold_id, text: `vendor refused a request as involving minors (user ${u?.user_id ?? 'unknown'}); run stopped` },
+      { nowMs: Date.now(), store }
+    )
+  }
+  if (u && u.n >= REFUSAL_ALERT_COUNT) {
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-refusals', id: u.user_id, text: `${u.n} refused media requests in 24 h` },
+      { nowMs: Date.now(), store }
+    )
+  }
+  return minors
+}
+
 /** One planned attempt per quote candidate, in attempt order. Idempotent per hold. */
 export async function planMediaAttempts(holdId: string, runId: string, quote: MediaQuoteResult): Promise<void> {
   for (const [i, c] of quote.candidates.entries()) {
     const n = i + 1
-    const args = c.vendor === 'fal' ? applyFalSafetyOff(c.vendorModelId, c.args) : c.args
+    // A retry after a refusal keeps the vendor's default safety.
+    const args = n === 1 ? vendors[c.vendor].prepareArgs(c.vendorModelId, c.args) : c.args
     await sql`
       insert into public.media_job_attempts (
         hold_id, attempt_n, run_id, idempotency_key, vendor, vendor_model_id, args, price_snapshot
@@ -189,7 +182,7 @@ function breakerModelId(a: AttemptRow): string {
 
 export type AttemptsOutcome =
   | { kind: 'submitted'; attempt: AttemptRow }
-  | { kind: 'rejected'; status: number; message: string }
+  | { kind: 'rejected'; status: number; code: MediaErrorCode }
   | { kind: 'exhausted'; contentBlocked: boolean; message: string }
   | { kind: 'busy' }
 
@@ -220,7 +213,8 @@ export async function runMediaAttempts(
       recordRouteSuccess(a.vendor, breakerModelId(a))
       return { kind: 'submitted', attempt: row! }
     }
-    const moderation = isModerationFailure(res.message)
+    const vendorErr = vendors[a.vendor].readError(res.status, res.body ?? res.message)
+    const moderation = vendorErr.code === 'content_rejected' || isModerationFailure(res.message)
     const c = classifyVendorFailure({
       status: res.status,
       network: res.ambiguous === true,
@@ -233,9 +227,13 @@ export async function runMediaAttempts(
       message: res.message,
       latencyMs,
     })
+    if (moderation && (await refusalStopsRun(a, res.body ?? res.message))) {
+      await abandonPlanned(holdId)
+      return { kind: 'rejected', status: res.status ?? 422, code: 'content_rejected' }
+    }
     if (!c.fallback) {
       await abandonPlanned(holdId)
-      return { kind: 'rejected', status: res.status ?? 400, message: res.message }
+      return { kind: 'rejected', status: res.status ?? 400, code: vendorErr.code }
     }
     if (!moderation) recordRouteFailure(a.vendor, breakerModelId(a))
   }
@@ -317,18 +315,26 @@ export async function resolveAttemptResult(
 ): Promise<AttemptResultAction> {
   const a = await findAttemptByVendorRequest(opts.vendor, opts.vendorRequestId)
   if (!a) return { action: 'settle', contentBlocked: false }
+  // A succeeded attempt is the producer: finishing it again is safe (one charge), and needed after a failed save.
+  if (opts.ok && a.status === 'succeeded') return { action: 'settle', contentBlocked: false }
   if (a.status !== 'submitted') return { action: 'ignore' }
   if (opts.ok) {
     return (await markAttempt(a, 'submitted', { status: 'succeeded' }))
       ? { action: 'settle', contentBlocked: false }
       : { action: 'ignore' }
   }
-  const moderation = isModerationFailure(opts.failureDetail)
+  const moderation =
+    vendors[opts.vendor].readError(null, opts.failureDetail).code === 'content_rejected' ||
+    isModerationFailure(opts.failureDetail)
   const reason = classifyVendorFailure({ terminalFailed: true, contentModeration: moderation }).reason
   if (!(await markAttempt(a, 'submitted', { status: 'failed', failureReason: reason }))) {
     return { action: 'ignore' }
   }
   if (!moderation) recordRouteFailure(a.vendor, breakerModelId(a))
+  if (moderation && (await refusalStopsRun(a, opts.failureDetail))) {
+    await abandonPlanned(a.hold_id)
+    return { action: 'settle', contentBlocked: true }
+  }
   const next = await runMediaAttempts(a.hold_id, submitters)
   if (next.kind === 'submitted') {
     await adoptAttempt(next.attempt)

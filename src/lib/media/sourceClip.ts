@@ -10,6 +10,8 @@
 import { sql } from '@/lib/db/client'
 import { uploadExpired } from '@/lib/fal/uploads'
 
+import { mediaVendor } from './vendors'
+
 const UPLOAD_REF = /^drama-upload:\/\/([0-9a-f-]{36})$/
 
 /** Vendor-documented trims (Higgsfield docs: genjutsu trims sources to 30 s). */
@@ -20,10 +22,10 @@ export const UNREADABLE_CLIP_ERROR =
 
 type Schema = { fields?: Record<string, unknown> } | null | undefined
 
-/** Higgsfield video routes that take a source clip and no `duration`: output length = clip length. */
+/** Video routes that take a source clip and no `duration` on vendors billing the clip: output length = clip length. */
 export function isClipPriced(vendor: string, schema: Schema): boolean {
   const fields = schema?.fields ?? {}
-  return vendor === 'higgsfield' && 'video_url' in fields && !('duration' in fields)
+  return mediaVendor(vendor)?.billsSourceClip === true && ('video_url' in fields || 'video_urls' in fields) && !('duration' in fields)
 }
 
 /** Whole seconds the vendor bills: measured length rounded up, cut at a documented trim. */
@@ -48,7 +50,8 @@ export async function sourceClipBilledSeconds(
   vendorModelId: string,
   lookup: (id: string) => Promise<UploadedClip | null> = readUpload
 ): Promise<number | null> {
-  const id = typeof ref === 'string' ? UPLOAD_REF.exec(ref.trim())?.[1] : undefined
+  const one = Array.isArray(ref) && ref.length === 1 ? ref[0] : ref
+  const id = typeof one === 'string' ? UPLOAD_REF.exec(one.trim())?.[1] : undefined
   if (!id) return null
   const row = await lookup(id)
   if (!row || row.kind !== 'video' || uploadExpired(row.created_at.getTime(), Date.now())) return null

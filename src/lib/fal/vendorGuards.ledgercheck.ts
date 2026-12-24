@@ -20,6 +20,12 @@ const { readGatewayJob } = await import('@/lib/gateway/debit')
 const { falQueueCancel, falQueueGet } = await import('@/lib/fal/client')
 const { handleCancel, handleResponse, handleStatus } = await import('@/lib/fal/handleQueue')
 const { insertMediaJobRunning } = await import('@/lib/media/jobs')
+const { finishDeps } = await import('@/lib/media/finish')
+// The file is saved before the charge: a fake OkVevo storage that always works.
+finishDeps.save = async ({ runId, index }) => {
+  const path = `media-outputs/${runId}/${index}.png`
+  return { path, signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString(), bytes: 12 }
+}
 const sweeper = await import('@/app/api/cron/media-sweeper/route')
 const falDrift = await import('@/app/api/cron/fal-drift/route')
 
@@ -258,6 +264,49 @@ await sql`
   assert.equal((await readGatewayJob(holdId))?.status, 'submitted', 'an error reply is never settled as the file')
   const [mj] = await sql`select state from public.media_jobs where id = ${holdId}`
   assert.equal(mj?.state, 'running', 'job stays open for the next sweep')
+}
+
+// --- Sweeper: fal COMPLETED with error_type (response_url 422) is a failed job → hold released. ---
+{
+  const { uid, billingId } = await user()
+  const holdId = `${uid}-sweep-failed`
+  const falId = `fal-${holdId}`
+  const statusUrl = `https://queue.fal.run/m/requests/${falId}/status`
+  const responseUrl = `https://queue.fal.run/m/requests/${falId}`
+  routes = {
+    [statusUrl]: { status: 'COMPLETED', error_type: 'content_policy_violation', response_url: responseUrl },
+    [responseUrl]: { httpStatus: 422 },
+  }
+  await insertJob(sql, holdId, uid, billingId, {
+    ...jobBase,
+    status: 'submitted',
+    priceSnapshot: snapshotFor('fal'),
+    falRequestId: falId,
+    falStatusUrl: statusUrl,
+    falResponseUrl: responseUrl,
+  })
+  await insertJob(sql, falId, uid, billingId, { ...jobBase, status: 'submitted', aliasOf: holdId })
+  await insertMediaJobRunning({
+    id: holdId,
+    runId: `run-${holdId}`,
+    userId: uid,
+    billingAccountId: billingId,
+    modelId: `ledger-guard-${stamp}`,
+    vendor: 'fal',
+    vendorRequestId: falId,
+    payload: { status_url: statusUrl },
+  })
+  await sql`update public.media_jobs set updated_at = now() - interval '20 minutes' where id = ${holdId}`
+  const out = await (
+    await sweeper.POST(
+      new NextRequest('http://localhost/api/cron/media-sweeper', {
+        method: 'POST',
+        headers: { authorization: 'Bearer cron-ledgercheck' },
+      })
+    )
+  ).json()
+  assert.ok(out.finished >= 1, 'one sweep settles the failed job')
+  assert.equal((await readGatewayJob(holdId))?.status, 'released', 'a failed fal job releases its hold')
 }
 
 // --- Sweeper finishing a fal job saves the result (response_url), not the status reply. ---

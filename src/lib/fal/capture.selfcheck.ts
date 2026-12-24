@@ -106,6 +106,14 @@ assert.equal(over.finalCredits, 100);
 assert.equal(over.overReserve, true);
 assert.ok(over.falCredits > 100);
 
+// v1.0.1 fal jobs capture at the markup from media_pricing_settings, passed in by the capture job.
+const marked = captureCharge(0.4, 1000, 1200);
+assert.deepEqual(marked, { falCredits: 1200, finalCredits: 1000, overReserve: true });
+const job = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'fal-capture-job.ts'), 'utf8');
+assert.ok(/captureCharge\(costUsd, hold, \(await legacyMediaCredits\(costUsd\)\)\.credits\)/.test(job), 'capture job uses the settings markup');
+const quote = readFileSync(path.join(import.meta.dirname, '..', '..', 'app', 'api', 'fal', 'quote', 'route.ts'), 'utf8');
+assert.ok(quote.includes('legacyMediaCredits(rawUsd)') && !quote.includes('creditsFromUsd('), 'v1.0.1 quote uses the settings markup');
+
 const reserved = applyReserve(
   { allocationBalance: 2000, topUpBalance: 0 },
   undefined,

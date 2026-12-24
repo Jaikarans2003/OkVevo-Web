@@ -136,10 +136,11 @@ if (agentPresent) {
 run('check:env', 'npm', ['run', 'check:env'], { cwd: ROOT });
 run('check:apphosting', 'npm', ['run', 'check:apphosting'], { cwd: ROOT });
 run('check:fal-webhook', 'npm', ['run', 'check:fal-webhook'], { cwd: ROOT });
+run('check-vendor-names', 'node', ['scripts/check-vendor-names.mjs'], { cwd: ROOT });
 
 // 4. Unwired agent scripts/check-*
 const unwired = walk(path.join(AGENT, 'scripts'), (full, name) => {
-  if (!/^check-/.test(name)) return false;
+  if (!name.startsWith('check-')) return false;
   const wired = Object.values(agentPkg.scripts).some((cmd) =>
     String(cmd).includes(name)
   );
@@ -170,7 +171,7 @@ for (const file of unwired) {
 const skillChecks = walk(path.join(ROOT, 'Skills'), (full, name) => {
   return (
     full.includes(`${path.sep}scripts${path.sep}`) &&
-    /^check-/.test(name) &&
+    name.startsWith('check-') &&
     (name.endsWith('.cjs') || name.endsWith('.js') || name.endsWith('.mjs'))
   );
 }).sort();

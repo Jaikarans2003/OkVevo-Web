@@ -38,7 +38,44 @@ export type QuantityInput = {
   /** Present so tests prove we ignore them for unit === "seconds". */
   metrics?: unknown;
   timings?: unknown;
+  /** Priced before the run from the request alone: throw instead of assuming any length, size, count or frame number. */
+  strict?: boolean;
 };
+
+const BINARY_MEGAPIXEL = 1024 * 1024;
+
+/** Before the run: lengths, counts, sizes and frames only from the request. */
+function strictQuantity(unit: string, endpoint: string, args: Record<string, unknown>): number {
+  if (unit === 'request' || unit === 'requests' || unit === 'generation' || unit === 'generations') return 1;
+  if (unit === 'seconds') {
+    const seconds = parseDurationSeconds(args.duration);
+    if (seconds == null) throw new QuantityError('seconds unit needs a requested length');
+    return seconds;
+  }
+  const count = Number(args.num_images);
+  if (unit === 'images') {
+    if (!Number.isInteger(count) || count <= 0) throw new QuantityError('images unit needs a requested count');
+    return count;
+  }
+  if (unit === 'megapixels' && isLtxVideo(endpoint)) {
+    // Page: width × height × frames, decimal megapixels, rounded up. Presets have no stated pixel size.
+    const size = asRecord(args.video_size);
+    const width = Number(size?.width);
+    const height = Number(size?.height);
+    const frames = Number(args.num_frames);
+    if (!(width > 0 && height > 0)) throw new QuantityError('video megapixels need an explicit width and height');
+    if (!Number.isInteger(frames) || frames <= 0) throw new QuantityError('video megapixels need a frame count');
+    return Math.ceil(megapixels(width, height, frames));
+  }
+  if (unit === 'megapixels') {
+    // fal bills each image in whole 1024×1024-pixel megapixels, rounded up (estimate API, 24 Dec 2026).
+    const dims = dimFromSize(args.image_size) || dimFromSize({ width: args.width, height: args.height });
+    if (!dims) throw new QuantityError('image megapixels need a requested size');
+    if (!Number.isInteger(count) || count <= 0) throw new QuantityError('image megapixels need a requested count');
+    return Math.ceil((dims.width * dims.height) / BINARY_MEGAPIXEL) * count;
+  }
+  throw new QuantityError(`unit ${unit} is not priced before the run`);
+}
 
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -156,6 +193,7 @@ export function quantity(input: QuantityInput): number {
   const unit = input.unit.trim().toLowerCase();
   const args = input.args ?? {};
   const endpoint = input.endpoint ?? '';
+  if (input.strict) return strictQuantity(unit, endpoint, args);
 
   if (unit === 'seconds') {
     // Do not read input.metrics / input.timings — wall-clock is not a billing unit.
@@ -250,6 +288,105 @@ export function quantity(input: QuantityInput): number {
   throw new QuantityError(`unknown Fal unit: ${input.unit}`);
 }
 
+/**
+ * A fal model page, checked by hand. `rates` (USD per unit) when a setting changes the
+ * rate; `anchor` is the setting the live unit price is for. No `rates` = one rate for
+ * every setting. Listed endpoints are the only ones priced from the live unit price.
+ */
+export type FalPage = {
+  page: string;
+  rates?: Record<string, number>;
+  anchor?: string;
+  key?: (args: Record<string, unknown>) => string | null;
+  /** No count setting: one image per request. */
+  oneImage?: true;
+};
+
+// Missing = no page rate; a default is never guessed.
+const veoSound = (args: Record<string, unknown>) =>
+  args.generate_audio == null ? null : args.generate_audio !== false && args.generate_audio !== 'false' ? 'sound' : 'quiet';
+const veoRes = (args: Record<string, unknown>) => (args.resolution == null ? null : String(args.resolution).toLowerCase());
+const veoKey = (args: Record<string, unknown>) => {
+  const res = veoRes(args);
+  const tier = res === '720p' || res === '1080p' ? 'hd' : res === '4k' ? '4k' : null;
+  const sound = veoSound(args);
+  return tier && sound && `${sound}|${tier}`;
+};
+const veoLiteKey = (args: Record<string, unknown>) => {
+  const res = veoRes(args);
+  const sound = veoSound(args);
+  return res && sound && `${sound}|${res}`;
+};
+const resolutionKey = (args: Record<string, unknown>) =>
+  typeof args.resolution === 'string' ? args.resolution.toLowerCase() : null;
+
+const veoStandard = (path: string): [string, FalPage] => [
+  `fal-ai/veo3.1${path}`,
+  {
+    page: `https://fal.ai/models/fal-ai/veo3.1${path}`,
+    anchor: 'sound|hd',
+    rates: { 'quiet|hd': 0.2, 'sound|hd': 0.4, 'quiet|4k': 0.4, 'sound|4k': 0.6 },
+    key: veoKey,
+  },
+];
+const veoFast = (path: string): [string, FalPage] => [
+  `fal-ai/veo3.1/fast${path}`,
+  {
+    page: `https://fal.ai/models/fal-ai/veo3.1/fast${path}`,
+    anchor: 'sound|hd',
+    rates: { 'quiet|hd': 0.1, 'sound|hd': 0.15, 'quiet|4k': 0.3, 'sound|4k': 0.35 },
+    key: veoKey,
+  },
+];
+const veoLite = (path: string): [string, FalPage] => [
+  `fal-ai/veo3.1/lite${path}`,
+  {
+    page: `https://fal.ai/models/fal-ai/veo3.1/lite${path}`,
+    anchor: 'sound|720p',
+    rates: { 'quiet|720p': 0.03, 'sound|720p': 0.05, 'quiet|1080p': 0.05, 'sound|1080p': 0.08 },
+    key: veoLiteKey,
+  },
+];
+const onePage = (id: string, extra: Partial<FalPage> = {}): [string, FalPage] => [
+  id,
+  { page: `https://fal.ai/models/${id}`, ...extra },
+];
+
+/** Pages read 24 Dec 2026. */
+export const FAL_PAGES: Record<string, FalPage> = Object.fromEntries([
+  veoStandard(''),
+  veoStandard('/image-to-video'),
+  veoStandard('/reference-to-video'),
+  veoStandard('/first-last-frame-to-video'),
+  [
+    'fal-ai/veo3.1/extend-video',
+    { page: 'https://fal.ai/models/fal-ai/veo3.1/extend-video', anchor: 'sound|hd', rates: { 'quiet|hd': 0.2, 'sound|hd': 0.4 }, key: veoKey },
+  ],
+  veoFast(''),
+  veoFast('/image-to-video'),
+  veoFast('/first-last-frame-to-video'),
+  [
+    'fal-ai/veo3.1/fast/extend-video',
+    { page: 'https://fal.ai/models/fal-ai/veo3.1/fast/extend-video', anchor: 'sound|hd', rates: { 'quiet|hd': 0.1, 'sound|hd': 0.15 }, key: veoKey },
+  ],
+  veoLite(''),
+  veoLite('/image-to-video'),
+  onePage('fal-ai/ltx-2.3/text-to-video', { anchor: '1080p', rates: { '1080p': 0.08, '1440p': 0.16, '2160p': 0.32 }, key: resolutionKey }),
+  onePage('alibaba/happy-horse/text-to-video', { anchor: '720p', rates: { '720p': 0.14, '1080p': 0.28 }, key: resolutionKey }),
+  onePage('fal-ai/qwen-image'),
+  onePage('fal-ai/flux-2/klein/9b'),
+  onePage('fal-ai/recraft/v4.1/text-to-image', { oneImage: true }),
+  onePage('fal-ai/ltx-2.3-22b/text-to-video'),
+]);
+
+/** Page rate for these settings ÷ the rate the live unit price is for; null = the page gives none. */
+export function pageRatio(page: FalPage, args: Record<string, unknown>): number | null {
+  if (!page.rates || !page.anchor || !page.key) return 1;
+  const key = page.key(args);
+  const rate = key == null ? undefined : page.rates[key];
+  return rate ? rate / page.rates[page.anchor]! : null;
+}
+
 /** Page multipliers after unit_price × quantity. */
 export function adjustedUsd(opts: {
   endpoint: string;
@@ -260,14 +397,9 @@ export function adjustedUsd(opts: {
   const { endpoint, args, unitPrice, qty } = opts;
   let usd = unitPrice * qty;
 
-  if (endpoint.startsWith('fal-ai/veo3.1')) {
-    // API $0.40/s = with-audio 720/1080. Page: no-audio $0.20, 4K $0.40/$0.60.
-    const audio = args.generate_audio !== false && args.generate_audio !== 'false';
-    const res = String(args.resolution ?? '').toLowerCase();
-    const is4k = res === '4k' || res === '2160p';
-    if (is4k) usd = audio ? unitPrice * qty * (0.6 / 0.4) : unitPrice * qty;
-    else if (!audio) usd = unitPrice * qty * (0.2 / 0.4);
-  }
+  const page = FAL_PAGES[endpoint];
+  const ran = endpoint.startsWith('fal-ai/veo3.1') ? { ...args, generate_audio: args.generate_audio ?? true, resolution: args.resolution ?? '720p' } : args;
+  if (page) usd *= pageRatio(page, ran) ?? 1;
 
   if (endpoint.startsWith('fal-ai/nano-banana-pro')) {
     const res = String(args.resolution ?? args.image_size ?? '').toLowerCase();

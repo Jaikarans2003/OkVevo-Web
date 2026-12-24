@@ -19,10 +19,17 @@ const { mediaCaptureOutcome } = await import('@/lib/fal/capture')
 const { captureCreditsOn } = await import('@/lib/gateway/captureCredits')
 const { mediaQuoteSnapshot, quoteMediaModel } = await import('./quote')
 const { resolveMediaPrice } = await import('./mediaPrice')
+const { vendors } = await import('./vendors')
+// Approved manual prices only: every estimate fails, nothing leaves the machine.
+for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
+const { finishDeps } = await import('./finish')
+// The file is saved before the charge: a fake OkVevo storage that always works.
+finishDeps.save = async ({ runId, index }) => {
+  const path = `media-outputs/${runId}/${index}.png`
+  return { path, signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString(), bytes: 12 }
+}
 const {
-  claimMediaJobFinalizing,
   finalizeMediaCapture,
-  finishMediaJob,
   insertMediaJobRunning,
   mediaCaptureInputs,
 } = await import('./jobs')
@@ -40,15 +47,15 @@ await sql`
   values (${modelId}, 'fal', ${path}, true)
 `
 await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note)
-  values ('fal', ${path}, 'default', 0.10, 'manual', 'ledgercheck')
+  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
+  values ('fal', ${path}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
 `
 
 // Pricing correctness: the approval number equals resolve_media_price.
-const quoteOrError = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId: 'r' })
+const quoteOrError = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId: 'r', uid: 'ledger-user' })
 if ('error' in quoteOrError) throw new Error(`manual cost must price the route: ${quoteOrError.error}`)
 const quoted = quoteOrError
-const direct = await resolveMediaPrice({ vendor: 'fal', vendorModelId: path, tierKey: 'default' })
+const direct = await resolveMediaPrice({ vendor: 'fal', vendorModelId: path, tierKey: 'default', body: { prompt: 'x' } })
 assert.equal(quoted.holdCredits, direct?.priceCredits)
 assert.equal(quoted.holdCredits, 200, 'ceil(0.10 × 2 × 1000)')
 assert.equal(quoted.chosen.costSource, 'manual')
@@ -65,6 +72,7 @@ for (const [costUsd, credits] of [
     vendorModelId: path,
     tierKey: 'default',
     live: { costUsd, listUsd: costUsd },
+    body: { prompt: 'x' },
   })
   assert.equal(live?.priceCredits, credits, `live $${costUsd}`)
   assert.equal(live?.costSource, 'live')
@@ -100,16 +108,14 @@ async function seedSubmitted(tag: string) {
     quote: mediaQuoteSnapshot(quoted).media,
     payload: { endpoint: path },
   })
-  await settleFalJob({ requestId: holdId, ok: true })
-  const won = await claimMediaJobFinalizing(holdId)
-  assert.ok(won)
-  await finishMediaJob(won!, true, 'webhook')
+  await settleFalJob({ requestId: holdId, ok: true, payload: { images: [{ url: 'https://vendor.test/made.png' }] } })
+  assert.equal((await mediaRow(holdId)).state, 'completed', 'the settle saves the file and closes the media job itself')
   return { uid, holdId, runId: `run-${holdId}` }
 }
 
 async function mediaRow(id: string) {
   const [m] = await sql`
-    select state, settle_state, settled_price_credits, quoted_price_credits, settings_row_id,
+    select state, settle_state, settled_price_credits, quoted_price_credits, settings_row_id, absorbed_credits, absorbed_usd, absorbed_reason,
            (select count(*)::int from public.media_settlements s where s.job_id = ${id}) as settlements
     from public.media_jobs where id = ${id}
   `
@@ -130,7 +136,7 @@ async function mediaRow(id: string) {
 
   // 0.07 × 2 × 1000 is 140.00000000000003 in floats; SQL numeric gives 140.
   const inputs = await mediaCaptureInputs(holdId, 0.07)
-  assert.deepEqual(inputs, { formulaCredits: 140, floorCredits: 70, honoured: false })
+  assert.deepEqual(inputs, { formulaCredits: 140, floorCredits: 70, honoured: false, quotedUsd: 0.1 })
   const outcome = mediaCaptureOutcome({ ...inputs!, holdCredits: 200 })
   assert.deepEqual(outcome, { finalCredits: 140, kind: 'capture' })
   const result = await captureCreditsOn({ requestId: holdId, falUsd: 0.07, falCredits: outcome.finalCredits })
@@ -164,6 +170,18 @@ async function mediaRow(id: string) {
     finalCredits: 200,
     kind: 'absorbed_cost_overage',
   })
+}
+
+// --- A capture overage adds to an absorbed amount recorded earlier (e.g. a stray bill), once even when the capture re-runs. ---
+{
+  const { holdId, runId } = await seedSubmitted('d')
+  await sql`update public.media_jobs set absorbed_credits = 50, absorbed_usd = 0.02, absorbed_reason = 'stray_vendor_bill' where id = ${holdId}`
+  const overage = { credits: 30, usd: 0.01, reason: 'absorbed_cost_overage' }
+  for (let i = 0; i < 2; i++) await finalizeMediaCapture({ jobId: holdId, runId, credits: 200, costUsd: 0.5, kind: 'absorbed_cost_overage', absorbed: overage })
+  const row = await mediaRow(holdId)
+  assert.equal(row.absorbed_credits, 80, 'earlier amount kept, overage added once')
+  assert.equal(Number(row.absorbed_usd).toFixed(2), '0.03')
+  assert.equal(row.absorbed_reason, 'stray_vendor_bill')
 }
 
 console.log('mediaSettle.ledgercheck: ok')

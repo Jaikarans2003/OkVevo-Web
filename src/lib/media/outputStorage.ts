@@ -23,7 +23,7 @@ export async function copyVendorOutputToStorage(opts: {
   runId: string
   sourceUrl: string
   index?: number
-}): Promise<{ path: string; signedUrl: string; expiresAt: string }> {
+}): Promise<{ path: string; signedUrl: string; expiresAt: string; bytes: number }> {
   const res = await fetch(opts.sourceUrl, {
     signal: AbortSignal.timeout(120_000),
     cache: 'no-store',
@@ -50,46 +50,60 @@ export async function copyVendorOutputToStorage(opts: {
       },
     },
   })
+  const [meta] = await file.getMetadata()
+  if (buf.length === 0 || Number(meta.size) !== buf.length) {
+    throw new Error(`media output saved ${meta.size} of ${buf.length} bytes`)
+  }
 
+  return { path, ...(await signMediaOutput(path)), bytes: buf.length }
+}
+
+/** A fresh 15-min read link for a saved output. */
+export async function signMediaOutput(path: string): Promise<{ signedUrl: string; expiresAt: string }> {
+  const { getAdminBucket } = await import('@/lib/firebase-admin')
   const expires = Date.now() + MEDIA_SIGNED_URL_TTL_MS
-  const [signedUrl] = await file.getSignedUrl({
+  const [signedUrl] = await getAdminBucket().file(path).getSignedUrl({
     version: 'v4',
     action: 'read',
     expires,
   })
-  return { path, signedUrl, expiresAt: new Date(expires).toISOString() }
+  return { signedUrl, expiresAt: new Date(expires).toISOString() }
 }
 
-/** Collect image/video URLs from a Fal/HF completion payload. */
+/** Keys that hold the result file(s). Each value is a URL, `{ url }`, or a list of either. */
+const OUTPUT_KEYS = ['images', 'image', 'videos', 'video', 'video_url', 'audio', 'output', 'outputs']
+/** Keys that are never results: inputs, previews, frames, queue links and our own saved copies. */
+const NOT_RESULT = /input|preview|thumb|frame|mask|reference|source|prompt|request|status_url|response_url|cancel_url|^image_urls?$|okvevo_/i
+
+const isUrl = (u: unknown): u is string => typeof u === 'string' && /^https?:\/\//i.test(u)
+
+function urlsOf(v: unknown): string[] {
+  if (isUrl(v)) return [v]
+  if (Array.isArray(v)) return v.flatMap((x) => (Array.isArray(x) ? [] : urlsOf(x)))
+  if (v && typeof v === 'object') return isUrl((v as { url?: unknown }).url) ? [(v as { url: string }).url] : []
+  return []
+}
+
+/** Collect the result image/video URLs from a Fal/HF completion payload. */
 export function extractOutputUrls(payload: unknown): string[] {
-  if (!payload || typeof payload !== 'object') return []
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return []
   const p = payload as Record<string, unknown>
-  const urls: string[] = []
+  return [...new Set(OUTPUT_KEYS.flatMap((k) => urlsOf(p[k])))]
+}
 
-  const push = (u: unknown) => {
-    if (typeof u === 'string' && /^https?:\/\//i.test(u)) urls.push(u)
-  }
-
-  if (Array.isArray(p.images)) {
-    for (const img of p.images) {
-      if (img && typeof img === 'object') push((img as { url?: string }).url)
-      else push(img)
+/** Links anywhere else in the payload (outside known results and known non-results). */
+export function unknownOutputUrls(payload: unknown): string[] {
+  const known = new Set(extractOutputUrls(payload))
+  const found: string[] = []
+  const walk = (v: unknown, depth: number) => {
+    if (isUrl(v)) {
+      if (!known.has(v)) found.push(v)
+    } else if (v && typeof v === 'object' && depth < 5) {
+      for (const [k, x] of Array.isArray(v) ? v.map((x) => ['', x] as const) : Object.entries(v)) {
+        if (!NOT_RESULT.test(k)) walk(x, depth + 1)
+      }
     }
   }
-  if (Array.isArray(p.video)) {
-    for (const v of p.video) {
-      if (v && typeof v === 'object') push((v as { url?: string }).url)
-      else push(v)
-    }
-  }
-  if (p.video && typeof p.video === 'object') push((p.video as { url?: string }).url)
-  push(p.video_url)
-  push(p.image_url)
-  if (Array.isArray(p.output)) {
-    for (const o of p.output) {
-      if (o && typeof o === 'object') push((o as { url?: string }).url)
-      else push(o)
-    }
-  }
-  return [...new Set(urls)]
+  walk(payload, 0)
+  return [...new Set(found)]
 }

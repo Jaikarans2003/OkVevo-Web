@@ -3,6 +3,8 @@
  * Live Fal pricing is the only meter source — see meterRawUsd in handleQueue.
  */
 
+import type { Vendor } from '@/lib/media/vendors'
+
 export const MAX_JOB_CREDITS = 70_000
 export const QUOTE_TTL_MS = 15 * 60 * 1000
 
@@ -35,7 +37,7 @@ export const EMPTY_MEDIA: MediaContext = { videos: [], audios: [], images: [] }
 /** Media route quote fields carried from submit to media_jobs and capture. */
 export type MediaQuoteSnapshot = {
   modelId: string
-  vendor: 'fal' | 'higgsfield'
+  vendor: Vendor
   tierKey: string
   vendorCostUsd: number
   costSource: string

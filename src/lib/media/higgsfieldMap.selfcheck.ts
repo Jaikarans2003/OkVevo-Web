@@ -5,8 +5,9 @@
  */
 import assert from 'node:assert/strict'
 
-import { canonicalId, isWorkflow, modesFor, propertyFromDetail } from '../../../scripts/build-higgsfield-map'
-import { higgsfieldReferenceBody, loadHiggsfieldMap } from './higgsfieldMap'
+import { canonicalId, isWorkflow, modesFor, probeRequired, propertyFromDetail } from '../../../scripts/build-higgsfield-map'
+import { listedRequest } from './canonical'
+import { findHiggsfieldEntry, higgsfieldReferenceBody, higgsfieldRouteSchema, loadHiggsfieldMap } from './higgsfieldMap'
 
 const map = loadHiggsfieldMap()
 const byId = new Map(map.map((e) => [e.mcp_id, e]))
@@ -79,5 +80,21 @@ assert.equal(
   null,
   'unsampleable required field'
 )
+
+// Undocumented endpoint that needs "any one of" its media inputs (minimax H3 image-to-video).
+const anyOf = await probeRequired('minimax/h3-lite/image-to-video', async (body) =>
+  !('prompt' in body)
+    ? { status: 400, json: { detail: "'prompt' is a required property" } }
+    : 'image_url' in body
+      ? { status: 200, json: { type: 'estimate', usd: '0.1' } }
+      : { status: 400, json: { detail: ": {'prompt': 'a red square'} is not valid under any of the given schemas" } }
+)
+assert.deepEqual(anyOf, { required: ['prompt', 'image_url'], rejected: null })
+
+for (const path of ['minimax/h3-lite/image-to-video', 'minimax/h3-highspeed/image-to-video']) {
+  const route = higgsfieldRouteSchema(findHiggsfieldEntry(path)!)!
+  const listed = listedRequest(route, 'video')
+  assert.ok('body' in listed && typeof listed.body.image_url === 'string', `${path} list price asks with a photo`)
+}
 
 console.log('higgsfieldMap.selfcheck: ok')

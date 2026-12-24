@@ -29,6 +29,13 @@ export function manualCostReport(rows: ManualCostRow[], nowMs: number) {
   }
 }
 
+/** Daily admin line listing every model hidden as needs_price. */
+export function needsPriceAlert(ids: string[]): string | null {
+  if (ids.length === 0) return null
+  const waits = ids.length === 1 ? 'model waits' : 'models wait'
+  return `${ids.length} ${waits} for an approved price (hidden as needs_price): ${ids.join(', ')}.`
+}
+
 export function driftExceedsThreshold(
   ledgerUsd: number,
   falUsageUsd: number,

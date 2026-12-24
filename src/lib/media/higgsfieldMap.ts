@@ -4,7 +4,7 @@
  * GET /models (output type, workflow flag) + published input schemas.
  */
 import higgsfieldMapJson from './higgsfield-map.json'
-import { liveRouteCost, REFERENCE_SECONDS, type LiveCost } from './mediaPrice'
+import { REFERENCE_SECONDS } from './mediaPrice'
 
 export type HiggsfieldJsonSchema = {
   required?: string[]
@@ -25,6 +25,30 @@ export type HiggsfieldMapEntry = {
   schema_source: 'docs' | 'estimate_probe' | null
   hidden_reason?: string | null
   verified_at: string | null
+}
+
+/** Types every docs-sourced entry agrees on for fields that estimate_probe schemas require but omit. Limits differ per model, so none are filled in. */
+const DOCS_FIELD_TYPES: Record<string, { type: string; items?: { type: string } }> = {
+  prompt: { type: 'string' },
+  image_url: { type: 'string' },
+  video_url: { type: 'string' },
+  image_urls: { type: 'array', items: { type: 'string' } },
+}
+
+/** Route row → vendor_input_schema (mapping fields + the JSON schema). Null when the entry has no schema. */
+export function higgsfieldRouteSchema(entry: Pick<HiggsfieldMapEntry, 'input_schema'>) {
+  const s = entry.input_schema
+  if (!s) return null
+  const props = { ...s.properties }
+  for (const f of s.required ?? []) if (!props[f] && DOCS_FIELD_TYPES[f]) props[f] = DOCS_FIELD_TYPES[f]
+  const names = new Set([...Object.keys(props), ...(s.required ?? [])])
+  return {
+    fields: Object.fromEntries(
+      [...names].map((f) => [f, props[f]?.type === 'array' || (!props[f] && f.endsWith('s')) ? 'array' : 'scalar'])
+    ) as Record<string, 'array' | 'scalar'>,
+    required: s.required ?? [],
+    json_schema: { ...s, properties: props } as Record<string, unknown>,
+  }
 }
 
 export function loadHiggsfieldMap(): HiggsfieldMapEntry[] {
@@ -48,6 +72,30 @@ function sampleFor(field: string, isArray: boolean): unknown {
   return isArray ? [SAMPLE_MEDIA[kind]] : SAMPLE_MEDIA[kind]
 }
 
+function firstEnum(node: unknown): unknown {
+  const n = (node ?? {}) as { enum?: unknown[]; allOf?: unknown[]; anyOf?: unknown[]; oneOf?: unknown[] }
+  if (n.enum?.length) return n.enum[0]
+  for (const child of [...(n.allOf ?? []), ...(n.anyOf ?? []), ...(n.oneOf ?? [])]) {
+    const v = firstEnum(child)
+    if (v !== undefined) return v
+  }
+  return undefined
+}
+
+/** Required inputs an estimate needs: sample files for URL fields, the default or first enum value. Null when one has no sample. */
+export function fillRequired(body: Record<string, unknown>, schema: HiggsfieldJsonSchema | null | undefined): Record<string, unknown> | null {
+  const props = schema?.properties ?? {}
+  const out = { ...body }
+  for (const field of schema?.required ?? []) {
+    if (field in out) continue
+    const p = props[field]
+    const value = p?.default ?? firstEnum(p) ?? sampleFor(field, p?.type === 'array' || field.endsWith('s'))
+    if (value === undefined || value === null) return null
+    out[field] = value
+  }
+  return out
+}
+
 /**
  * Body for one reference job (1 image, or 5 s of video) plus the factor that
  * turns its estimate into the reference cost. Null when the endpoint cannot
@@ -59,14 +107,9 @@ export function higgsfieldReferenceBody(
 ): { body: Record<string, unknown>; toReference: number } | null {
   const props = entry.input_schema?.properties ?? {}
   const required = entry.input_schema?.required ?? ['prompt']
-  const body: Record<string, unknown> = {}
-  if ('prompt' in props || required.includes('prompt') || !entry.input_schema) body.prompt = 'a red square'
-  for (const field of required) {
-    if (field in body) continue
-    const value = sampleFor(field, props[field]?.type === 'array' || field.endsWith('s'))
-    if (value === undefined) return null
-    body[field] = value
-  }
+  const prompt = 'prompt' in props || required.includes('prompt') || !entry.input_schema ? { prompt: 'a red square' } : {}
+  const body = fillRequired(prompt, { ...entry.input_schema, required })
+  if (!body) return null
   let toReference = 1
   if (entry.type === 'video') {
     const d = props.duration
@@ -86,13 +129,4 @@ export function higgsfieldReferenceBody(
     body.batch_size = 1
   }
   return { body, toReference }
-}
-
-/** Live reference-job cost from /estimate; null when it returns a price description, not usd. */
-export async function higgsfieldReferenceCost(entry: HiggsfieldMapEntry): Promise<LiveCost | null> {
-  const ref = entry.rest_model_path && !entry.hidden_reason ? higgsfieldReferenceBody(entry) : null
-  if (!ref) return null
-  const live = await liveRouteCost('higgsfield', entry.rest_model_path!, ref.body)
-  if (!live) return null
-  return { costUsd: live.costUsd * ref.toReference, listUsd: live.listUsd * ref.toReference }
 }

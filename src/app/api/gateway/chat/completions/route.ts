@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto';
+
 import { NextRequest, NextResponse } from 'next/server';
 
 import { env } from '@/config/env';
+import { sql } from '@/lib/db/client';
+import { updateJob } from '@/lib/db/wallet';
 import { auth } from '@/lib/firebase-admin';
 import { gatewayIdToken } from '@/lib/gateway/auth';
 import { acceptedRequestedModel } from '@/lib/gateway/modelCatalog';
@@ -11,6 +15,7 @@ import {
   PlanConcurrencyError,
   PlanNotActiveError,
   releaseCredits,
+  releaseResentReplies,
   reserveCredits,
   settleCompletedChat,
 } from '@/lib/gateway/debit';
@@ -45,6 +50,9 @@ const OPENROUTER_CHAT = 'https://openrouter.ai/api/v1/chat/completions';
 const PROMPT_PAD_TOKENS = 4096;
 const DEFAULT_MAX_TOKENS = 4096;
 const MAX_TOKENS_CLAMP = 8192;
+/** Below this a lowered reply is too short to be useful: refuse with the Section E 402 instead. */
+const RELEASED_POLL_MS = 2_000;
+const MIN_REPLY_TOKENS = 256;
 
 function openaiError(status: number, message: string, type: string, code: string) {
   return NextResponse.json({ error: { message, type, code } }, { status });
@@ -97,6 +105,18 @@ function estimateChatCredits(opts: {
     promptPerToken: opts.promptPerToken,
     completionPerToken: opts.completionPerToken,
   }).credits;
+}
+
+/** Largest reply length (≤ maxTokens) whose hold fits `available` credits. */
+function affordableMaxTokens(rates: { promptPerToken: number; completionPerToken: number }, maxTokens: number, available: number): number {
+  let lo = 0;
+  let hi = maxTokens;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (estimateChatCredits({ ...rates, maxTokens: mid }) <= available) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
 }
 
 export async function POST(request: NextRequest) {
@@ -155,12 +175,17 @@ export async function POST(request: NextRequest) {
     return openaiError(404, 'model not found', 'invalid_request_error', 'model_not_found');
   }
 
-  const estimated = estimateChatCredits({
+  const maxTokens = completionBudget(parsed);
+  let estimated = estimateChatCredits({
     promptPerToken: rates.promptPerToken,
     completionPerToken: rates.completionPerToken,
-    maxTokens: completionBudget(parsed),
+    maxTokens,
   });
   const requestId = crypto.randomUUID();
+  // A resend is the exact same streaming request (model, limits, messages); stream_options don't count.
+  // Only streaming replies are released by a resend: they stop once released, a non-streaming one can't.
+  const { stream_options: _streamOptions, ...sameRequest } = parsed as Record<string, unknown>;
+  const requestHash = stream ? createHash('sha256').update(JSON.stringify(sameRequest)).digest('hex') : undefined;
 
   // Router aliases must always reserve (positive ceiling rates). Free catalog
   // models still skip when estimated === 0.
@@ -170,23 +195,37 @@ export async function POST(request: NextRequest) {
       // Defensive: alias path should never produce 0 with hasPositiveRates.
       return openaiError(502, 'upstream unavailable', 'server_error', 'internal_error');
     }
-    try {
-      await reserveCredits({
+    const reserve = (estimatedCredits: number) =>
+      reserveCredits({
         uid,
         requestId,
         provider: 'openrouter',
-        estimatedCredits: estimated,
+        estimatedCredits,
         extra: {
           model,
           requestedModel:
             acceptedRequestedModel(request.headers.get('x-okvevo-requested-model'), model) ??
             model,
+          requestHash,
         },
         orgPublicId,
         endCustomerRef,
         email,
         emailVerified,
       });
+    try {
+      try {
+        await reserve(estimated);
+      } catch (err) {
+        // Available credits below the hold (out, or partly held by running jobs): lower this call's max_tokens to fit.
+        const available =
+          err instanceof InsufficientCreditsError || err instanceof InFlightBudgetError ? (err.shortfall?.available ?? 0) : 0;
+        const lowered = available > 0 ? affordableMaxTokens(rates, maxTokens, available) : 0;
+        if (lowered < MIN_REPLY_TOKENS) throw err;
+        estimated = estimateChatCredits({ ...rates, maxTokens: lowered });
+        rawBody = JSON.stringify({ ...(parsed as object), max_tokens: lowered, max_completion_tokens: undefined });
+        await reserve(estimated);
+      }
     } catch (err) {
       if (err instanceof OrgAccessDeniedError) {
         return openaiError(403, err.code, err.code, err.code);
@@ -195,10 +234,11 @@ export async function POST(request: NextRequest) {
         return openaiError(403, 'plan not active', 'plan_not_active', 'plan_not_active');
       }
       if (err instanceof PlanConcurrencyError) return planConcurrencyResponse();
-      if (err instanceof InFlightBudgetError) return inFlightBudgetResponse();
-      if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse();
+      if (err instanceof InFlightBudgetError) return inFlightBudgetResponse(undefined, err.shortfall?.message);
+      if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
       throw err;
     }
+    if (requestHash) await releaseResentReplies(uid, requestId, requestHash);
   }
 
   let upstream: Response;
@@ -247,9 +287,20 @@ export async function POST(request: NextRequest) {
   const decoder = new TextDecoder();
   const reader = upstream.body.getReader();
   const upstreamOk = upstream.ok;
+  let savedGenerationId = false;
 
   const out = new ReadableStream<Uint8Array>({
     async start(controller) {
+      // ponytail: one status read every 2 s per streaming reply; a resend may release this hold, and then the reply stops (at most ~2 s more is free).
+      const released = mustMeter
+        ? setInterval(() => {
+            void sql<{ status: string }[]>`select status from gateway_jobs where id = ${requestId}`
+              .then(([job]) => {
+                if (job && job.status !== 'reserved') void reader.cancel();
+              })
+              .catch((e) => console.error('gateway: release check failed', e));
+          }, RELEASED_POLL_MS)
+        : undefined;
       try {
         for (;;) {
           const { done, value } = await reader.read();
@@ -257,6 +308,11 @@ export async function POST(request: NextRequest) {
           if (value) {
             controller.enqueue(value);
             feedSseBytes(scan, carry, value, decoder);
+            if (mustMeter && scan.id && !savedGenerationId) {
+              savedGenerationId = true;
+              // Only needed if the reply stops; a failed write must not cut the reply.
+              await updateJob(sql, requestId, { generationId: scan.id }).catch((e) => console.error('gateway: generation id not saved', e));
+            }
           }
         }
         finishSse(scan, carry);
@@ -269,6 +325,7 @@ export async function POST(request: NextRequest) {
           await settleCompletedChat({ uid, requestId, model, scan, upstreamOk });
         }
       } finally {
+        clearInterval(released);
         try {
           controller.close();
         } catch {
