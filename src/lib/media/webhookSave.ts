@@ -65,6 +65,7 @@ async function absorbUnclearSubmit(a: AttemptRow): Promise<void> {
     const [hit] = await tx`
       update public.media_job_attempts set billed_usd = ${q.vendorCostUsd}
        where hold_id = ${a.hold_id} and attempt_n = ${a.attempt_n} and billed_usd is null
+         and failure_reason is distinct from 'user_cancel'
       returning 1
     `
     if (!hit) return false

@@ -320,6 +320,9 @@ async function start(modelId: string, name: string, submit?: SubmitResult | Subm
   assert.equal(await debits(holdId), 0)
   assert.equal(await wallet(uid), 5000)
   assert.ok(await alerted('media-stuck-released', holdId))
+  const [a] = await listMediaAttempts(holdId)
+  await saveWebhookResult({ vendor: 'higgsfield', attemptKey: a!.idempotency_key, requestId: hfId, state: 'success', result: video })
+  assert.equal((await state(holdId)).absorbed_credits, 1000, 'a late success after the give-up is not absorbed twice')
   await ledgerClean('higgsfield stop unconfirmed')
 }
 
