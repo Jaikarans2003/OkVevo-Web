@@ -364,18 +364,23 @@ export type GatewayJobFields = {
 export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
 /** How long a stopped chat reply keeps its hold before its OpenRouter generation record is read. */
 export const STOPPED_BILL_WAIT_MS = 2 * 60 * 1000;
+const RESEND_MIN_AGE_MS = 30 * 1000;
 
 /**
  * The app resent the same messages (a stop, a dropped or silently dead connection):
  * that is the same answer, so the earlier reply's hold is released (OkVevo absorbs
  * that part) and only the resent reply is charged. A released hold never settles,
  * so an earlier reply still running on the server is not charged when it finishes.
+ * A still-running reply counts only once it is RESEND_MIN_AGE_MS old: a real retry,
+ * not parallel copies fired together.
  */
 export async function releaseResentReplies(uid: string, requestId: string, requestHash: string): Promise<void> {
   const rows = await sql<{ id: string }[]>`
     select id from gateway_jobs
      where user_id = ${uid} and provider = 'openrouter' and status = 'reserved'
        and request_hash = ${requestHash} and id <> ${requestId}
+       and (created_at <= ${new Date(Date.now() - RESEND_MIN_AGE_MS)}
+            or (generation_id is not null and hold_expires_at <= ${new Date(Date.now() + STOPPED_BILL_WAIT_MS)}))
   `;
   for (const r of rows) await releaseCredits(r.id, { from: ['reserved'], patch: { releaseReason: 'resent' } });
 }

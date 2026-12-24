@@ -189,12 +189,28 @@ upstream = {
 const sent = sentBodies.length
 const first = chat(r3)
 while (sentBodies.length === sent) await new Promise((r) => setTimeout(r, 10))
+await sql`update gateway_jobs set created_at = now() - interval '1 minute' where user_id = ${r3}`
 upstream = { chunks: reply(`gen-again-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
 assert.equal((await chat(r3)).status, 200)
 finishFirst()
 await first
 assert.deepEqual(await debits(r3), [8], 'only the resent reply is charged')
 assert.equal(await balance(r3), 10_000 - 8)
+// Same messages fired straight after with other settings is not a resend: both are charged.
+const r4 = await user(10_000)
+let finishBig!: () => void
+upstream = {
+  chunks: reply(`gen-big-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.006 }),
+  until: new Promise<void>((done) => (finishBig = done)),
+}
+const sent4 = sentBodies.length
+const big = chat(r4, { max_tokens: 4000 })
+while (sentBodies.length === sent4) await new Promise((r) => setTimeout(r, 10))
+upstream = { chunks: reply(`gen-small-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
+assert.equal((await chat(r4, { max_tokens: 256 })).status, 200)
+finishBig()
+await big
+assert.deepEqual((await debits(r4)).sort((x, y) => x - y), [8, 12], 'the first reply is still charged')
 // A different message after a stop is not a resend: the stopped part is still charged.
 const r2 = await user(10_000)
 const genStop = `gen-stop-${stamp}`

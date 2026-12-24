@@ -181,9 +181,9 @@ export async function POST(request: NextRequest) {
     maxTokens,
   });
   const requestId = crypto.randomUUID();
-  const requestHash = createHash('sha256')
-    .update(JSON.stringify((parsed as { messages?: unknown }).messages ?? null))
-    .digest('hex');
+  // A resend is the exact same request (model, limits, messages); streaming options don't count.
+  const { stream: _stream, stream_options: _streamOptions, ...sameRequest } = parsed as Record<string, unknown>;
+  const requestHash = createHash('sha256').update(JSON.stringify(sameRequest)).digest('hex');
 
   // Router aliases must always reserve (positive ceiling rates). Free catalog
   // models still skip when estimated === 0.
