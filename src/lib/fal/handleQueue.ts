@@ -67,7 +67,7 @@ import {
   resolveUploadRefs,
 } from '@/lib/fal/mediaResolve';
 import { persistSoulCharacter, soulCharacterDenied } from '@/lib/media/soulCharacters';
-import { isMediaErrorCode, mediaErrorBody, mediaErrorMessage, type MediaErrorCode } from '@/lib/media/errors';
+import { isMediaErrorCode, mediaErrorBody, mediaErrorMessage, mediaErrorResponse, type MediaErrorCode } from '@/lib/media/errors';
 import { vendorOfSnapshot, vendors, type Vendor } from '@/lib/media/vendors';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
 import { parseFalQueuePath } from '@/lib/fal/queuePath';
@@ -1203,7 +1203,16 @@ async function handleSubmit(
       return jsonError(403, 'plan not active');
     }
     if (err instanceof InsufficientCreditsError) {
-      return jsonError(402, 'insufficient credits');
+      const s = err.shortfall;
+      if (!s) return jsonError(402, 'insufficient credits');
+      const code = s.kind === 'refund_pending' || s.kind === 'credits_held' ? s.kind : 'insufficient_credits';
+      return mediaErrorResponse(code, {
+        message: s.message,
+        credits_needed: s.needed,
+        credits_available: s.available,
+        credits_held: s.held,
+        credits_refunding: s.refund,
+      });
     }
     if (err instanceof IdempotencyConflictError) {
       return jsonError(409, 'idempotency conflict');

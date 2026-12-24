@@ -25,6 +25,7 @@ const {
   updateBillingById,
 } = await import('@/lib/db/wallet')
 const {
+  InFlightBudgetError,
   InsufficientCreditsError,
   OrgAccessDeniedError,
   reconcileCredits,
@@ -288,10 +289,13 @@ async function joinByCode(orgId: string, userId: string) {
   }
 
   // At the floor, one more credit is denied (available = sponsored - floor = 0).
+  // The open 1,015 hold would cover it once released, so the reply is Section E "reserved" (429), not 402.
   const beyond = nextRequestId('c2')
   await assert.rejects(
     () => reserve(owner, child.orgPublicId, 1, beyond),
-    (err: unknown) => err instanceof InsufficientCreditsError
+    (err: unknown) =>
+      err instanceof InFlightBudgetError &&
+      err.shortfall?.message === '1,015 credits are reserved for generations still running. Please try again shortly.'
   )
   assert.equal(await countJobs(beyond), 0)
   assert.equal(await countLedgerByRequest(beyond), 0)

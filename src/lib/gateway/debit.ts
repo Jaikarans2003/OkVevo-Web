@@ -38,11 +38,12 @@ import { captureCreditsOn } from '@/lib/gateway/captureCredits';
 import type { MediaQuoteSnapshot } from '@/lib/fal/priceGate';
 import { insertMediaJobQueued } from '@/lib/media/jobs';
 import { nextAllocationGrantedTotal, nextTopUpPurchasedTotal } from '@/types/credits';
-import { clampDebitAmount, creditsFromTokens, hasPositiveRates, isRouterAliasModel, lookupModelRates, settleBillModel } from '@/lib/gateway/pricing';
+import { clampDebitAmount, creditsFromTokens, creditsFromUsd, hasPositiveRates, isRouterAliasModel, lookupModelRates, settleBillModel } from '@/lib/gateway/pricing';
 import {
   chatConcurrencyBlocked,
-  denialForFailedReserve,
+  creditShortfall,
   summarizeOpenHolds,
+  type CreditShortfall,
 } from '@/lib/gateway/reserveDenial';
 import {
   applyReconcile,
@@ -156,7 +157,7 @@ export function jobFromSnap(data: Record<string, unknown> | undefined): JobRecor
 
 export class InsufficientCreditsError extends Error {
   readonly code = 'insufficient_quota' as const;
-  constructor() {
+  constructor(readonly shortfall?: CreditShortfall) {
     super('insufficient credits');
     this.name = 'InsufficientCreditsError';
   }
@@ -172,7 +173,7 @@ export class PlanNotActiveError extends Error {
 
 export class InFlightBudgetError extends Error {
   readonly code = 'in_flight_budget_exhausted' as const;
-  constructor() {
+  constructor(readonly shortfall?: CreditShortfall) {
     super('in flight budget exhausted');
     this.name = 'InFlightBudgetError';
   }
@@ -319,6 +320,8 @@ export function writeSpendRelease(tx: TxSql, spend: SpendReleaseRead | null): vo
 
 export type GatewayJobFields = {
   uid: string;
+  /** OpenRouter generation id from the first reply chunk (chat). */
+  generationId?: string;
   provider: GatewayProvider;
   estimatedCredits: number;
   status: JobRecord['status'];
@@ -357,24 +360,60 @@ export type GatewayJobFields = {
 
 /** Chat/Tavily reserved-hold TTL (plan: > chat maxDuration 800s). Fal uses its own sweeps. */
 export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
+/** How long a stopped chat reply keeps its hold before its OpenRouter generation record is read. */
+export const STOPPED_BILL_WAIT_MS = 2 * 60 * 1000;
 
-/** Read-only: would a hold of `credits` fit the paying wallet now? Same bucket rule as reserveCredits; no lock, no write. */
-export async function canAffordCredits(opts: {
+/**
+ * Section E amounts for the paying wallet: what it has now, what running jobs
+ * hold, and what is on its way back (unconfirmed submits waiting for release).
+ */
+async function walletShortfall(
+  db: DbHandle,
+  billingAccountId: string,
+  balances: ReturnType<typeof readBalances>,
+  creditLimit: number,
+  needed: number
+): Promise<CreditShortfall> {
+  const rows = await db<{ id: string; status: string; held: number }[]>`
+    select id, status,
+           coalesce(nullif(coalesce(held_allocation, 0) + coalesce(held_top_up, 0) + coalesce(held_sponsored, 0), 0),
+                    estimated_credits, 0)::int as held
+      from gateway_jobs
+     where billing_account_id = ${billingAccountId} and status in ${db(Array.from(RELEASABLE))}
+     order by created_at
+  `;
+  const unknown = rows.filter((r) => r.status === 'unknown');
+  return creditShortfall({
+    needed,
+    available: balances.allocationBalance + balances.topUpBalance + (balances.sponsoredBalance ?? 0) + creditLimit,
+    held: rows.filter((r) => r.status !== 'unknown').reduce((a, r) => a + r.held, 0),
+    refund: unknown.reduce((a, r) => a + r.held, 0),
+    reference: unknown[0]?.id,
+  });
+}
+
+/**
+ * Read-only: would a hold of `credits` fit the paying wallet now? Same bucket rule
+ * as reserveCredits; no lock, no write. Null = it fits; otherwise the Section E reason.
+ */
+export async function creditShortfallFor(opts: {
   uid: string;
   credits: number;
   orgPublicId?: string | null;
   endCustomerRef?: string | null;
-}): Promise<boolean> {
+}): Promise<CreditShortfall | null> {
   const paying = await resolvePayingWallet(sql, {
     userId: opts.uid,
     orgPublicId: opts.orgPublicId,
     endCustomerRef: opts.endCustomerRef,
   });
-  if (!paying.ok) return false;
+  if (!paying.ok) return creditShortfall({ needed: opts.credits, available: 0, held: 0, refund: 0 });
   const billing = await getBillingById(sql, paying.billingAccountId);
-  if (!billing) return false;
+  if (!billing) return creditShortfall({ needed: opts.credits, available: 0, held: 0, refund: 0 });
   const creditLimit = await computeCreditLimit(sql, billing.id);
-  return applyReserve(readBalances(billing), undefined, opts.credits, opts.uid, 'fal', creditLimit).ok;
+  const balances = readBalances(billing);
+  if (applyReserve(balances, undefined, opts.credits, opts.uid, 'fal', creditLimit).ok) return null;
+  return walletShortfall(sql, billing.id, balances, creditLimit, opts.credits);
 }
 
 /**
@@ -431,21 +470,11 @@ export async function reserveCredits(opts: {
     );
     if (!result.ok) {
       if (result.reason === 'duplicate') return;
-      if (
-        holds &&
-        denialForFailedReserve({
-          spendable:
-            balances.allocationBalance +
-            balances.topUpBalance +
-            (balances.sponsoredBalance ?? 0) +
-            creditLimit,
-          estimated: estimatedCredits,
-          inFlightHeld: holds.held,
-        }) === 'in_flight_budget_exhausted'
-      ) {
-        throw new InFlightBudgetError();
+      const shortfall = await walletShortfall(tx, billing.id, balances, creditLimit, estimatedCredits);
+      if (shortfall.kind === 'refund_pending' || shortfall.kind === 'credits_held') {
+        throw new InFlightBudgetError(shortfall);
       }
-      throw new InsufficientCreditsError();
+      throw new InsufficientCreditsError(shortfall);
     }
     await applySpendHold(tx, spend);
     await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
@@ -665,7 +694,9 @@ export async function reserveFalRun(opts: {
     );
     if (!result.ok) {
       if (result.reason === 'duplicate') throw new IdempotencyConflictError();
-      throw new InsufficientCreditsError();
+      throw new InsufficientCreditsError(
+        await walletShortfall(tx, billing.id, readBalances(billing), creditLimit, opts.estimatedCredits)
+      );
     }
     await applySpendHold(tx, spend);
     await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
@@ -1385,11 +1416,32 @@ export async function settleCompletedChat(opts: {
     }
     const { promptTokens, completionTokens } = tokenCounts(scan.usage);
     if (promptTokens === 0 && completionTokens === 0) {
+      if (scan.id) {
+        // Stopped mid-reply: OpenRouter still bills what it generated. The hold stays until
+        // releaseExpiredHolds reads the generation record (a few minutes behind).
+        await updateJob(sql, requestId, { generationId: scan.id, holdExpiresAt: new Date(Date.now() + STOPPED_BILL_WAIT_MS) });
+        return;
+      }
       await releaseCredits(requestId);
       return;
     }
 
     const billModel = settleBillModel(model, scan.model);
+    const billedUsd = Number(scan.usage?.cost);
+    if (billedUsd > 0) {
+      const billed = creditsFromUsd(billedUsd);
+      await reconcileCredits({
+        requestId,
+        actualCredits: billed.credits,
+        provider: 'openrouter',
+        model: billModel ?? model,
+        promptTokens,
+        completionTokens,
+        costUsd: billed.costUsd,
+        priceUsd: billed.rawUsd,
+      });
+      return;
+    }
     const rates = billModel ? await lookupModelRates(billModel) : null;
     if (billModel && hasPositiveRates(rates)) {
       const billed = creditsFromTokens({

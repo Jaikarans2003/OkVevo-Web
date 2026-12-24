@@ -94,8 +94,8 @@ export async function handleTavily(
     if (err instanceof PlanNotActiveError) {
       return jsonError(403, 'plan not active');
     }
-    if (err instanceof InFlightBudgetError) return inFlightBudgetResponse();
-    if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse();
+    if (err instanceof InFlightBudgetError) return inFlightBudgetResponse(undefined, err.shortfall?.message);
+    if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
     throw err;
   }
 

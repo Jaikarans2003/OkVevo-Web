@@ -1,0 +1,190 @@
+/**
+ * W4 chat money: charge what OpenRouter billed (usage.cost), a stopped reply is
+ * charged from OpenRouter's generation record (once), a small balance lowers
+ * max_tokens instead of refusing, and the Section E sentences with real amounts
+ * (429 + reset_at while credits are only held or refunding; 402 when really gone).
+ * Mocked OpenRouter and sign-in; local Supabase.
+ * Run: npx tsx src/lib/gateway/chatCost.ledgercheck.ts
+ */
+import assert from 'node:assert/strict'
+
+process.env.OKVEVO_ENV ??= 'local'
+process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+process.env.FIRESTORE_EMULATOR_HOST ??= 'localhost:0'
+process.env.OPENROUTER_API_KEY = 'ledgercheck-key'
+
+const { NextRequest } = await import('next/server')
+const { sql } = await import('@/lib/db/client')
+const { auth } = await import('@/lib/firebase-admin')
+const { ensureUserAndBilling, getBillingByUserId } = await import('@/lib/db/wallet')
+const { releaseCredits, reserveCredits, creditShortfallFor } = await import('@/lib/gateway/debit')
+const { releaseExpiredHolds } = await import('@/lib/gateway/releaseExpiredHolds')
+const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
+const chatRoute = await import('@/app/api/gateway/chat/completions/route')
+
+const stamp = Date.now().toString(16)
+const MODEL = `ledger/chat-${stamp}`
+// 1e-6 / 2e-6 USD per token: the hold (4,096 + 4,096 tokens) is 25 credits.
+const pricing = { prompt: '0.000001', completion: '0.000002' }
+
+type Upstream = { chunks: string[]; fail?: boolean }
+let upstream: Upstream = { chunks: [] }
+const sentBodies: Record<string, unknown>[] = []
+const generations: Record<string, unknown> = {}
+auth.verifyIdToken = (async (token: string) => ({ uid: token })) as typeof auth.verifyIdToken
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input instanceof Request ? input.url : input)
+  if (url.startsWith('https://openrouter.ai/api/v1/models')) {
+    return Response.json(url.endsWith('/models') ? { data: [{ id: MODEL, pricing }] } : { data: { pricing } })
+  }
+  if (url.startsWith('https://openrouter.ai/api/v1/generation?id=')) {
+    const id = decodeURIComponent(url.split('id=')[1]!)
+    return id in generations ? Response.json({ data: generations[id] }) : new Response('not found', { status: 404 })
+  }
+  if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+    sentBodies.push(JSON.parse(String(init?.body)))
+    const chunks = [...upstream.chunks]
+    const { fail } = upstream
+    const enc = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        const ch = chunks.shift()
+        if (ch !== undefined) c.enqueue(enc.encode(`data: ${ch}\n\n`))
+        else if (fail) c.error(new Error('client went away'))
+        else c.close()
+      },
+    })
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+  }
+  return new Response('not found', { status: 404 })
+}) as typeof fetch
+
+const users: string[] = []
+async function user(credits: number) {
+  const uid = `chatcost-${stamp}-${users.length}`
+  users.push(uid)
+  await ensureUserAndBilling(sql, uid, {
+    plan: 'max',
+    planStatus: 'active',
+    allocationBalance: credits,
+    topUpBalance: 0,
+    currentPeriodEnd: new Date(Date.now() + 30 * 864e5),
+  })
+  await sql`insert into public.credit_transactions (id, billing_account_id, user_id, type, bucket, amount, request_id)
+    values (${`grant-${uid}`}, ${(await getBillingByUserId(sql, uid))!.id}, ${uid}, 'grant', 'allocation', ${credits}, ${`grant-${uid}`})`
+  return uid
+}
+const balance = async (uid: string) => (await getBillingByUserId(sql, uid))!.allocationBalance
+const debits = async (uid: string) =>
+  (await sql<{ amount: number }[]>`select amount from public.credit_transactions where user_id = ${uid} and type = 'debit'`).map((r) => r.amount)
+
+async function chat(uid: string, extra: Record<string, unknown> = {}) {
+  const res = await chatRoute.POST(
+    new NextRequest('http://localhost/api/gateway/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${uid}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: MODEL, stream: true, messages: [{ role: 'user', content: 'hi' }], ...extra }),
+    })
+  )
+  const text = await res.text()
+  return { status: res.status, text, json: res.status === 200 ? null : (JSON.parse(text) as { error: { message: string; code: string; reset_at?: number } }) }
+}
+const reply = (gen: string, usage?: Record<string, unknown>) => [
+  JSON.stringify({ id: gen, model: MODEL, choices: [{ delta: { content: 'hello' } }] }),
+  ...(usage ? [JSON.stringify({ id: gen, model: MODEL, choices: [], usage })] : []),
+  '[DONE]',
+]
+
+// --- usage.cost is what we charge from (× markup), not token math ------------
+const a = await user(10_000)
+upstream = { chunks: reply(`gen-a-${stamp}`, { prompt_tokens: 100, completion_tokens: 50, cost: 0.004 }) }
+assert.equal((await chat(a)).status, 200)
+assert.deepEqual(await debits(a), [8], 'usage.cost 0.004 × 2 = 8 credits (token math would say 1)')
+upstream = { chunks: reply(`gen-a2-${stamp}`, { prompt_tokens: 100, completion_tokens: 50 }) }
+await chat(a)
+assert.deepEqual((await debits(a)).sort(), [1, 8], 'no cost field: token math as before')
+
+// --- a stopped reply is charged from the generation record, once -------------
+const b = await user(10_000)
+const genB = `gen-b-${stamp}`
+upstream = { chunks: reply(genB).slice(0, 1), fail: true }
+await chat(b)
+const [holdB] = await sql<{ status: string; generation_id: string }[]>`select status, generation_id from gateway_jobs where user_id = ${b}`
+assert.equal(holdB!.status, 'reserved', 'stopped reply keeps its hold until the bill is known')
+assert.equal(holdB!.generation_id, genB, 'generation id saved on the hold')
+generations[genB] = { id: genB, total_cost: 0.002 }
+const later = new Date(Date.now() + 20 * 60_000)
+await releaseExpiredHolds(later)
+await releaseExpiredHolds(later)
+assert.deepEqual(await debits(b), [4], 'charged the real cost (0.002 × 2), once')
+assert.equal(await balance(b), 10_000 - 4)
+
+// No generation record: released free, as before.
+const c = await user(10_000)
+upstream = { chunks: reply(`gen-c-${stamp}`).slice(0, 1), fail: true }
+await chat(c)
+await releaseExpiredHolds(later)
+assert.deepEqual(await debits(c), [])
+assert.equal(await balance(c), 10_000)
+
+// A stop before any reply chunk: nothing to bill, released at once.
+const c2 = await user(10_000)
+upstream = { chunks: [], fail: true }
+await chat(c2)
+assert.equal(await balance(c2), 10_000)
+
+// --- small balance: lower max_tokens instead of refusing ---------------------
+const d = await user(20)
+upstream = { chunks: reply(`gen-d-${stamp}`, { prompt_tokens: 10, completion_tokens: 10, cost: 0.0001 }) }
+assert.equal((await chat(d)).status, 200, '20 credits still chats')
+const lowered = Number(sentBodies.at(-1)!.max_tokens)
+assert.ok(lowered > 0 && lowered <= 2952, `max_tokens lowered to what 20 credits cover (got ${lowered})`)
+assert.equal(await balance(d), 20 - 1)
+
+// Too little for a useful reply: the Section E 402.
+const e = await user(9)
+const tiny = await chat(e)
+assert.equal(tiny.status, 402)
+assert.equal(tiny.json!.error.code, 'insufficient_quota')
+assert.equal(tiny.json!.error.message, 'This needs 25 credits and you have 9 available. Choose a cheaper option, top up or upgrade.')
+const zero = await user(0)
+assert.equal((await chat(zero)).json!.error.message, "You're out of credits. Top up or upgrade to continue.")
+
+// --- held by a running job: 429 + reset_at, then works right after release ---
+const f = await user(30)
+await reserveCredits({ uid: f, requestId: `run-f-${stamp}`, provider: 'tavily', estimatedCredits: 26 })
+const held = await chat(f)
+assert.equal(held.status, 429, 'a temporary shortage is never 402')
+assert.equal(held.json!.error.code, 'in_flight_budget_exhausted')
+assert.ok(Number(held.json!.error.reset_at) > Date.now() / 1000)
+assert.equal(held.json!.error.message, '26 credits are reserved for generations still running. Please try again shortly.')
+await releaseCredits(`run-f-${stamp}`)
+upstream = { chunks: reply(`gen-f-${stamp}`, { prompt_tokens: 10, completion_tokens: 10, cost: 0.001 }) }
+const after = await chat(f)
+assert.equal(after.status, 200, `the next message works at once after the refund: ${after.text}`)
+
+// --- refund on its way: refund first, with the reference --------------------
+const g = await user(30)
+await reserveCredits({ uid: g, requestId: `run-g-${stamp}`, provider: 'fal', estimatedCredits: 28 })
+await sql`update gateway_jobs set status = 'unknown' where id = ${`run-g-${stamp}`}`
+const refunding = await chat(g)
+assert.equal(refunding.status, 429)
+assert.equal(
+  refunding.json!.error.message,
+  `Your refund of 28 credits is being processed. Please check back in a few minutes. If it hasn't arrived within an hour, email help@okvevo.com with reference run-g-${stamp}.`
+)
+
+// --- media quote: same rules, media amounts ---------------------------------
+const h = await user(300)
+assert.equal(await creditShortfallFor({ uid: h, credits: 200 }), null)
+assert.equal(
+  (await creditShortfallFor({ uid: h, credits: 1000 }))!.message,
+  'This needs 1,000 credits and you have 300 available. Choose a cheaper option, top up or upgrade.'
+)
+
+await releaseCredits(`run-g-${stamp}`, { from: ['unknown'] })
+const wallets = new Set(await Promise.all(users.map(async (u) => (await getBillingByUserId(sql, u))!.id)))
+assert.deepEqual((await findLedgerMismatches(sql)).filter((m) => wallets.has(m.billingAccountId)), [], 'ledger clean')
+
+await sql.end()
+console.log('chatCost.ledgercheck: ok')

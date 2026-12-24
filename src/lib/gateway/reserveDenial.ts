@@ -24,6 +24,42 @@ export function denialForFailedReserve(input: {
   return 'insufficient';
 }
 
+export type CreditShortfall = {
+  kind: 'refund_pending' | 'credits_held' | 'insufficient' | 'out'
+  needed: number
+  available: number
+  held: number
+  refund: number
+  message: string
+}
+
+const n = (v: number) => v.toLocaleString('en-US')
+
+/**
+ * Section E: the sentence the app shows unchanged, with the paying wallet's amounts.
+ * `held` = credits on running jobs; `refund` = credits on their way back (an
+ * unconfirmed submit waiting for release). The first two only when that money
+ * would cover the request.
+ */
+export function creditShortfall(o: { needed: number; available: number; held: number; refund: number; reference?: string }): CreditShortfall {
+  const amounts = { needed: o.needed, available: o.available, held: o.held, refund: o.refund }
+  const heldLine = `${n(o.held)} credits are reserved for generations still running. Please try again shortly.`
+  const waiting = denialForFailedReserve({ spendable: Math.max(o.available, 0), estimated: o.needed, inFlightHeld: o.held + o.refund })
+  if (waiting === 'in_flight_budget_exhausted' && o.refund > 0) {
+    const refundLine = `Your refund of ${n(o.refund)} credits is being processed. Please check back in a few minutes. If it hasn't arrived within an hour, email help@okvevo.com with reference ${o.reference ?? 'unknown'}.`
+    return { kind: 'refund_pending', ...amounts, message: o.held > 0 ? `${refundLine} ${heldLine}` : refundLine }
+  }
+  if (waiting === 'in_flight_budget_exhausted') return { kind: 'credits_held', ...amounts, message: heldLine }
+  if (o.available > 0) {
+    return {
+      kind: 'insufficient',
+      ...amounts,
+      message: `This needs ${n(o.needed)} credits and you have ${n(o.available)} available. Choose a cheaper option, top up or upgrade.`,
+    }
+  }
+  return { kind: 'out', ...amounts, message: "You're out of credits. Top up or upgrade to continue." }
+}
+
 export type OpenHoldDoc = {
   provider?: unknown;
   status?: unknown;

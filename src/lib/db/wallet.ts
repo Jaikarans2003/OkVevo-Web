@@ -278,6 +278,7 @@ const JOB_KEY_MAP: Record<string, string> = {
   settledAt: 'settled_at',
   settledFalUsd: 'settled_fal_usd',
   requestedModel: 'requested_model',
+  generationId: 'generation_id',
 }
 
 /** camelCase job patch (GatewayJobFields-shaped) -> snake_case SET/INSERT fragment. Unknown keys drop. */
