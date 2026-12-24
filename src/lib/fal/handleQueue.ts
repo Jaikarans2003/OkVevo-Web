@@ -816,8 +816,20 @@ export async function sweepSubmittedJob(
   // The status reply has no file; the result lives at response_url. No file yet: try again next sweep.
   const url = (await readGatewayJob(holdId))?.falResponseUrl || asRecord(statusJson)?.response_url;
   if (typeof url !== 'string' || !url) return 'pending';
-  const got = await falQueueGet(url);
-  if (got.status < 200 || got.status >= 300) return 'pending';
+  let got: Awaited<ReturnType<typeof falQueueGet>>;
+  try {
+    got = await falQueueGet(url);
+  } catch (err) {
+    console.error('fal result fetch failed; next sweep retries', holdId, err);
+    return 'pending';
+  }
+  if (got.status < 200 || got.status >= 300) {
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'fal-result-missing', id: holdId, text: `fal says the job finished but its result returns HTTP ${got.status}; credits still held` },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    );
+    return 'pending';
+  }
   const settled = await settleFalJob({ requestId: holdId, ok: true, payload: got.json });
   return settled === 'busy' || settled === 'retry' ? 'pending' : outcome;
 }

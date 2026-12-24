@@ -38,6 +38,7 @@ let routes: Record<string, unknown> = {}
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = String(input instanceof Request ? input.url : input)
   const key = url in routes ? url : Object.keys(routes).find((k) => k.endsWith('*') && url.startsWith(k.slice(0, -1)))
+  if (key && routes[key] instanceof Error) throw routes[key]
   if (key) return Response.json(routes[key])
   return new Response('not found', { status: 404 })
 }) as typeof fetch
@@ -258,6 +259,13 @@ for (const [prefix, vendor, captured] of [['0bd9b832', 'higgsfield', true], ['94
   const falId = `fal-drift-${stamp}`
   await planMediaAttempts(holdId, runId, q)
   await submitReservedHold(uid, runId, holdId, false, false, fakes({ fal: [accepted(falId, 'https://queue.fal.run/m')] }))
+  // One failed fetch never ends the sweep; a result fal no longer has alerts admin. Credits stay held meanwhile.
+  routes = { [`https://queue.fal.run/m/requests/${falId}`]: new TypeError('fetch failed') }
+  assert.equal(await sweepSubmittedJob(holdId, { status: 'COMPLETED' }), 'pending', 'a throwing fetch leaves the job for the next sweep')
+  routes = {}
+  assert.equal(await sweepSubmittedJob(holdId, { status: 'COMPLETED' }), 'pending', 'an expired result stays held')
+  assert.ok((await sql`select 1 from public.ops_alerts where id like ${`falDrift-fal-result-missing-${holdId}-%`}`).length > 0, 'expired result alerts admin')
+  assert.equal(await debits(holdId), 0)
   routes = { [`https://queue.fal.run/m/requests/${falId}`]: payload }
   assert.equal(await sweepSubmittedJob(holdId, { status: 'COMPLETED' }), 'success')
   assert.equal(await debits(holdId), 1000, 'charged once, not refunded as "no file"')
