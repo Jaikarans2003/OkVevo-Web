@@ -430,7 +430,8 @@ for (const killAt of ['claimed', 'saved', 'charge', 'charged']) {
   await captureLateBill({ jobId: free.holdId, costUsd: 0 })
   assert.deepEqual(await ledger(free.holdId), freeRows, 'a $0 bill never refunds the job')
   assert.equal(await wallet(free.uid), 4000, 'a $0 bill never makes the job free')
-  assert.equal((await readGatewayJob(free.holdId))?.captured, true, 'a $0 bill closes the capture, so it is not picked up again')
+  const [cap] = await sql<{ captured: boolean | null }[]>`select captured from public.gateway_jobs where id = ${free.holdId}`
+  assert.equal(cap?.captured, true, 'a $0 bill closes the capture, so it is not picked up again')
   await ledgerClean('late bill')
 }
 
