@@ -19,7 +19,7 @@ import {
 import { sql } from '../src/lib/db/client';
 import { captureCreditsOn } from '../src/lib/gateway/captureCredits';
 import { absorbStrayFalBills, captureLateBill } from '../src/lib/media/finish';
-import { finalizeMediaCapture, mediaCaptureInputs } from '../src/lib/media/jobs';
+import { finalizeMediaCapture, legacyMediaCredits, mediaCaptureInputs } from '../src/lib/media/jobs';
 import { driftExceedsThreshold } from '../src/lib/media/reconcileDrift';
 import { sendOpsAlert } from '../src/lib/ops/alert';
 import { alertStore } from '../src/lib/ops/alertStore';
@@ -120,7 +120,7 @@ async function main() {
       }
       if (!outcome.skipped) captured += 1;
     } else {
-      const charge = captureCharge(costUsd, hold);
+      const charge = captureCharge(costUsd, hold, (await legacyMediaCredits(costUsd)).credits);
       const result = await captureCreditsOn({ requestId: row.id, falUsd: costUsd, falCredits: charge.falCredits });
       if (result.overReserve) {
         await alert('fal-over-reserve', row.id, `Fal billed more than reserve on ${row.endpoint}; absorbed`);

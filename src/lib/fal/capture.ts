@@ -63,13 +63,16 @@ export function mediaCaptureOutcome(o: {
   };
 }
 
-/** final credits = min(creditsFromUsd(cost_total), reserve). Never above reserve. */
-export function captureCharge(costTotalUsd: number, reserveCredits: number): {
+/** final credits = min(credits for cost_total, reserve). Never above reserve. */
+export function captureCharge(
+  costTotalUsd: number,
+  reserveCredits: number,
+  falCredits = falCreditsFromUsd(costTotalUsd)
+): {
   falCredits: number;
   finalCredits: number;
   overReserve: boolean;
 } {
-  const falCredits = falCreditsFromUsd(costTotalUsd);
   const finalCredits = Math.min(falCredits, reserveCredits);
   return { falCredits, finalCredits, overReserve: falCredits > reserveCredits };
 }
