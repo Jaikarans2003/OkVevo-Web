@@ -19,7 +19,7 @@ const { ensureUserAndBilling, getBillingByUserId, updateJob } = await import('@/
 const { grantCredits, readGatewayJob, reconcileCredits, reserveCredits, reserveFalRun } = await import('@/lib/gateway/debit')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { creditsFromUsd } = await import('@/lib/gateway/pricing')
-const { handleResponse, handleStatus, reserveMediaRun, settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
+const { handleResponse, handleStatus, reserveMediaRun, settleFalJob, submitReservedHold, sweepSubmittedJob } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
 const { insertMediaJobRunning } = await import('./jobs')
 const { quoteMediaModel } = await import('./quote')
@@ -247,6 +247,24 @@ for (const [prefix, vendor, captured] of [['0bd9b832', 'higgsfield', true], ['94
   assert.equal((await mediaRow(holdId))?.state, 'completed')
   assert.equal(filesFor(holdId).length, 1)
   await ledgerClean('crashed finisher')
+}
+
+// --- The 12-hour fal sweep finds a finished media job: it fetches the file, saves it, charges once. ---
+{
+  const { uid } = await newUser()
+  const runId = `run-drift-${stamp}`
+  const { reserved, quote: q } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: await quote(falModel, runId), extra: { runId, endpoint: falModel, falBody: { prompt: 'x' } } })
+  const holdId = reserved.holdId
+  const falId = `fal-drift-${stamp}`
+  await planMediaAttempts(holdId, runId, q)
+  await submitReservedHold(uid, runId, holdId, false, false, fakes({ fal: [accepted(falId, 'https://queue.fal.run/m')] }))
+  routes = { [`https://queue.fal.run/m/requests/${falId}`]: payload }
+  assert.equal(await sweepSubmittedJob(holdId, { status: 'COMPLETED' }), 'success')
+  assert.equal(await debits(holdId), 1000, 'charged once, not refunded as "no file"')
+  const row = await mediaRow(holdId)
+  assert.equal(row?.state, 'completed')
+  assert.equal(row?.outputs?.length, 1, 'the vendor file is saved')
+  await ledgerClean('fal-drift sweep')
 }
 
 // --- v1.0.1: one full generation (submit, status, response, one charge) and one failure (0 credits). ---

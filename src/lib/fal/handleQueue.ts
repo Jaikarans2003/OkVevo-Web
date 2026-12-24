@@ -807,8 +807,18 @@ export async function sweepSubmittedJob(
   statusJson: unknown
 ): Promise<'success' | 'failed' | 'pending'> {
   const outcome = falOutcome(statusJson);
-  if (outcome !== 'pending') await settleFalJob({ requestId: holdId, ok: outcome === 'success' });
-  return outcome;
+  if (outcome === 'pending') return outcome;
+  if (outcome === 'failed') {
+    await settleFalJob({ requestId: holdId, ok: false });
+    return outcome;
+  }
+  // The status reply has no file; the result lives at response_url. No file yet: try again next sweep.
+  const url = (await readGatewayJob(holdId))?.falResponseUrl || asRecord(statusJson)?.response_url;
+  if (typeof url !== 'string' || !url) return 'pending';
+  const got = await falQueueGet(url);
+  if (got.status < 200 || got.status >= 300) return 'pending';
+  const settled = await settleFalJob({ requestId: holdId, ok: true, payload: got.json });
+  return settled === 'busy' || settled === 'retry' ? 'pending' : outcome;
 }
 
 /** Start queued holds up to the live plan limit. Idempotent: takeNextQueued returns each id once. */
