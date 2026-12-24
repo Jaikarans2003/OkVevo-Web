@@ -16,6 +16,7 @@ import { estimateHistoricalCost, falQueueGet } from '@/lib/fal/client';
 import { sweepStuckDispatching, sweepSubmittedJob } from '@/lib/fal/handleQueue';
 import { falSchemaUrl, PINNED_SCHEMAS, schemaDrift } from '@/lib/fal/falSchema';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
+import type { PriceSnapshot } from '@/lib/fal/priceGate';
 import { findLedgerMismatches } from '@/lib/billing/ledgerInvariant';
 import { alertLogLine, sendOpsAlert, utcDay, type AlertSeverity } from '@/lib/ops/alert';
 import { alertStore, setOpsAlert } from '@/lib/ops/alertStore';
@@ -72,6 +73,9 @@ export async function POST(request: NextRequest) {
   for (const row of submittedRows) {
     const id = row.id as string;
     const data = gatewayJobRowToData(row as Record<string, unknown>);
+    // Higgsfield jobs are polled by the media sweeper (Higgsfield's key), which only sees media_jobs rows.
+    const higgsfield = (data?.priceSnapshot as PriceSnapshot | undefined)?.media?.vendor === 'higgsfield';
+    if (higgsfield && (await sql`select 1 from public.media_jobs where id = ${id}`).length > 0) continue;
     const created = (data?.createdAt as Date | undefined)?.getTime() ?? nowMs;
     const dispatchedAtMs = (data?.dispatchedAt as Date | undefined)?.getTime() ?? null;
     if (
@@ -86,14 +90,16 @@ export async function POST(request: NextRequest) {
       continue;
     }
     submittedOld += 1;
-    const url = typeof data?.falStatusUrl === 'string' ? data.falStatusUrl : '';
+    const url = !higgsfield && typeof data?.falStatusUrl === 'string' ? data.falStatusUrl : '';
     if (!url) {
       sweep.alerted += 1;
       await alertOnce(
         'HIGH',
         'hold-unknown',
         id,
-        `submitted hold ${id} has no Fal status url; not resubmitted`,
+        higgsfield
+          ? `submitted Higgsfield hold ${id} has no media job row; no sweeper polls it`
+          : `submitted hold ${id} has no Fal status url; not resubmitted`,
         nowMs
       );
       continue;

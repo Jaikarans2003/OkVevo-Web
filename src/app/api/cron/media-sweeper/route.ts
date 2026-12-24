@@ -51,8 +51,10 @@ export async function POST(request: NextRequest) {
     if (!won) continue
     claimed += 1
 
+    // Rows written before the sql.json fix hold the payload as a JSON string.
     const rows = await sql<{ payload: JobPayload | null }[]>`
-      select payload from public.media_jobs where id = ${job.id}
+      select case when jsonb_typeof(payload) = 'string' then (payload #>> '{}')::jsonb else payload end as payload
+        from public.media_jobs where id = ${job.id}
     `
     const statusUrl = rows[0]?.payload?.status_url
     if (!statusUrl || !job.vendor_request_id) {
@@ -69,9 +71,17 @@ export async function POST(request: NextRequest) {
       if (job.vendor === 'fal') {
         const res = await falQueueGet(statusUrl)
         payload = res.json
-        const falStatus = String((res.json as { status?: string } | null)?.status ?? '').toUpperCase()
+        const st = res.json as { status?: string; response_url?: string } | null
+        const falStatus = String(st?.status ?? '').toUpperCase()
         ok = falStatus === 'COMPLETED' || falStatus === 'OK'
         terminal = ok || falStatus === 'FAILED' || falStatus === 'ERROR'
+        // The status reply has no file; the result lives at response_url.
+        if (ok) {
+          if (!st?.response_url) throw new Error('fal status has no response_url')
+          const got = await falQueueGet(st.response_url)
+          if (got.status < 200 || got.status >= 300) throw new Error(`fal response ${got.status}`)
+          payload = got.json
+        }
       } else if (job.vendor === 'higgsfield') {
         const st = await higgsfieldStatus(statusUrl)
         payload = st?.json

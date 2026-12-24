@@ -104,18 +104,28 @@ export async function captureCreditsOn(
       heldTopUp: result.heldTopUp,
       ...(result.heldSponsored ? { heldSponsored: result.heldSponsored } : {}),
     });
-    await insertCreditTransaction(tx, txnId, billing.id, omitUndefined({
+    const common = omitUndefined({
       user_id: job.uid,
       org_id: typeof jobRow?.orgId === 'string' ? jobRow.orgId : null,
       super_org_id: typeof jobRow?.superOrgId === 'string' ? jobRow.superOrgId : null,
       end_customer_ref:
         typeof jobRow?.endCustomerRef === 'string' ? jobRow.endCustomerRef : null,
       type: 'refund',
-      amount: result.refund,
       provider: 'fal',
       request_id: requestId,
       requested_model: typeof jobRow?.requestedModel === 'string' ? jobRow.requestedModel : undefined,
-    }));
+    });
+    // One row per bucket that got credits back; `captured` stops a second pass.
+    const perBucket: [string, string, number][] = [
+      [txnId, 'allocation', job.heldAllocation - result.heldAllocation],
+      [`${txnId}:top_up`, 'top_up', job.heldTopUp - result.heldTopUp],
+      [`${txnId}:sponsored`, 'sponsored', (job.heldSponsored ?? 0) - result.heldSponsored],
+    ];
+    for (const [id, bucket, amount] of perBucket) {
+      if (amount > 0) {
+        await insertCreditTransaction(tx, id, billing.id, { ...common, amount, bucket });
+      }
+    }
     out = { skipped: false, refund: result.refund, overReserve: result.overReserve };
   });
   return out;

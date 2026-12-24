@@ -265,5 +265,36 @@ async function finishMedia(holdId: string) {
   assert.equal((await readGatewayJob(holdId))?.clientCode, 'content_blocked')
 }
 
+// --- User cancels while the Higgsfield job is being submitted: the cancel reaches Higgsfield. ---
+{
+  process.env.HF_API_KEY_ID = 'hf-id'
+  process.env.HF_API_KEY_SECRET = 'hf-secret'
+  const hit: string[] = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input)
+    hit.push(`${init?.method ?? 'GET'} ${url}`)
+    return Response.json(url.endsWith('/status') ? { status: 'canceled' } : {})
+  }) as typeof fetch
+  const hfId = `hf-cancel-${stamp}`
+  const base = `https://api.higgsfield.ai/requests/${hfId}`
+  const { uid, holdId, outcome } = await startRun(
+    {
+      async submit(_vendor, _model, _args, key) {
+        await sql`update public.gateway_jobs set cancel_requested = true where run_id = ${key.split(':')[0]!}`
+        return { ok: true, requestId: hfId, statusUrl: `${base}/status`, responseUrl: `${base}/status`, cancelUrl: `${base}/cancel` }
+      },
+      async cancel() {},
+    },
+    `ledger-hf-first-${stamp}`,
+    ['higgsfield', 'fal']
+  )
+  globalThis.fetch = realFetch
+  assert.deepEqual(outcome, { ok: false, status: 499, message: 'cancelled' })
+  assert.deepEqual(hit, [`POST ${base}/cancel`, `GET ${base}/status`])
+  assert.equal((await readGatewayJob(holdId))?.status, 'released')
+  assert.equal(await balance(uid), 1000, 'cancelled job is not charged')
+}
+
 console.log('failover.ledgercheck: ok')
 await sql.end({ timeout: 1 })
