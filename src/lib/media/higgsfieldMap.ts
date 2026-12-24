@@ -4,7 +4,7 @@
  * GET /models (output type, workflow flag) + published input schemas.
  */
 import higgsfieldMapJson from './higgsfield-map.json'
-import { liveRouteCost, REFERENCE_SECONDS, type LiveCost } from './mediaPrice'
+import { REFERENCE_SECONDS } from './mediaPrice'
 
 export type HiggsfieldJsonSchema = {
   required?: string[]
@@ -129,13 +129,4 @@ export function higgsfieldReferenceBody(
     body.batch_size = 1
   }
   return { body, toReference }
-}
-
-/** Live reference-job cost from /estimate; null when it returns a price description, not usd. */
-export async function higgsfieldReferenceCost(entry: HiggsfieldMapEntry): Promise<LiveCost | null> {
-  const ref = entry.rest_model_path && !entry.hidden_reason ? higgsfieldReferenceBody(entry) : null
-  if (!ref) return null
-  const live = await liveRouteCost('higgsfield', entry.rest_model_path!, ref.body)
-  if (!live) return null
-  return { costUsd: live.costUsd * ref.toReference, listUsd: live.listUsd * ref.toReference }
 }

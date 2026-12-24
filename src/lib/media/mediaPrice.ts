@@ -30,12 +30,6 @@ export const REFERENCE_SECONDS = 5
 const LIVE_TTL_MS = 5 * 60_000
 const liveCache = new Map<string, { at: number; value: LiveCost | null }>()
 
-/** One reference job for catalog pricing: 1 image or 5 s video. */
-export function referenceArgs(type: 'image' | 'video'): Record<string, unknown> {
-  if (type === 'video') return { prompt: 'a red square', duration: REFERENCE_SECONDS, num_frames: 121 }
-  return { prompt: 'a red square', num_images: 1, image_size: 'square_hd' }
-}
-
 /** Price-tier inputs (Decision 19): resolution / quality enums, audio booleans; tierKeyFor adds the other price switches. */
 export const TIER_STRING_KEYS = ['resolution', 'quality'] as const
 export const TIER_AUDIO_KEYS = ['generate_audio', 'enable_audio', 'with_audio'] as const

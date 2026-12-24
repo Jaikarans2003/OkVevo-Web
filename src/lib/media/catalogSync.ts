@@ -34,7 +34,7 @@ import {
 import type { FalDiscoveredEndpoint } from './falDiscover'
 import { higgsfieldConfigured } from './higgsfieldClient'
 import { higgsfieldRouteSchema, type HiggsfieldMapEntry } from './higgsfieldMap'
-import { checkEverySetting, mapCanonicalArgs, sampleRequest, type RouteSchema } from './canonical'
+import { checkEverySetting, listedRequest, type RouteSchema } from './canonical'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 import { liveRouteCost, REFERENCE_SECONDS, resolveMediaPrice, tierKeyFor, type RoutePrice } from './mediaPrice'
@@ -179,7 +179,7 @@ async function defaultPrice(
   type: 'image' | 'video',
   schema: RouteSchema
 ): Promise<{ price: RoutePrice; settings: Record<string, unknown> } | null> {
-  const mapped = mapCanonicalArgs(sampleRequest(schema, type), schema, { type })
+  const mapped = listedRequest(schema, type)
   if (!('body' in mapped)) return null
   // Clip-priced routes list the price of a 5 s source clip; the quote measures the real one.
   const clipSeconds = isClipPriced(vendor, schema) ? REFERENCE_SECONDS : undefined
@@ -195,6 +195,12 @@ async function defaultPrice(
     Object.entries(mapped.settings).filter(([k]) => k !== 'prompt' && !/(_image|_refs)$/.test(k))
   )
   return price ? { price, settings: clipSeconds ? { ...settings, duration: clipSeconds } : settings } : null
+}
+
+/** Route pricing JSON for the list price, or null when the route has no price at its defaults. */
+export async function listedPricing(vendor: 'fal' | 'higgsfield', path: string, type: 'image' | 'video', schema: RouteSchema) {
+  const listed = await defaultPrice(vendor, path, type, schema)
+  return listed ? routePricingJson(listed.price, listed.settings) : null
 }
 
 /** The route's stored live list price (it carries settings) while the route is available; else null. */
@@ -220,9 +226,9 @@ async function upsertFalEndpoint(
   const modes = discovered?.modes?.length ? discovered.modes : inferModes(endpoint, typeResolved)
   const checked = await checkedSchema('fal', endpoint, typeResolved, await readFalInputSchema(endpoint))
   const schema = checked.hiddenReason ? null : checked.schema
-  const listed = schema ? await defaultPrice('fal', endpoint, typeResolved, schema) : null
+  const listed = schema ? await listedPricing('fal', endpoint, typeResolved, schema) : null
   // A failed estimate here is one sync, not "never prices live": keep the last live list price.
-  const pricingJson = listed ? routePricingJson(listed.price, listed.settings) : schema ? await lastGoodPricing('fal', endpoint) : null
+  const pricingJson = listed ?? (schema ? await lastGoodPricing('fal', endpoint) : null)
   const available = Boolean(pricingJson)
   const status = available ? 'active' : 'hidden'
   const hiddenReason = available ? null : checked.hiddenReason ?? 'needs_price'
@@ -295,8 +301,8 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
   const checked =
     path && !entry.hidden_reason ? await checkedSchema('higgsfield', path, entry.type, higgsfieldRouteSchema(entry)) : null
   const schema = checked?.hiddenReason ? null : checked?.schema
-  const listed = path && schema ? await defaultPrice('higgsfield', path, entry.type, schema) : null
-  const pricingJson = listed ? routePricingJson(listed.price, listed.settings) : path && schema ? await lastGoodPricing('higgsfield', path) : null
+  const listed = path && schema ? await listedPricing('higgsfield', path, entry.type, schema) : null
+  const pricingJson = listed ?? (path && schema ? await lastGoodPricing('higgsfield', path) : null)
   const available = Boolean(pricingJson)
   const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : checked?.hiddenReason ?? 'needs_price'
 

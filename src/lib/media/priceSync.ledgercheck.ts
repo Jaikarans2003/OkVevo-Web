@@ -6,9 +6,16 @@ import assert from 'node:assert/strict'
 
 process.env.OKVEVO_ENV ??= 'local'
 process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+process.env.FIRESTORE_EMULATOR_HOST ??= 'localhost:0'
+process.env.FAL_KEY ??= 'ledgercheck-key'
+process.env.HF_API_KEY_ID ??= 'ledger-id'
+process.env.HF_API_KEY_SECRET ??= 'ledger-secret'
 
 const { sql } = await import('@/lib/db/client')
-const { PRICE_SYNC_LEASE_ID, recordCost } = await import('./priceSync')
+const { PRICE_SYNC_LEASE_ID, priceRoutes, recordCost } = await import('./priceSync')
+const { listedPricing } = await import('./catalogSync')
+const { listMediaModels } = await import('./catalogApi')
+const { vendors } = await import('./vendors')
 const { claimMediaSyncLease, releaseMediaSyncLease, MEDIA_SYNC_LEASE_ID } = await import('./syncLease')
 
 const path = `ledger/price-sync-${Date.now().toString(16)}`
@@ -42,6 +49,71 @@ const catalog = await claimMediaSyncLease(60_000, sql, MEDIA_SYNC_LEASE_ID)
 assert.ok(catalog, 'catalog sync is not blocked by price sync')
 await releaseMediaSyncLease(sql, PRICE_SYNC_LEASE_ID)
 await releaseMediaSyncLease(sql, MEDIA_SYNC_LEASE_ID)
+
+// --- Sale label: cost history is for the exact request the list price is for (its defaults and default length). ---
+{
+  const realFetch = globalThis.fetch
+  const realNow = Date.now
+  globalThis.fetch = (async () => {
+    throw new Error('no network in ledgercheck')
+  }) as typeof fetch
+  let clock = 0
+  Date.now = () => realNow() + clock // the live estimate cache lasts 5 min
+  const cost: Record<string, number> = {}
+  for (const v of ['fal', 'higgsfield'] as const) {
+    vendors[v].estimateCost = async (items) =>
+      items.map((i) => (cost[i.model] == null ? null : { costUsd: cost[i.model]!, listUsd: cost[i.model]!, percentDiscount: 0 }))
+  }
+  const stamp = Date.now().toString(16)
+  const resolution = { type: 'string', enum: ['720p', '1080p'], default: '720p' }
+  const schemas = {
+    fal: { json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'string', enum: ['5', '8', '10'], default: '8' }, resolution } } },
+    higgsfield: { json_schema: { properties: { prompt: { type: 'string' }, duration: { type: 'integer', minimum: 1, maximum: 15, default: 8 }, resolution } } },
+  }
+  for (const vendor of ['fal', 'higgsfield'] as const) {
+    const id = `ledger-sale-${vendor}-${stamp}`
+    const salePath = `ledger/sale-${vendor}-${stamp}`
+    const schema = schemas[vendor]
+    await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, 'video', 'model', 'active')`
+    await sql`
+      insert into public.media_model_routes (model_id, vendor, vendor_model_id, available, vendor_input_schema)
+      values (${id}, ${vendor}, ${salePath}, true, ${sql.json(schema)})
+    `
+    const step = async (usd: number) => {
+      clock += 6 * 60_000
+      cost[salePath] = usd
+      await priceRoutes([{ vendor, vendor_model_id: salePath, type: 'video', vendor_input_schema: schema }], {
+        falItems: 0, falPriced: 0, hfPriced: 0, changed: 0, added: 0,
+      })
+      const pricing = await listedPricing(vendor, salePath, 'video', schema)
+      assert.ok(pricing, `${vendor}: listed`)
+      await sql`update public.media_model_routes set pricing = ${sql.json(pricing as never)} where vendor = ${vendor} and vendor_model_id = ${salePath}`
+      const { models } = await listMediaModels({ q: id })
+      const m = models.find((x) => x.id === id)
+      assert.ok(m, `${vendor}: in the catalog`)
+      return { m, pricing }
+    }
+    const full = await step(1)
+    assert.equal(Number(full.pricing.settings.duration), 8, `${vendor}: default length is 8 s`)
+    assert.equal(full.m.sale, null, `${vendor}: no label at the normal price`)
+    const half = await step(0.5)
+    assert.ok(half.m.credits < full.m.credits, `${vendor}: lower price after a 50% cost drop`)
+    assert.deepEqual(
+      half.m.sale && [half.m.sale.was_price_credits, half.m.sale.now_price_credits],
+      [full.m.credits, half.m.credits],
+      `${vendor}: label was = earlier list price, now = list price shown`
+    )
+    const back = await step(1)
+    assert.equal(back.m.credits, full.m.credits, `${vendor}: normal price again`)
+    assert.equal(back.m.sale, null, `${vendor}: no label once the cost is back up`)
+    const keys = await sql<{ tier_key: string }[]>`
+      select distinct tier_key from public.media_vendor_cost_history where vendor = ${vendor} and model_path = ${salePath}
+    `
+    assert.deepEqual(keys.map((k) => k.tier_key), [full.pricing.tier_key], `${vendor}: history keyed like the list price`)
+  }
+  Date.now = realNow
+  globalThis.fetch = realFetch
+}
 
 console.log('priceSync.ledgercheck: ok')
 await sql.end({ timeout: 1 })

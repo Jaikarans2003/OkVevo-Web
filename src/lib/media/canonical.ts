@@ -366,6 +366,11 @@ export function sampleRequest(schema: RouteSchema, type: 'image' | 'video'): Rec
   return base
 }
 
+/** The request a route's list price is for: its default settings and default length. */
+export function listedRequest(schema: RouteSchema, type: 'image' | 'video') {
+  return mapCanonicalArgs(sampleRequest(schema, type), schema, { type })
+}
+
 /** Each allowed value of each setting, in OkVevo spelling, read from the vendor schema. */
 function settingValues(json: Json): Array<[string, unknown]> {
   const props = (json.properties as Json | undefined) ?? {}
