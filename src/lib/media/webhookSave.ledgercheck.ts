@@ -17,7 +17,7 @@ const { NextRequest } = await import('next/server')
 const { sql } = await import('@/lib/db/client')
 const { ensureUserAndBilling, getBillingByUserId } = await import('@/lib/db/wallet')
 const { grantCredits } = await import('@/lib/gateway/debit')
-const { reserveMediaRun, submitReservedHold } = await import('@/lib/fal/handleQueue')
+const { reserveMediaRun, settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { quoteMediaModel } = await import('./quote')
 const { vendors } = await import('./vendors')
 for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
@@ -134,6 +134,11 @@ const debits = async () =>
   assert.equal(Number(job!.absorbed_usd), a2!.price_snapshot!.media!.vendorCostUsd)
   assert.equal(job!.absorbed_reason, 'unclear_submit_ran')
   assert.ok((await sql`select 1 from public.ops_alerts where id like ${`falDrift-media-unclear-submit-ran-${r2.holdId}-%`}`).length > 0, 'admin alerted')
+  // The job then closes (here: stopped by the user); the absorbed record survives the close.
+  await settleFalJob({ requestId: r2.holdId, ok: false, userCancel: true })
+  const [closed] = await sql<{ state: string; absorbed_credits: number | null }[]>`select state, absorbed_credits from public.media_jobs where id = ${r2.holdId}`
+  assert.equal(closed!.state, 'failed')
+  assert.equal(closed!.absorbed_credits, a2!.price_snapshot!.media!.priceCredits, 'closing the job keeps the absorbed cost')
 }
 
 await sql.end()
