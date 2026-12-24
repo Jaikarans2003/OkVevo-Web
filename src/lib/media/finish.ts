@@ -131,7 +131,7 @@ export async function finishJob(o: {
     await releaseCredits(o.holdId, {
       from: ['submitted'],
       patch: o.release?.patch,
-      inTx: (tx) => closeJob(tx, { holdId: o.holdId, ok: false, credits: 0, final: true, kind: o.kind, error: o.error }),
+      inTx: (tx) => closeJob(tx, { holdId: o.holdId, ok: false, credits: 0, final: true, kind: o.kind, error: o.error, absorbed: o.absorbed }),
     })
     return 'finished'
   }

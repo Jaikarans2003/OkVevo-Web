@@ -232,6 +232,60 @@ async function start(modelId: string, name: string, submit?: SubmitResult | Subm
   await ledgerClean('two hours')
 }
 
+// --- A vendor switch cut off mid-call (attempt 1 failed, attempt 2 never confirmed): released at 2 h, admin alerted. ---
+{
+  const falA = `fal-cut-a-${stamp}`
+  const { uid, holdId } = await start(twoFal, 'cutover', accepted(falA, 'https://queue.fal.run/m'))
+  await sql`update public.media_job_attempts set status = case when attempt_n = 1 then 'failed' else 'submitting' end where hold_id = ${holdId}`
+  routes = { [`https://queue.fal.run/m/requests/${falA}/status`]: { status: 'ERROR', error: 'vendor failed' } }
+  assert.equal(await check(holdId), 'pending', 'under 2 h it waits')
+  assert.ok((await wallet(uid)) < 5000, 'still held under 2 h')
+  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  assert.equal(await check(holdId), 'released')
+  assert.equal(await debits(holdId), 0)
+  assert.equal(await wallet(uid), 5000, 'every held credit returned')
+  assert.ok(await alerted('media-stuck-released', holdId), 'admin alert')
+  await ledgerClean('cut-off switch')
+}
+
+// --- Higgsfield still running at 2 h and the stop is not confirmed: released, its known price recorded as absorbed. ---
+{
+  const hfId = `hf-slow-${stamp}`
+  const { uid, holdId } = await start(hfModel, 'hf-slow', accepted(hfId, 'https://platform.higgsfield.ai'))
+  routes = { [`https://platform.higgsfield.ai/requests/${hfId}/status`]: { status: 'in_progress' } }
+  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  assert.equal(await check(holdId), 'released')
+  assert.equal((await state(holdId)).absorbed_credits, 1000, 'unconfirmed stop: the vendor price is absorbed')
+  assert.equal(await debits(holdId), 0)
+  assert.equal(await wallet(uid), 5000)
+  assert.ok(await alerted('media-stuck-released', holdId))
+  await ledgerClean('higgsfield stop unconfirmed')
+}
+
+// --- The file-not-saved release waits while another finisher holds the lease. ---
+{
+  const hfId = `hf-leased-${stamp}`
+  const { uid, holdId } = await start(hfModel, 'leased', accepted(hfId, 'https://platform.higgsfield.ai'))
+  const [a] = await listMediaAttempts(holdId)
+  await saveWebhookResult({ vendor: 'higgsfield', attemptKey: a!.idempotency_key, requestId: hfId, state: 'success', result: video })
+  storageDown = true
+  await sql`update public.media_job_attempts set result_at = now() - interval '11 minutes' where hold_id = ${holdId}`
+  const save = finishDeps.save
+  finishDeps.save = async () => {
+    // A second finisher takes over the lease while this one's save fails.
+    await sql`update public.media_jobs set finalizing_until = now() + interval '2 minutes' where id = ${holdId}`
+    throw new Error('storage unavailable')
+  }
+  assert.equal(await check(holdId), 'pending', 'another finisher holds the lease: not released')
+  finishDeps.save = save
+  assert.equal(await wallet(uid), 4000, 'still held')
+  await sql`update public.media_jobs set state = 'running', finalizing_until = null where id = ${holdId}`
+  assert.equal(await check(holdId), 'released', 'no lease: released after 10 min')
+  storageDown = false
+  assert.equal(await wallet(uid), 5000)
+  await ledgerClean('lease')
+}
+
 // --- A submit stuck mid-call: Higgsfield resent with the same key after 2 min; fal never resent. ---
 {
   const hf = await start(hfModel, 'stuck-hf')
@@ -354,7 +408,14 @@ function refused(message: string): SubmitResult {
   }
   const [a] = await listMediaAttempts(holdId)
   await saveWebhookResult({ vendor: 'fal', attemptKey: a!.idempotency_key, requestId: falId, state: 'success', result: video })
-  assert.ok((await deliverLateFiles()) >= 1)
+  await sql`update public.media_job_attempts set updated_at = now() - interval '1 hour' where hold_id = ${holdId}`
+  storageDown = true
+  await deliverLateFiles(1_000)
+  storageDown = false
+  const [moved] = await sql<{ fresh: boolean }[]>`select updated_at > now() - interval '1 minute' as fresh from public.media_job_attempts where hold_id = ${holdId}`
+  assert.ok(moved!.fresh, 'a failed delivery goes to the back of the line')
+  assert.equal((await state(holdId)).state, 'failed', 'not delivered while storage is down')
+  assert.ok((await deliverLateFiles(1_000)) >= 1)
   const [m] = await sql<{ state: string; settled_price_credits: number }[]>`select state, settled_price_credits from public.media_jobs where id = ${holdId}`
   assert.equal(m!.state, 'completed', 'the file is shown')
   assert.equal(m!.settled_price_credits, 0)

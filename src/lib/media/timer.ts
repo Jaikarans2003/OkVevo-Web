@@ -9,7 +9,7 @@ import { readGatewayJob } from '@/lib/gateway/debit'
 import { resumeStuckMediaSubmit, settleFalJob } from '@/lib/fal/handleQueue'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
-import { listMediaAttempts } from './attempts'
+import { listMediaAttempts, type AttemptRow } from './attempts'
 import { closeSettledMediaJob, finishDeps, returnHold } from './finish'
 import { extractOutputUrls } from './outputStorage'
 import { mediaVendor, type VendorResult } from './vendors'
@@ -60,6 +60,33 @@ export async function readTimerJob(id: string): Promise<TimerJob | null> {
   return r ?? null
 }
 
+/**
+ * Past 2 h with nothing left that can finish it (still running, or a vendor switch
+ * cut off mid-call): stop what can be stopped, return the hold, alert admin.
+ * Higgsfield's quote is its final price, so a stop it did not confirm is absorbed;
+ * a fal bill for it is absorbed later by absorbStrayFalBills.
+ */
+async function giveUp(job: TimerJob, attempts: AttemptRow[], why: string): Promise<CheckOutcome> {
+  const open = attempts.length
+    ? attempts.filter((a) => (a.status === 'submitting' || a.status === 'submitted') && a.status_url)
+    : [{ vendor: job.vendor ?? '', status_url: job.payload?.status_url ?? null, cancel_url: job.payload?.cancel_url ?? null, price_snapshot: null }]
+  let absorbed: { credits: number; usd: number; reason: string } | undefined
+  for (const a of open) {
+    const vendor = mediaVendor(a.vendor)
+    if (!vendor || !a.status_url) continue
+    const stopped = await vendor.cancelAndConfirm(a.cancel_url ?? '', a.status_url).catch((err) => {
+      console.error('timer cancel of a 2 h job failed', job.id, err)
+      return false
+    })
+    const q = a.price_snapshot?.media
+    if (!stopped && vendor.quoteIsFinal && q) absorbed ??= { credits: q.priceCredits, usd: q.vendorCostUsd, reason: 'vendor_stop_unconfirmed' }
+  }
+  const out = await settleFalJob({ requestId: job.id, ok: false, userCancel: true, absorbed })
+  if (out) return 'pending'
+  await alert('media-stuck-released', job.id, `${why}; hold returned${absorbed ? `, ${absorbed.credits} credits absorbed` : ''}`)
+  return 'released'
+}
+
 /** One job, start to end: resume, ask the vendor (or use the saved webhook result), finish or give up. */
 export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<CheckOutcome> {
   if (await closeSettledMediaJob(job.id)) return 'closed'
@@ -79,6 +106,7 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
 
   const attempts = await listMediaAttempts(job.id)
   const live = attempts.find((a) => a.status === 'submitted' || a.status === 'succeeded')
+  if (attempts.length > 0 && !live && age > RUNNING_LIMIT_MS) return giveUp(job, attempts, 'no vendor attempt left running after 2 h')
   const vendor = mediaVendor(live?.vendor ?? job.vendor ?? '')
   const statusUrl = live?.status_url ?? job.payload?.status_url
   if (!vendor || !statusUrl) return 'skipped'
@@ -93,16 +121,7 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
     console.error('timer vendor check failed', job.id, err)
     return 'pending'
   }
-  if (result.state === 'pending') {
-    if (age <= RUNNING_LIMIT_MS) return 'pending'
-    try {
-      await vendor.cancelAndConfirm(live?.cancel_url ?? job.payload?.cancel_url ?? '', statusUrl)
-    } catch (err) {
-      console.error('timer cancel of a 2 h job failed', job.id, err)
-    }
-    await settleFalJob({ requestId: job.id, ok: false, userCancel: true })
-    return 'released'
-  }
+  if (result.state === 'pending') return age > RUNNING_LIMIT_MS ? giveUp(job, attempts, 'still running after 2 h') : 'pending'
   const firstSeen = live
     ? (await sql<{ at: Date }[]>`
         update public.media_job_attempts set result_at = coalesce(result_at, now())
@@ -114,10 +133,14 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
   const settleId = vendor.settleKey === 'hold' || !job.vendor_request_id ? job.id : job.vendor_request_id
   const settled = await settleFalJob({ requestId: settleId, ok, payload: ok ? result.payload : undefined, failureDetail: ok ? undefined : result.payload })
   if (settled === 'retry' && nowMs - firstSeen > SAVE_GIVE_UP_MS) {
+    // Another finisher holding the lease may be about to save and charge: wait for it.
+    const [leased] = await sql`select 1 from public.media_jobs where id = ${job.id} and state = 'finalizing' and finalizing_until > now()`
+    if (leased) return 'pending'
     const q = live?.price_snapshot.media
     const absorbed = { credits: q?.priceCredits ?? 0, usd: q?.vendorCostUsd ?? 0, reason: 'file_not_saved' }
     return (await returnHold(job.id, { reason: 'file_not_saved', why: 'vendor file could not be saved for 10 min', absorbed })) ? 'released' : 'pending'
   }
+  if (settled === 'ignored' && age > RUNNING_LIMIT_MS) return giveUp(job, attempts, 'vendor result can no longer settle after 2 h')
   return settled === 'busy' || settled === 'retry' || settled === 'failed_over' || settled === 'ignored' ? 'pending' : 'finished'
 }
 
@@ -132,7 +155,8 @@ export async function deliverLateFiles(limit = 10): Promise<number> {
       from public.media_job_attempts a join public.media_jobs m on m.id = a.hold_id
      where m.state = 'failed' and m.outputs is null and a.result_state = 'success'
        and a.result_at > now() - interval '7 days'
-     order by a.result_at
+       and coalesce(m.error->>'code', '') not in ('no_output', 'unknown_output')
+     order by a.updated_at
      limit ${limit}
   `
   let delivered = 0
@@ -157,6 +181,8 @@ export async function deliverLateFiles(limit = 10): Promise<number> {
       delivered += done.length
     } catch (err) {
       console.error('late file not delivered yet', r.hold_id, err)
+      // To the back of the line, so a row that keeps failing never blocks newer files.
+      await sql`update public.media_job_attempts set updated_at = now() where hold_id = ${r.hold_id} and attempt_n = ${r.attempt_n}`
     }
   }
   return delivered

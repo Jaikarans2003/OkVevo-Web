@@ -218,6 +218,8 @@ export async function settleFalJob(opts: {
   /** Vendor error text/payload; used to spot content moderation. */
   failureDetail?: unknown;
   userCancel?: boolean;
+  /** Vendor cost OkVevo keeps paying for (a stop the vendor did not confirm). */
+  absorbed?: Parameters<typeof finishJob>[0]['absorbed'];
 }): Promise<'ignored' | 'failed_over' | 'busy' | 'retry' | void> {
   const job = await readGatewayJob(opts.requestId);
   if (!job || job.status !== 'submitted') return;
@@ -249,6 +251,7 @@ export async function settleFalJob(opts: {
       ok: false,
       kind: opts.userCancel ? 'cancel' : 'vendor_failed',
       error: { code: contentBlocked ? 'content_blocked' : opts.userCancel ? 'canceled' : 'vendor_failed' },
+      absorbed: opts.absorbed,
       ...(contentBlocked
         ? {
             release: {
