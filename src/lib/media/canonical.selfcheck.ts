@@ -12,48 +12,53 @@ const video = {
   required: ['prompt', 'image_url'],
 } as const
 
+const body = (r: ReturnType<typeof mapCanonicalArgs>) => ('body' in r ? r.body : r)
+const fields = (r: ReturnType<typeof mapCanonicalArgs>) =>
+  'fields' in r ? r.fields.map((f) => [f.field, f.reason]) : r
+
 assert.deepEqual(
-  mapCanonicalArgs(
-    { prompt: 'a cat', image_refs: ['https://x/a.png'], duration: 5, seed: 1, run_id: 'r1' },
-    video
-  ),
-  { body: { prompt: 'a cat', duration: 5, image_url: 'https://x/a.png', run_id: 'r1' } },
-  'single ref → single field; unsupported seed dropped; run_id kept'
+  body(mapCanonicalArgs({ prompt: 'a cat', image_refs: ['https://x/a.png'], duration: 5, run_id: 'r1' }, video)),
+  { prompt: 'a cat', duration: 5, image_url: 'https://x/a.png', run_id: 'r1' },
+  'single ref → single field; run_id kept'
 )
 assert.deepEqual(
-  mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/a.png'], approved_credits: 40 }, video),
-  { body: { prompt: 'a', image_url: 'https://x/a.png' } },
+  fields(mapCanonicalArgs({ prompt: 'a cat', image_refs: ['https://x/a.png'], seed: 1 }, video)),
+  [['seed', 'not_supported']],
+  'a setting the model lacks is a problem, never dropped'
+)
+assert.deepEqual(
+  body(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/a.png'], approved_credits: 40 }, video)),
+  { prompt: 'a', image_url: 'https://x/a.png' },
   'approved_credits is a control key, never sent to the vendor'
 )
-assert.deepEqual(mapCanonicalArgs({ prompt: 'a cat' }, video), { error: 'missing required input: image_url' })
-assert.deepEqual(
-  mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1', 'https://x/2'] }, video),
-  { error: 'this model accepts only 1 item in image_refs' }
-)
-assert.deepEqual(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], video_refs: 'https://x/v' }, video), {
-  error: 'this model does not accept video_refs',
-})
-assert.deepEqual(mapCanonicalArgs({ prompt: 'a', image_url: 'x' }, video), {
-  error: 'unknown parameter: image_url (put model-specific options in extra)',
-})
-assert.deepEqual(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], extra: { fps: 24 } }, video), {
-  error: 'extra.fps is not an input of this model',
-})
-assert.deepEqual(
-  mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], extra: { prompt: 'b' } }, video),
-  { error: 'extra.prompt duplicates a canonical parameter' }
-)
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'a cat' }, video)), [['image_refs', 'missing']])
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'a cat' }, video, { type: 'video' })), [['start_image', 'missing']])
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1', 'https://x/2'] }, video)), [
+  ['image_refs', 'not_allowed'],
+])
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], video_refs: ['https://x/v'] }, video)), [
+  ['video_refs', 'not_supported'],
+])
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], image_url: 'x' }, video)), [
+  ['image_url', 'not_supported'],
+])
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], extra: { fps: 24 } }, video)), [
+  ['extra.fps', 'not_supported'],
+])
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'a', image_refs: ['https://x/1'], extra: { prompt: 'b' } }, video)), [
+  ['extra.prompt', 'not_supported'],
+])
 
 const image = { fields: { prompt: 'scalar', image_size: 'scalar', num_images: 'scalar', image_urls: 'array' }, required: ['prompt'] } as const
 assert.deepEqual(
-  mapCanonicalArgs({ prompt: 'p', aspect_ratio: '16:9', num_outputs: 2, image_refs: ['https://x/1'] }, image),
-  { body: { prompt: 'p', num_images: 2, image_size: 'landscape_16_9', image_urls: ['https://x/1'] } },
+  body(mapCanonicalArgs({ prompt: 'p', aspect_ratio: '16:9', num_outputs: 2, image_refs: ['https://x/1'] }, image)),
+  { prompt: 'p', num_images: 2, image_size: 'landscape_16_9', image_urls: ['https://x/1'] },
   'aspect → image_size preset; num_outputs synonym; list field takes one ref'
 )
 
 assert.deepEqual(
-  mapCanonicalArgs({ prompt: 'p', image_refs: ['https://x/1'], extra: { style: 'v' } }, {}),
-  { body: { prompt: 'p', image_url: 'https://x/1', style: 'v' } },
+  body(mapCanonicalArgs({ prompt: 'p', image_refs: ['https://x/1'], extra: { style: 'v' } }, {})),
+  { prompt: 'p', image_url: 'https://x/1', style: 'v' },
   'unknown schema → default names, extra passes'
 )
 
@@ -87,8 +92,10 @@ const nano = inputSchemaFromOpenApi(
   'g/nb'
 )
 assert.deepEqual(nano?.required, ['prompt'])
-assert.deepEqual(mapCanonicalArgs({ prompt: 'p', image_refs: ['https://x/1'], video_refs: ['https://x/v'] }, nano), {
-  body: { prompt: 'p', image_urls: ['https://x/1'], video_url: 'https://x/v' },
+assert.deepEqual(body(mapCanonicalArgs({ prompt: 'p', image_refs: ['https://x/1'], video_refs: ['https://x/v'] }, nano)), {
+  prompt: 'p',
+  image_urls: ['https://x/1'],
+  video_url: 'https://x/v',
 })
 
 const minimax = {
@@ -96,7 +103,7 @@ const minimax = {
   required: ['prompt'],
   json_schema: { properties: { resolution: { enum: ['480P', '768P'] } } },
 } as Parameters<typeof mapCanonicalArgs>[1]
-assert.deepEqual(mapCanonicalArgs({ prompt: 'x', resolution: '768p' }, minimax), { body: { prompt: 'x', resolution: '768P' } })
-assert.deepEqual(mapCanonicalArgs({ prompt: 'x', resolution: '1080p' }, minimax), { body: { prompt: 'x', resolution: '1080p' } })
+assert.deepEqual(body(mapCanonicalArgs({ prompt: 'x', resolution: '768p' }, minimax)), { prompt: 'x', resolution: '768P' })
+assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'x', resolution: '1080p' }, minimax)), [['resolution', 'not_allowed']])
 
 console.log('canonical.selfcheck: ok')

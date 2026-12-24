@@ -1,43 +1,43 @@
 /**
- * B4 canonical request → one route's vendor body. Canonical params map onto
- * the route's declared input fields (media_model_routes.vendor_input_schema);
- * `extra` carries vendor-specific options and must name declared fields.
- * Fail closed: unknown keys, refs the model cannot take, and missing
- * required inputs are 400s before any quote.
+ * OkVevo request → one route's vendor body, read from the route's stored vendor
+ * schema (`vendor_input_schema.json_schema`; addendum 3 B/C). Values are converted to
+ * the vendor's own type and spelling; anything that cannot be translated is a field
+ * problem in OkVevo names, never dropped. The finished body is checked with ajv
+ * (including if/then) before any price or hold.
  */
+import Ajv, { type ValidateFunction } from 'ajv'
+
 import type { VendorInputSchema } from '@/lib/fal/catalogEligibility'
 
-export const CANONICAL_KEYS = [
-  'prompt',
-  'negative_prompt',
-  'aspect_ratio',
-  'resolution',
-  'duration',
-  'num_outputs',
-  'seed',
-  'image_refs',
-  'video_refs',
-  'audio_refs',
-  'generate_audio',
-  'output_format',
-] as const
+import type { FieldProblem } from './errors'
+import { askFor, MEDIA_SETTING_KEYS } from './request'
 
-const CONTROL_KEYS = new Set(['run_id', 'extra', 'approved_credits'])
+type Json = Record<string, unknown>
 
-/** Scalar settings: first declared synonym wins; dropped when the model has none. */
-const SCALAR_SYNONYMS: Record<string, string[]> = {
+export type RouteSchema = Partial<VendorInputSchema> & { json_schema?: Json }
+
+export type CanonicalMapResult =
+  | { body: Record<string, unknown>; settings: Record<string, unknown> }
+  | { fields: FieldProblem[] }
+
+const CONTROL_KEYS = new Set(['run_id', 'extra', 'approved_credits', 'client_ref'])
+
+/** OkVevo setting → vendor field names, first declared wins. */
+const TARGETS: Record<string, string[]> = {
   prompt: ['prompt'],
   negative_prompt: ['negative_prompt'],
+  seed: ['seed'],
+  output_format: ['output_format'],
+  num_outputs: ['num_images', 'batch_size', 'num_outputs'],
+  duration: ['duration'],
   aspect_ratio: ['aspect_ratio'],
   resolution: ['resolution'],
-  duration: ['duration'],
-  num_outputs: ['num_images', 'batch_size', 'num_outputs'],
-  seed: ['seed'],
-  generate_audio: ['generate_audio', 'enable_audio', 'with_audio'],
-  output_format: ['output_format'],
+  generate_audio: ['generate_audio', 'enable_audio', 'with_audio', 'sound'],
+  start_image: ['start_image_url', 'first_frame_url', 'image_url', 'input_image_url'],
+  end_image: ['end_image_url', 'last_frame_url', 'last_image_url'],
+  mask_image: ['mask_url', 'mask_image_url'],
 }
 
-/** Media refs: single-value fields, then list fields. Never dropped silently. */
 const REF_FIELDS: Record<'image_refs' | 'video_refs' | 'audio_refs', { single: string[]; list: string[] }> = {
   image_refs: {
     single: ['image_url', 'start_image_url', 'input_image_url'],
@@ -47,83 +47,293 @@ const REF_FIELDS: Record<'image_refs' | 'video_refs' | 'audio_refs', { single: s
   audio_refs: { single: ['audio_url'], list: ['audio_urls'] },
 }
 
-/** Fal image models that size by preset instead of aspect_ratio. */
-const IMAGE_SIZE_PRESETS: Record<string, string> = {
-  '1:1': 'square_hd',
-  '16:9': 'landscape_16_9',
-  '9:16': 'portrait_16_9',
-  '4:3': 'landscape_4_3',
-  '3:4': 'portrait_4_3',
+/** Settings whose vendor default is shown on the approval card and fixes the price tier. */
+const DEFAULTED = ['duration', 'aspect_ratio', 'resolution', 'generate_audio', 'num_outputs'] as const
+
+const TYPE_OF: Record<string, string> = {
+  duration: 'integer',
+  num_outputs: 'integer',
+  seed: 'integer',
+  generate_audio: 'boolean',
+  start_image: 'image',
+  end_image: 'image',
+  mask_image: 'image',
+  image_refs: 'image',
+  video_refs: 'video',
+  audio_refs: 'audio',
 }
+const typeOf = (setting: string) => TYPE_OF[setting] ?? 'string'
 
-export type CanonicalMapResult = { body: Record<string, unknown> } | { error: string }
+/** fal `image_size` presets: shape at about 1 megapixel. */
+const PRESETS: Record<string, { shape: string; w: number; h: number }> = {
+  square_hd: { shape: '1:1', w: 1024, h: 1024 },
+  portrait_4_3: { shape: '3:4', w: 768, h: 1024 },
+  portrait_16_9: { shape: '9:16', w: 576, h: 1024 },
+  landscape_4_3: { shape: '4:3', w: 1024, h: 768 },
+  landscape_16_9: { shape: '16:9', w: 1024, h: 576 },
+}
+const SIZE_SCALE = /^(\d+(?:\.\d+)?)k$/
+const BOOL: Record<string, boolean> = { true: true, on: true, yes: true, false: false, off: false, no: false }
 
-function refList(value: unknown, key: string): string[] | { error: string } {
-  const list = typeof value === 'string' ? [value] : value
-  if (!Array.isArray(list) || list.some((v) => typeof v !== 'string' || !v.trim())) {
-    return { error: `${key} must be a list of URLs` }
+type Prop = { types: Set<string>; enum?: unknown[]; min?: number; max?: number; default?: unknown; sizeObject?: { max: number } }
+
+function describe(node: unknown, out: Prop = { types: new Set() }): Prop {
+  const n = (node && typeof node === 'object' ? node : {}) as Json
+  if (typeof n.type === 'string') out.types.add(n.type)
+  if (Array.isArray(n.enum)) out.enum = [...(out.enum ?? []), ...n.enum.filter((v) => v !== null)]
+  if (typeof n.minimum === 'number') out.min = n.minimum
+  if (typeof n.maximum === 'number') out.max = n.maximum
+  if ('const' in n && n.const !== null) out.enum = [...(out.enum ?? []), n.const]
+  const props = n.properties as Json | undefined
+  if (props?.width && props.height) out.sizeObject = { max: Number((props.width as Json).maximum) || Infinity }
+  for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
+    for (const child of (n[key] as unknown[] | undefined) ?? []) describe(child, out)
   }
-  return list.map((v: string) => v.trim())
+  return out
 }
 
-/** Empty/unknown schema → common Fal field names, no declared-field checks. */
+const secondsOf = (v: unknown): number | 'auto' | null => {
+  if (v === 'auto') return 'auto'
+  const m = String(v).match(/^(\d+)s?$/)
+  return m ? Number(m[1]) : null
+}
+const ratio = (shape: string) => {
+  const [a, b] = shape.split(':').map(Number)
+  return a && b ? a / b : NaN
+}
+const magnitude = (v: unknown) => {
+  const m = String(v).toLowerCase().match(/^(\d+(?:\.\d+)?)(k|p)?$/)
+  return m ? Number(m[1]) * (m[2] === 'k' ? 1000 : 1) : NaN
+}
+
+/** Nearest allowed value: by ratio for shapes, by size/number otherwise. Ties pick the first. */
+function nearest(got: unknown, allowed: unknown[]): unknown {
+  const score = (v: unknown) =>
+    typeof got === 'string' && got.includes(':') ? ratio(String(v)) - ratio(got) : magnitude(v) - magnitude(got)
+  const ranked = allowed.filter((v) => Number.isFinite(score(v))).sort((a, b) => Math.abs(score(a)) - Math.abs(score(b)))
+  return ranked[0]
+}
+
+const round16 = (n: number) => Math.max(16, Math.round(n / 16) * 16)
+
+const ajv = new Ajv({ allErrors: true, strict: false, logger: false })
+const validators = new Map<string, ValidateFunction | null>()
+function validatorFor(schema: Json): ValidateFunction | null {
+  const key = JSON.stringify(schema)
+  if (!validators.has(key)) {
+    try {
+      validators.set(key, ajv.compile(schema))
+    } catch {
+      validators.set(key, null)
+    }
+  }
+  return validators.get(key) ?? null
+}
+
+/** Unknown schema → common fal field names with no checks (routes not yet synced). */
 export function mapCanonicalArgs(
   args: Record<string, unknown>,
-  schema: Partial<VendorInputSchema> | null | undefined
+  schema: RouteSchema | null | undefined,
+  opts: { type?: 'image' | 'video' } = {}
 ): CanonicalMapResult {
-  const fields = schema?.fields && Object.keys(schema.fields).length ? schema.fields : null
-  const has = (f: string) => (fields ? f in fields : false)
-  // Vendor enums differ in case only (MiniMax on Higgsfield: '768P'); send the vendor's spelling.
-  const props = (schema as { json_schema?: { properties?: Record<string, { enum?: unknown[] }> } } | null)?.json_schema
-    ?.properties
-  const vendorCase = (field: string, value: unknown) =>
-    typeof value === 'string'
-      ? (props?.[field]?.enum?.find((o) => typeof o === 'string' && o.toLowerCase() === value.toLowerCase()) ?? value)
-      : value
+  const json = schema?.json_schema && typeof schema.json_schema === 'object' ? schema.json_schema : null
+  const jsonProps = (json?.properties as Json | undefined) ?? {}
+  const required = (json?.required as string[] | undefined) ?? schema?.required ?? []
+  const declared = new Set([
+    ...Object.keys(jsonProps),
+    ...required,
+    ...Object.keys(schema?.fields ?? {}),
+  ])
+  const known = declared.size > 0
+  const has = (f: string) => declared.has(f)
+  const prop = (f: string) => describe(jsonProps[f])
+  const pick = (names: string[]) => (known ? names.find(has) : names[0])
+
   const body: Record<string, unknown> = {}
+  const settings: Record<string, unknown> = {}
+  const owner = new Map<string, string>()
+  const problems = new Map<string, FieldProblem>()
+  const problem = (p: FieldProblem) => {
+    if (!problems.has(p.field)) problems.set(p.field, { ...p, ask: p.ask ?? askFor(p.field.replace(/^extra\./, '')), type: p.type ?? typeOf(p.field) })
+  }
+  const put = (setting: string, field: string, value: unknown) => {
+    if (field in body) return problem({ field: setting, reason: 'not_supported', got: args[setting] })
+    body[field] = value
+    owner.set(field, setting)
+  }
+  const notAllowed = (setting: string, got: unknown, allowed: unknown[]) =>
+    problem({ field: setting, reason: 'not_allowed', got, allowed, suggested: nearest(got, allowed) })
+
+  /** One setting value → the vendor field's own type and spelling. */
+  const convert = (setting: string, field: string, value: unknown): { ok: unknown } | null => {
+    const p = prop(field)
+    if (setting === 'duration' && known) {
+      if (p.enum?.length) {
+        const hit = p.enum.find((e) => secondsOf(e) === value)
+        if (hit !== undefined) return { ok: hit }
+        notAllowed(setting, value, p.enum.map(secondsOf).filter((v) => v !== null))
+        return null
+      }
+      if (value === 'auto') {
+        notAllowed(setting, value, [])
+        return null
+      }
+      if ((p.min != null && Number(value) < p.min) || (p.max != null && Number(value) > p.max)) {
+        problem({ field: setting, reason: 'not_allowed', got: value, allowed: [p.min, p.max], suggested: Math.min(Math.max(Number(value), p.min ?? -Infinity), p.max ?? Infinity) })
+        return null
+      }
+      return { ok: p.types.has('string') && !p.types.has('integer') ? String(value) : value }
+    }
+    if (setting === 'generate_audio' && p.enum?.length) {
+      const hit = p.enum.find((e) => BOOL[String(e).toLowerCase()] === value)
+      return hit !== undefined ? { ok: hit } : (notAllowed(setting, value, [true, false]), null)
+    }
+    if (p.enum?.length) {
+      const hit = p.enum.find((e) =>
+        typeof e === 'string' && typeof value === 'string' ? e.toLowerCase() === value.toLowerCase() : e === value
+      )
+      if (hit !== undefined) return { ok: hit }
+      notAllowed(setting, value, p.enum)
+      return null
+    }
+    if (typeof value === 'number' && ((p.min != null && value < p.min) || (p.max != null && value > p.max))) {
+      problem({ field: setting, reason: 'not_allowed', got: value, allowed: [p.min, p.max] })
+      return null
+    }
+    return { ok: value }
+  }
+
+  /** Shape (and k-size) on models that size by `image_size`: preset when it really matches, else width/height. */
+  const sizeImage = (shape: unknown, scale: string | undefined) => {
+    const p = prop('image_size')
+    const presets = (p.enum ?? (json ? [] : Object.keys(PRESETS))).filter((e): e is string => typeof e === 'string' && e in PRESETS)
+    const longEdge = scale ? magnitude(scale) * 1.024 : 1024
+    if (shape !== undefined && !scale) {
+      const preset = presets.find((e) => PRESETS[e]!.shape === shape)
+      if (preset) return put('aspect_ratio', 'image_size', preset)
+    }
+    const r = shape === undefined ? 1 : ratio(String(shape))
+    if (!p.sizeObject || !Number.isFinite(r)) {
+      notAllowed('aspect_ratio', shape, [...new Set(presets.map((e) => PRESETS[e]!.shape))])
+      return
+    }
+    const w = r >= 1 ? longEdge : longEdge * r
+    const h = r >= 1 ? longEdge / r : longEdge
+    if (Math.max(w, h) > p.sizeObject.max) {
+      problem({ field: scale ? 'resolution' : 'aspect_ratio', reason: 'not_allowed', got: scale ?? shape })
+      return
+    }
+    put('aspect_ratio', 'image_size', { width: round16(w), height: round16(h) })
+  }
 
   for (const key of Object.keys(args)) {
-    if (!CONTROL_KEYS.has(key) && !(CANONICAL_KEYS as readonly string[]).includes(key)) {
-      return { error: `unknown parameter: ${key} (put model-specific options in extra)` }
-    }
+    if (CONTROL_KEYS.has(key)) continue
+    if (!MEDIA_SETTING_KEYS.includes(key)) problem({ field: key, reason: 'not_supported', got: args[key] })
   }
 
-  for (const [key, synonyms] of Object.entries(SCALAR_SYNONYMS)) {
-    const value = args[key]
+  const scaled = typeof args.resolution === 'string' && SIZE_SCALE.test(args.resolution) && !has('resolution') && has('image_size')
+  for (const [setting, names] of Object.entries(TARGETS)) {
+    const value = args[setting]
     if (value === undefined || value === null || value === '') continue
-    const field = fields ? synonyms.find(has) : synonyms[0]
-    if (field) body[field] = vendorCase(field, value)
-    else if (key === 'aspect_ratio' && has('image_size') && IMAGE_SIZE_PRESETS[String(value)]) {
-      body.image_size = IMAGE_SIZE_PRESETS[String(value)]
+    settings[setting] = value
+    if (setting === 'resolution' && scaled) continue
+    const field = pick(names) ?? (setting === 'resolution' ? pick(['quality']) : undefined)
+    if (field) {
+      const v = convert(setting, field, value)
+      if (v) put(setting, field, v.ok)
+    } else if (setting === 'aspect_ratio' && has('image_size')) {
+      sizeImage(value, scaled ? String(args.resolution) : undefined)
+    } else {
+      problem({ field: setting, reason: 'not_supported', got: value })
     }
   }
+  if (scaled && args.aspect_ratio === undefined) sizeImage(undefined, String(args.resolution))
 
   for (const [key, { single, list }] of Object.entries(REF_FIELDS)) {
-    if (args[key] === undefined || args[key] === null) continue
-    const refs = refList(args[key], key)
-    if ('error' in refs) return refs
+    const refs = args[key]
+    if (refs === undefined || refs === null) continue
+    if (!Array.isArray(refs) || refs.some((v) => typeof v !== 'string' || !v.trim())) {
+      problem({ field: key, reason: 'not_allowed', got: refs })
+      continue
+    }
     if (refs.length === 0) continue
-    const singleField = fields ? single.find(has) : single[0]
-    const listField = fields ? list.find(has) : list[0]
-    if (refs.length === 1 && singleField) body[singleField] = refs[0]
-    else if (listField) body[listField] = refs
-    else if (singleField) return { error: `this model accepts only 1 item in ${key}` }
-    else return { error: `this model does not accept ${key}` }
+    settings[key] = refs
+    const singleField = known ? single.find((f) => has(f) && !(f in body)) : single[0]
+    const listField = known ? list.find(has) : list[0]
+    if (refs.length === 1 && singleField) put(key, singleField, refs[0])
+    else if (listField) put(key, listField, refs)
+    else if (singleField) problem({ field: key, reason: 'not_allowed', got: refs.length, allowed: [1] })
+    else problem({ field: key, reason: 'not_supported', got: refs })
   }
 
   const extra = args.extra
   if (extra !== undefined && extra !== null) {
-    if (typeof extra !== 'object' || Array.isArray(extra)) return { error: 'extra must be an object' }
-    for (const [field, value] of Object.entries(extra as Record<string, unknown>)) {
-      if (fields && !has(field)) return { error: `extra.${field} is not an input of this model` }
-      if (field in body) return { error: `extra.${field} duplicates a canonical parameter` }
-      body[field] = value
+    if (typeof extra !== 'object' || Array.isArray(extra)) problem({ field: 'extra', reason: 'not_allowed', got: extra })
+    else {
+      for (const [field, value] of Object.entries(extra as Json)) {
+        if (known && !has(field)) problem({ field: `extra.${field}`, reason: 'not_supported', got: value })
+        else if (field in body) problem({ field: `extra.${field}`, reason: 'not_supported', ask: `Use the ${owner.get(field)} setting instead.` })
+        else {
+          body[field] = value
+          owner.set(field, `extra.${field}`)
+        }
+      }
     }
   }
 
-  for (const field of schema?.required ?? []) {
-    if (body[field] === undefined) return { error: `missing required input: ${field}` }
+  if (json) {
+    for (const setting of DEFAULTED) {
+      if (args[setting] !== undefined || problems.has(setting)) continue
+      const field = setting === 'aspect_ratio' && !has('aspect_ratio') && has('image_size') ? 'image_size' : pick(TARGETS[setting]!) ?? (setting === 'resolution' ? pick(['quality']) : undefined)
+      if (!field || field in body) continue
+      const d = (jsonProps[field] as Json | undefined)?.default
+      if (d === undefined || d === null) continue
+      body[field] = d
+      owner.set(field, setting)
+      const shown =
+        setting === 'duration' ? secondsOf(d) : setting === 'generate_audio' && typeof d === 'string' ? BOOL[d.toLowerCase()] : field === 'image_size' ? (typeof d === 'string' ? PRESETS[d]?.shape : undefined) : d
+      if (shown !== undefined && shown !== null) settings[setting] = shown
+    }
+  }
+
+  const settingFor = (field: string): string => {
+    if (owner.has(field)) return owner.get(field)!
+    for (const [setting, names] of Object.entries(TARGETS)) if (names.includes(field)) return field === 'image_url' && opts.type !== 'video' ? 'image_refs' : setting
+    for (const [setting, { single, list }] of Object.entries(REF_FIELDS)) if (single.includes(field) || list.includes(field)) return setting
+    return `extra.${field}`
+  }
+
+  for (const field of required) {
+    if (body[field] === undefined) problem({ field: settingFor(field), reason: 'missing' })
+  }
+
+  const validate = json && problems.size === 0 ? validatorFor(json) : null
+  if (json && problems.size === 0 && !validate) problem({ field: 'model', reason: 'not_supported', ask: 'This model cannot be used right now.' })
+  if (validate && !validate(body)) {
+    for (const e of validate.errors ?? []) {
+      if (e.keyword === 'if' || e.keyword === 'anyOf' || e.keyword === 'oneOf') continue
+      const params = e.params as { missingProperty?: string; additionalProperty?: string; allowedValue?: unknown; allowedValues?: unknown[] }
+      const field = params.missingProperty ?? params.additionalProperty ?? e.instancePath.split('/')[1] ?? ''
+      if (!field) continue
+      const setting = settingFor(field)
+      const linked = /\/(then|else)\//.test(e.schemaPath)
+      const allowed = params.allowedValues ?? (params.allowedValue !== undefined ? [params.allowedValue] : undefined)
+      problem({
+        field: setting,
+        reason: linked ? 'needs_other' : e.keyword === 'required' ? 'missing' : e.keyword === 'additionalProperties' ? 'not_supported' : 'not_allowed',
+        ...(args[setting] !== undefined ? { got: args[setting] } : {}),
+        ...(allowed ? { allowed, suggested: allowed[0] } : {}),
+      })
+    }
+  }
+
+  if (problems.size) {
+    const order = (p: FieldProblem) => {
+      const i = Object.keys(args).indexOf(p.field.replace(/^extra\..*/, 'extra'))
+      return i === -1 ? Infinity : i
+    }
+    return { fields: [...problems.values()].sort((a, b) => order(a) - order(b)) }
   }
   if (typeof args.run_id === 'string') body.run_id = args.run_id
-  return { body }
+  return { body, settings }
 }

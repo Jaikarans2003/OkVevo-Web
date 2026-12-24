@@ -299,5 +299,46 @@ async function finishMedia(holdId: string) {
   assert.equal(await balance(uid), 1000, 'cancelled job is not charged')
 }
 
+// --- Quote errors in OkVevo names: lookup by name, nearest models, fewest-problem route. ---
+{
+  const quote = (model: string, args: Record<string, unknown>) =>
+    quoteMediaModel({ modelOrEndpoint: model, args, runId: `q-${stamp}`, canonical: true })
+  await sql`update public.media_models set display_name = ${`Ledger Failover ${stamp}`} where id = ${modelId}`
+  const byName = await quote(`ledger FAILOVER ${stamp}`, { prompt: 'x' })
+  assert.ok(!('error' in byName) && byName.modelId === modelId, 'display name finds the model')
+
+  const missing = await quote(`ledger-failovr-${stamp}`, { prompt: 'x' })
+  assert.ok('error' in missing && missing.body?.error.code === 'model_not_found')
+  const nearest = missing.body?.error as { nearest?: string[] } | undefined
+  assert.ok(nearest?.nearest?.includes(modelId), 'nearest 5 includes the close match')
+
+  const spelled = await quote(modelId, { prompt: 'x', duration: '8 minutes' })
+  assert.ok('error' in spelled && spelled.status === 400)
+  assert.deepEqual(
+    spelled.body?.error.fields?.map((f) => [f.field, f.reason]),
+    [['duration', 'not_allowed']]
+  )
+
+  await sql`
+    update public.media_model_routes
+       set vendor_input_schema = case vendor
+         when 'fal' then ${sql.json({ json_schema: { properties: { prompt: { type: 'string' }, seed: { type: 'integer' } } } })}
+         else ${sql.json({ json_schema: { properties: { prompt: { type: 'string' } } } })}
+       end
+     where model_id = ${modelId}
+  `
+  const unsupported = await quote(modelId, { prompt: 'x', seed: 1, num_outputs: 2 })
+  assert.ok('error' in unsupported && unsupported.body?.error.code === 'invalid_setting')
+  assert.deepEqual(
+    unsupported.body?.error.fields?.map((f) => [f.field, f.reason]),
+    [['num_outputs', 'not_supported']],
+    'the route with the fewest problems answers'
+  )
+  const ok = await quote(modelId, { prompt: 'x', seed: 1 })
+  assert.ok(!('error' in ok))
+  assert.deepEqual(ok.candidates.map((c) => c.vendor), ['fal'], 'only the route that takes seed is quoted')
+  assert.equal(ok.request.seed, 1)
+}
+
 console.log('failover.ledgercheck: ok')
 await sql.end({ timeout: 1 })

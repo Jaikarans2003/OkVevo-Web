@@ -17,6 +17,8 @@ import {
   type RoutePrice,
 } from './mediaPrice'
 import { mapCanonicalArgs } from './canonical'
+import { mediaErrorBody, mediaErrorStatus, type MediaErrorCode } from './errors'
+import { findModel, normalizeRequest } from './request'
 import { orderRoutes, type PriceCertainty } from './router'
 import { listAvailableRoutes, resolveActiveModelId } from './routes'
 import { isClipPriced, sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './sourceClip'
@@ -34,6 +36,8 @@ export type MediaQuoteResult = {
   candidates: QuoteCandidate[]
   /** Body for the chosen route. */
   vendorArgs: Record<string, unknown>
+  /** The client's request after normalization: one hash for every spelling. */
+  request: Record<string, unknown>
 }
 
 export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen): PriceSnapshot {
@@ -65,14 +69,32 @@ function certaintyOf(p: RoutePrice): PriceCertainty {
   return p.costSource
 }
 
+export type MediaQuoteError = { error: string; status: number; body?: ReturnType<typeof mediaErrorBody> }
+
+function coded(code: MediaErrorCode, extra?: Parameters<typeof mediaErrorBody>[1]): MediaQuoteError {
+  const body = mediaErrorBody(code, extra)
+  return { error: body.error.message, status: mediaErrorStatus(code), body }
+}
+
 export async function quoteMediaModel(opts: {
   modelOrEndpoint: string
   args: Record<string, unknown>
   runId: string
-  /** B4: args are canonical params; map them onto each route's input schema. */
+  /** B4: args are an OkVevo request; translate them onto each route's vendor schema. */
   canonical?: boolean
-}): Promise<MediaQuoteResult | { error: string; status: number }> {
-  const modelId = await resolveActiveModelId(opts.modelOrEndpoint)
+}): Promise<MediaQuoteResult | MediaQuoteError> {
+  let request = opts.args
+  let modelId: string | null
+  if (opts.canonical) {
+    const normalized = normalizeRequest(opts.args)
+    if ('fields' in normalized) return coded('invalid_setting', { fields: normalized.fields })
+    request = normalized.request
+    const found = await findModel(opts.modelOrEndpoint)
+    if ('nearest' in found) return coded('model_not_found', { nearest: found.nearest })
+    modelId = found.id
+  } else {
+    modelId = await resolveActiveModelId(opts.modelOrEndpoint)
+  }
   if (!modelId) {
     return { error: `unknown or inactive model: ${opts.modelOrEndpoint}`, status: 400 }
   }
@@ -85,15 +107,17 @@ export async function quoteMediaModel(opts: {
   }
 
   const mapped = routes.map((route) =>
-    opts.canonical ? mapCanonicalArgs(opts.args, route.vendor_input_schema) : { body: opts.args }
+    opts.canonical ? mapCanonicalArgs(request, route.vendor_input_schema, { type: model.type }) : { body: request }
   )
   const usable = routes.flatMap((route, i) => {
-    const m = mapped[i]
+    const m = mapped[i]!
     return 'body' in m ? [{ route, args: capTokenArgs(route.vendor_model_id, m.body) }] : []
   })
   if (usable.length === 0) {
-    const first = mapped.find((m): m is { error: string } => 'error' in m)
-    return { error: first?.error ?? 'invalid input', status: 400 }
+    const fewest = mapped
+      .flatMap((m) => ('fields' in m ? [m.fields] : []))
+      .sort((a, b) => a.length - b.length)[0]
+    return coded('invalid_setting', { fields: fewest ?? [] })
   }
 
   const priced = await Promise.all(
@@ -144,5 +168,6 @@ export async function quoteMediaModel(opts: {
     chosen,
     candidates,
     vendorArgs: chosen.args,
+    request,
   }
 }

@@ -19,7 +19,8 @@ export const MEDIA_REQUEST_SCHEMA = {
   properties: {
     prompt: { type: 'string' },
     negative_prompt: { type: 'string' },
-    aspect_ratio: { type: 'string', pattern: '^(\\d+(\\.\\d+)?:\\d+(\\.\\d+)?|auto)$' },
+    // Named shapes are the only non-ratio values in the vendor schemas (Happy Wan Prime, Seedance).
+    aspect_ratio: { type: 'string', pattern: '^(\\d+(\\.\\d+)?:\\d+(\\.\\d+)?|auto|adaptive|uhd|dci)$' },
     resolution: { type: 'string', minLength: 1 },
     duration: { anyOf: [{ type: 'integer', minimum: 1 }, { const: 'auto' }] },
     num_outputs: { type: 'integer', minimum: 1 },

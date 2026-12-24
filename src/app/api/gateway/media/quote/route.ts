@@ -58,7 +58,9 @@ export async function POST(request: NextRequest) {
 
   const canonical = typeof body.model === 'string' && body.model.trim() !== ''
   const quoted = await quoteMediaModel({ modelOrEndpoint, args, runId, canonical })
-  if ('error' in quoted) return jsonError(quoted.status, quoted.error)
+  if ('error' in quoted) {
+    return quoted.body ? NextResponse.json(quoted.body, { status: quoted.status }) : jsonError(quoted.status, quoted.error)
+  }
 
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS).toISOString()
   return NextResponse.json({
