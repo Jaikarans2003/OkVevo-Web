@@ -21,5 +21,6 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
   const [job] = await sql<{ state: string }[]>`select state from public.media_jobs where id = ${id} and user_id = ${uid}`
   if (!job) return NOT_FOUND()
   if (job.state === 'completed' || job.state === 'failed') return NextResponse.json({ ok: true, state: 'done' })
-  return handleCancel(uid, id)
+  const res = await handleCancel(uid, id)
+  return res.status === 404 ? NOT_FOUND() : res
 }

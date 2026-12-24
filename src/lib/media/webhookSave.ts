@@ -33,7 +33,7 @@ export async function saveWebhookResult(o: {
              result = ${sql.json((o.result ?? null) as never)},
              result_state = ${o.state},
              result_at = coalesce(result_at, now())
-       where hold_id = ${a.hold_id} and attempt_n = ${a.attempt_n}
+       where hold_id = ${a.hold_id} and attempt_n = ${a.attempt_n} and result_state is distinct from 'success'
     `
   } else if (waiting) {
     await sql`

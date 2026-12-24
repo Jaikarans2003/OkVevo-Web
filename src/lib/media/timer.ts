@@ -95,7 +95,7 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
   if (hold?.cancelRequested && hold.status !== 'released' && hold.status !== 'settled' && age > REFUND_ALERT_MS) {
     await alert('media-refund-pending', job.id, `stop requested but credits still held after ${Math.round(age / 60_000)} min`)
   }
-  if (job.state === 'queued') {
+  if (job.state === 'queued' && hold?.status !== 'submitted') {
     if (hold?.status === 'dispatching') return (await resumeStuckMediaSubmit(job.id)) ? 'pending' : 'skipped'
     if (hold?.status === 'unknown' && age > UNKNOWN_RELEASE_MS) {
       return (await returnHold(job.id, { reason: 'submit_unknown', why: 'vendor never confirmed the submit in 30 min', from: ['unknown'] })) ? 'released' : 'skipped'
@@ -119,6 +119,7 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
       : await vendor.getResult(statusUrl)
   } catch (err) {
     console.error('timer vendor check failed', job.id, err)
+    if (age > RUNNING_LIMIT_MS) await alert('media-status-unreachable', job.id, `vendor status check still failing after ${Math.round(age / 60_000)} min; credits held`)
     return 'pending'
   }
   if (result.state === 'pending') return age > RUNNING_LIMIT_MS ? giveUp(job, attempts, 'still running after 2 h') : 'pending'
@@ -133,6 +134,7 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
   const settleId = vendor.settleKey === 'hold' || !job.vendor_request_id ? job.id : job.vendor_request_id
   const settled = await settleFalJob({ requestId: settleId, ok, payload: ok ? result.payload : undefined, failureDetail: ok ? undefined : result.payload })
   if (settled === 'retry' && nowMs - firstSeen > SAVE_GIVE_UP_MS) {
+    if ((await readTimerJob(job.id))?.error?.code === 'unknown_output') return 'held'
     // Another finisher holding the lease may be about to save and charge: wait for it.
     const [leased] = await sql`select 1 from public.media_jobs where id = ${job.id} and state = 'finalizing' and finalizing_until > now()`
     if (leased) return 'pending'
@@ -149,18 +151,20 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
  * shown, never charged. Results from a vendor that was replaced stay ignored
  * because the job they belong to completed with the other vendor's file.
  */
-export async function deliverLateFiles(limit = 10): Promise<number> {
+export async function deliverLateFiles(limit = 10, deadlineMs = Infinity): Promise<number> {
   const rows = await sql<{ hold_id: string; attempt_n: number }[]>`
     select a.hold_id, a.attempt_n
       from public.media_job_attempts a join public.media_jobs m on m.id = a.hold_id
      where m.state = 'failed' and m.outputs is null and a.result_state = 'success'
        and a.result_at > now() - interval '7 days'
        and coalesce(m.error->>'code', '') not in ('no_output', 'unknown_output')
+       and (a.vendor <> 'fal' or a.status_url is not null)
      order by a.updated_at
      limit ${limit}
   `
   let delivered = 0
   for (const r of rows) {
+    if (Date.now() >= deadlineMs) break
     const a = (await listMediaAttempts(r.hold_id)).find((x) => x.attempt_n === r.attempt_n)
     const vendor = a && mediaVendor(a.vendor)
     if (!a || !vendor) continue
@@ -192,7 +196,7 @@ export async function deliverLateFiles(limit = 10): Promise<number> {
 export async function runTimer(o: { deadlineMs: number; batch?: number; parallel?: number }): Promise<Record<CheckOutcome, number>> {
   const counts: Record<CheckOutcome, number> = { closed: 0, finished: 0, pending: 0, released: 0, held: 0, skipped: 0 }
   const parallel = o.parallel ?? 4
-  counts.finished += await deliverLateFiles()
+  counts.finished += await deliverLateFiles(10, o.deadlineMs - 20_000)
   while (Date.now() < o.deadlineMs) {
     const jobs = await claimJobsToCheck(o.batch ?? 20)
     if (jobs.length === 0) break
