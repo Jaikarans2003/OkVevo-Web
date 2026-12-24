@@ -18,8 +18,8 @@ const fields = (r: ReturnType<typeof mapCanonicalArgs>) =>
 
 assert.deepEqual(
   body(mapCanonicalArgs({ prompt: 'a cat', image_refs: ['https://x/a.png'], duration: 5, run_id: 'r1' }, video)),
-  { prompt: 'a cat', duration: 5, image_url: 'https://x/a.png', run_id: 'r1' },
-  'single ref → single field; run_id kept'
+  { prompt: 'a cat', duration: 5, image_url: 'https://x/a.png' },
+  'single ref → single field; run_id stays out of the vendor body (estimate and submit see the quoted request)'
 )
 assert.deepEqual(
   fields(mapCanonicalArgs({ prompt: 'a cat', image_refs: ['https://x/a.png'], seed: 1 }, video)),

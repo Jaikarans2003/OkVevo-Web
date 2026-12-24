@@ -17,6 +17,7 @@ const { vendors } = await import('./vendors')
 const { quoteMediaModel } = await import('./quote')
 const { resolveMediaPrice } = await import('./mediaPrice')
 const { listMediaModels } = await import('./catalogApi')
+const { lastGoodPricing } = await import('./catalogSync')
 
 type Estimate = { costUsd: number; listUsd: number; percentDiscount: number } | null
 const plans: Record<string, Estimate[]> = {}
@@ -197,6 +198,18 @@ const quote = (id: string, args: Record<string, unknown>) =>
   const unpriced = await model()
   const { models: none } = await listMediaModels({ q: unpriced.id })
   assert.ok(!none.some((x) => x.id === unpriced.id), 'a route with no stored price is not listed')
+
+  // A failed estimate during catalog sync keeps the route's last live list price (it had settings);
+  // a price stored before W2 (no settings) or an unavailable route is not kept.
+  assert.deepEqual(await lastGoodPricing('fal', m.fal), {
+    reference_price_credits: 900,
+    tier_key: 'resolution=720p',
+    settings: { duration: 8, resolution: '720p' },
+  })
+  await sql`update public.media_model_routes set pricing = ${sql.json({ reference_price_credits: 5 } as never)} where vendor_model_id = ${unpriced.fal}`
+  assert.equal(await lastGoodPricing('fal', unpriced.fal), null, 'pre-W2 price is not a live price')
+  await sql`update public.media_model_routes set available = false where vendor_model_id = ${m.hf}`
+  assert.equal(await lastGoodPricing('higgsfield', m.hf), null, 'hidden route stays hidden')
 }
 
 console.log('livePrice.ledgercheck: ok')

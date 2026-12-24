@@ -16,6 +16,13 @@ assert.equal(
   'generate_audio=true,quality=high,resolution=720p'
 )
 assert.equal(tierKeyFor({ audio: 'https://x/a.mp3' }), 'default', 'audio URLs are inputs, not tiers')
+// Every price-affecting switch is in the key, so one manual row never prices two settings.
+assert.notEqual(tierKeyFor({ resolution: '720p', sound: 'on' }), tierKeyFor({ resolution: '720p', sound: 'off' }), 'Higgsfield sound on/off')
+assert.equal(tierKeyFor({ sound: 'ON', mode: 'Pro' }), 'mode=pro,sound=on')
+assert.equal(tierKeyFor({ generate_audio_switch: false }), 'generate_audio_switch=false')
+assert.equal(tierKeyFor({ audio: true }), 'audio=true', 'audio as a switch is a tier')
+assert.equal(tierKeyFor({ image_size: 'Square_HD' }), 'image_size=square_hd')
+assert.equal(tierKeyFor({ image_size: { width: 512, height: 512 } }), 'image_size=512x512')
 
 assert.equal(referenceScale('video', { duration: '10' }), 2)
 assert.equal(referenceScale('video', { duration: '5s' }), 1)

@@ -189,8 +189,19 @@ async function defaultPrice(
     scale: referenceScale(type, mapped.body, schema.fields),
     videoInput: attachesVideo(mapped.body) && !isClipPriced(vendor, schema),
   })
-  const { prompt: _prompt, ...settings } = mapped.settings
+  const settings = Object.fromEntries(
+    Object.entries(mapped.settings).filter(([k]) => k !== 'prompt' && !/(_image|_refs)$/.test(k))
+  )
   return price ? { price, settings } : null
+}
+
+/** The route's stored live list price (it carries settings) while the route is available; else null. */
+export async function lastGoodPricing(vendor: 'fal' | 'higgsfield', path: string): Promise<Record<string, unknown> | null> {
+  const [row] = await sql<{ pricing: Record<string, unknown> }[]>`
+    select pricing from public.media_model_routes
+     where vendor = ${vendor} and vendor_model_id = ${path} and available and pricing ? 'settings'
+  `
+  return row?.pricing ?? null
 }
 
 async function upsertFalEndpoint(
@@ -206,9 +217,11 @@ async function upsertFalEndpoint(
   const description = stripMediaVendorNames(discovered?.description ?? '')
   const modes = discovered?.modes?.length ? discovered.modes : inferModes(endpoint, typeResolved)
   const checked = await checkedSchema('fal', endpoint, typeResolved, await readFalInputSchema(endpoint))
-  const listed = checked.schema && !checked.hiddenReason ? await defaultPrice('fal', endpoint, typeResolved, checked.schema) : null
-  const price = listed?.price ?? null
-  const available = Boolean(price)
+  const schema = checked.hiddenReason ? null : checked.schema
+  const listed = schema ? await defaultPrice('fal', endpoint, typeResolved, schema) : null
+  // A failed estimate here is one sync, not "never prices live": keep the last live list price.
+  const pricingJson = listed ? routePricingJson(listed.price, listed.settings) : schema ? await lastGoodPricing('fal', endpoint) : null
+  const available = Boolean(pricingJson)
   const status = available ? 'active' : 'hidden'
   const hiddenReason = available ? null : checked.hiddenReason ?? 'needs_price'
 
@@ -242,7 +255,6 @@ async function upsertFalEndpoint(
       updated_at = now()
   `
 
-  const pricingJson = listed ? routePricingJson(listed.price, listed.settings) : null
   const inputSchema = checked.schema
 
   await sql`
@@ -280,10 +292,10 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
   const path = entry.rest_model_path
   const checked =
     path && !entry.hidden_reason ? await checkedSchema('higgsfield', path, entry.type, higgsfieldRouteSchema(entry)) : null
-  const listed =
-    path && checked?.schema && !checked.hiddenReason ? await defaultPrice('higgsfield', path, entry.type, checked.schema) : null
-  const price = listed?.price ?? null
-  const available = Boolean(price)
+  const schema = checked?.hiddenReason ? null : checked?.schema
+  const listed = path && schema ? await defaultPrice('higgsfield', path, entry.type, schema) : null
+  const pricingJson = listed ? routePricingJson(listed.price, listed.settings) : path && schema ? await lastGoodPricing('higgsfield', path) : null
+  const available = Boolean(pricingJson)
   const hiddenReason = available ? null : entry.hidden_reason ? 'vendor_rejects' : checked?.hiddenReason ?? 'needs_price'
 
   await sql`
@@ -326,7 +338,7 @@ async function upsertHiggsfieldEntry(entry: HiggsfieldMapEntry): Promise<'active
         ${modelId},
         ${'higgsfield'},
         ${path},
-        ${listed ? sql.json(routePricingJson(listed.price, listed.settings) as never) : null},
+        ${pricingJson ? sql.json(pricingJson as never) : null},
         ${sql.json((checked?.schema ?? higgsfieldRouteSchema(entry) ?? {}) as never)},
         ${available},
         now(),

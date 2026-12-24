@@ -144,6 +144,7 @@ export async function estimateFalItems(
         method: 'POST',
         headers: falHeaders(key),
         cache: 'no-store',
+        signal: AbortSignal.timeout(8_000),
         body: JSON.stringify({
           items: items.map((i) => ({ endpoint_id: i.endpoint, input: i.input })),
         }),

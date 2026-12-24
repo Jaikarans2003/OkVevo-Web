@@ -36,17 +36,23 @@ export function referenceArgs(type: 'image' | 'video'): Record<string, unknown> 
   return { prompt: 'a red square', num_images: 1, image_size: 'square_hd' }
 }
 
-/** Price-tier inputs (Decision 19): resolution / quality enums, audio booleans. */
+/** Price-tier inputs (Decision 19): resolution / quality enums, audio booleans; tierKeyFor adds the other price switches. */
 export const TIER_STRING_KEYS = ['resolution', 'quality'] as const
 export const TIER_AUDIO_KEYS = ['generate_audio', 'enable_audio', 'with_audio'] as const
 
 /** `k=v` pairs sorted by key, e.g. `generate_audio=true,resolution=1080p`; else `default`. */
 export function tierKeyFor(args: Record<string, unknown>): string {
   const parts: string[] = []
-  for (const k of [...TIER_STRING_KEYS, ...TIER_AUDIO_KEYS].sort()) {
+  const keys = [...TIER_STRING_KEYS, ...TIER_AUDIO_KEYS, 'audio', 'generate_audio_switch', 'image_size', 'mode', 'sound']
+  for (const k of keys.sort()) {
     const v = args[k]
+    const size = v as { width?: unknown; height?: unknown } | null
+    if (k === 'audio' && typeof v === 'string' && !/^(on|off)$/i.test(v.trim())) continue
     if (typeof v === 'string' && v.trim()) parts.push(`${k}=${v.trim().toLowerCase()}`)
     if (typeof v === 'boolean') parts.push(`${k}=${v}`)
+    if (k === 'image_size' && typeof size?.width === 'number' && typeof size.height === 'number') {
+      parts.push(`${k}=${size.width}x${size.height}`)
+    }
   }
   return parts.length ? parts.join(',') : 'default'
 }

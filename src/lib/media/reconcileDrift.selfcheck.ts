@@ -26,17 +26,12 @@ const report = manualCostReport(
 assert.deepEqual(report.stale, ['fal a [default] $0.1'])
 assert.deepEqual(report.estimates, ['higgsfield c [resolution=720p] $0.3'])
 
-// Models hidden as needs_price: the daily alert names the ones added in the last day, and the total.
+// Every model hidden as needs_price is listed daily, old ones included.
 assert.equal(
-  needsPriceAlert(
-    [
-      { id: 'new-video', created_at: new Date(now - 3600_000) },
-      { id: 'old-image', created_at: new Date(now - 3 * 864e5) },
-    ],
-    now
-  ),
-  '1 new model waits for an approved price (hidden as needs_price): new-video. 2 in all.'
+  needsPriceAlert(['new-video', 'old-image']),
+  '2 models wait for an approved price (hidden as needs_price): new-video, old-image.'
 )
-assert.equal(needsPriceAlert([{ id: 'old-image', created_at: new Date(now - 3 * 864e5) }], now), null, 'nothing new → no alert')
+assert.equal(needsPriceAlert(['old-image']), '1 model waits for an approved price (hidden as needs_price): old-image.')
+assert.equal(needsPriceAlert([]), null, 'none → no alert')
 
 console.log('reconcileDrift.selfcheck: ok')

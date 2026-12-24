@@ -343,7 +343,6 @@ export function mapCanonicalArgs(
     }
     return { fields: [...problems.values()].sort((a, b) => order(a) - order(b)) }
   }
-  if (typeof args.run_id === 'string') body.run_id = args.run_id
   return { body, settings }
 }
 
