@@ -340,6 +340,38 @@ for (const file of ['src/lib/media/finish.ts', 'src/lib/media/jobs.ts', 'src/lib
   await ledgerClean('no file')
 }
 
+// --- Every reply shape is saved and charged once (upscalers, video lists, single output objects). ---
+{
+  const shapes: Array<[string, unknown]> = [
+    ['image', { image: { url: 'https://vendor.test/up.png' } }],
+    ['videos', { videos: [{ url: 'https://vendor.test/v.mp4' }] }],
+    ['output', { output: { url: 'https://vendor.test/o.mp4' } }],
+  ]
+  for (const [name, reply] of shapes) {
+    const { uid, holdId } = await startRun({ model: hfOnly, submitters: fakes({ higgsfield: [accepted(`hf-shape-${name}-${stamp}`)] }) })
+    await settleFalJob({ requestId: holdId, ok: true, payload: reply })
+    await settleFalJob({ requestId: holdId, ok: true, payload: reply })
+    assert.equal(filesFor(holdId).length, 1, `${name}: file saved`)
+    assert.equal(await wallet(uid), 4000, `${name}: charged 1,000 once`)
+    assert.equal((await mediaRow(holdId))?.state, 'completed', `${name}: finished`)
+  }
+  await ledgerClean('reply shapes')
+}
+
+// --- Success with a file link we don't recognise: job stays open, admin alerted, never refunded as no_output. ---
+{
+  const { uid, holdId } = await startRun({ model: hfOnly, submitters: fakes({ higgsfield: [accepted(`hf-oddlink-${stamp}`)] }) })
+  const odd = { result_file: { url: 'https://vendor.test/r.bin' } }
+  assert.equal(await settleFalJob({ requestId: holdId, ok: true, payload: odd }), 'retry')
+  const row = await mediaRow(holdId)
+  assert.notEqual(row?.state, 'failed', 'not refunded as no_output')
+  assert.equal(row?.absorbed_credits, null)
+  assert.equal(await wallet(uid), 4000, 'credits stay held, nothing charged')
+  assert.equal((await ledger(holdId)).length, 0)
+  assert.ok((await sql`select 1 from public.ops_alerts where id like ${`falDrift-media-unknown-output-${holdId}-%`}`).length > 0, 'HIGH alert sent')
+  await ledgerClean('unknown link')
+}
+
 // --- Storage save fails for 10 min: never charged meanwhile; one charge and one file once it works. ---
 {
   const { uid, holdId } = await startRun({ model: hfOnly, submitters: fakes({ higgsfield: [accepted(`hf-store-${stamp}`)] }) })

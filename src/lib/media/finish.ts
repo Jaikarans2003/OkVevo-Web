@@ -12,7 +12,7 @@ import { reconcileCredits, releaseCredits } from '@/lib/gateway/debit'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 import { finalizeMediaCapture, mediaCaptureInputs } from './jobs'
-import { copyVendorOutputToStorage, extractOutputUrls } from './outputStorage'
+import { copyVendorOutputToStorage, extractOutputUrls, unknownOutputUrls } from './outputStorage'
 
 export type MediaOutput = { path: string; signedUrl: string; expiresAt: string; bytes: number }
 export type SaveOutput = (o: { runId: string; sourceUrl: string; index: number }) => Promise<MediaOutput>
@@ -121,6 +121,16 @@ export async function finishJob(o: {
 
   const outputs: MediaOutput[] = []
   const urls = o.payload === undefined ? [] : extractOutputUrls(o.payload)
+  const unknown = o.requireFile && urls.length === 0 ? unknownOutputUrls(o.payload) : []
+  if (unknown.length > 0) {
+    if (lease !== 'none') await releaseLease(o.holdId, lease)
+    await sql`update public.media_jobs set error = ${sql.json({ code: 'unknown_output' })} where id = ${o.holdId}`
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-unknown-output', id: o.holdId, text: `vendor reported success with ${unknown.length} file link(s) in an unknown place; job held, nothing charged or refunded` },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    )
+    return 'retry'
+  }
   if (o.requireFile && urls.length === 0) {
     const absorbed = { credits: o.charge?.actualCredits ?? 0, usd: o.charge?.priceUsd ?? 0, reason: 'no_output' }
     const released = await releaseCredits(o.holdId, {
