@@ -297,9 +297,12 @@ export async function finalizeMediaCapture(o: {
        set settle_state = 'final',
            settled_price_credits = ${o.credits},
            settled_cost_usd = ${o.costUsd},
-           absorbed_credits = coalesce(${o.absorbed?.credits ?? null}, absorbed_credits),
-           absorbed_usd = coalesce(${o.absorbed?.usd ?? null}, absorbed_usd),
-           absorbed_reason = coalesce(${o.absorbed?.reason ?? null}, absorbed_reason),
+           -- Adds to amounts recorded earlier; a re-run capture (job already final) adds nothing.
+           absorbed_credits = case when ${o.absorbed != null} and settle_state is distinct from 'final'
+                                   then coalesce(absorbed_credits, 0) + ${o.absorbed?.credits ?? 0} else absorbed_credits end,
+           absorbed_usd = case when ${o.absorbed != null} and settle_state is distinct from 'final'
+                               then coalesce(absorbed_usd, 0) + ${o.absorbed?.usd ?? 0} else absorbed_usd end,
+           absorbed_reason = coalesce(absorbed_reason, ${o.absorbed?.reason ?? null}),
            updated_at = now()
      where id = ${o.jobId}
   `

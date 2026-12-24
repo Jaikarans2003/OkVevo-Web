@@ -115,7 +115,7 @@ async function seedSubmitted(tag: string) {
 
 async function mediaRow(id: string) {
   const [m] = await sql`
-    select state, settle_state, settled_price_credits, quoted_price_credits, settings_row_id,
+    select state, settle_state, settled_price_credits, quoted_price_credits, settings_row_id, absorbed_credits, absorbed_usd, absorbed_reason,
            (select count(*)::int from public.media_settlements s where s.job_id = ${id}) as settlements
     from public.media_jobs where id = ${id}
   `
@@ -170,6 +170,18 @@ async function mediaRow(id: string) {
     finalCredits: 200,
     kind: 'absorbed_cost_overage',
   })
+}
+
+// --- A capture overage adds to an absorbed amount recorded earlier (e.g. a stray bill), once even when the capture re-runs. ---
+{
+  const { holdId, runId } = await seedSubmitted('d')
+  await sql`update public.media_jobs set absorbed_credits = 50, absorbed_usd = 0.02, absorbed_reason = 'stray_vendor_bill' where id = ${holdId}`
+  const overage = { credits: 30, usd: 0.01, reason: 'absorbed_cost_overage' }
+  for (let i = 0; i < 2; i++) await finalizeMediaCapture({ jobId: holdId, runId, credits: 200, costUsd: 0.5, kind: 'absorbed_cost_overage', absorbed: overage })
+  const row = await mediaRow(holdId)
+  assert.equal(row.absorbed_credits, 80, 'earlier amount kept, overage added once')
+  assert.equal(Number(row.absorbed_usd).toFixed(2), '0.03')
+  assert.equal(row.absorbed_reason, 'stray_vendor_bill')
 }
 
 console.log('mediaSettle.ledgercheck: ok')
