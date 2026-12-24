@@ -166,7 +166,7 @@ type Tally = { falItems: number; falPriced: number; hfPriced: number; changed: n
 
 /** The vendor body the route's list price is for (defaults and default length); null if it has none. */
 function listedBody(r: PricedRoute): Record<string, unknown> | null {
-  const mapped = r.vendor_input_schema ? listedRequest(r.vendor_input_schema, r.type) : null
+  const mapped = r.vendor_input_schema ? listedRequest(r.vendor_input_schema, r.type, r.vendor_model_id) : null
   return mapped && 'body' in mapped ? mapped.body : null
 }
 

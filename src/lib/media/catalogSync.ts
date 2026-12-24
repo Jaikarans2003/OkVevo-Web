@@ -180,7 +180,7 @@ async function defaultPrice(
   type: 'image' | 'video',
   schema: RouteSchema
 ): Promise<{ price: RoutePrice; listUsd: number; settings: Record<string, unknown> } | null> {
-  const mapped = listedRequest(schema, type)
+  const mapped = listedRequest(schema, type, path)
   if (!('body' in mapped)) return null
   // Clip-priced routes list the price of a 5 s source clip; the quote measures the real one.
   const clipSeconds = isClipPriced(vendor, schema) ? REFERENCE_SECONDS : undefined

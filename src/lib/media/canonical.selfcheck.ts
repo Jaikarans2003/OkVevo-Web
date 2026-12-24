@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 
 import { inputSchemaFromOpenApi } from '../fal/catalogEligibility.ts'
-import { mapCanonicalArgs } from './canonical.ts'
+import { listedRequest, mapCanonicalArgs } from './canonical.ts'
 
 const video = {
   fields: { prompt: 'scalar', image_url: 'scalar', duration: 'scalar', resolution: 'scalar', generate_audio: 'scalar' },
@@ -120,5 +120,20 @@ const minimax = {
 } as Parameters<typeof mapCanonicalArgs>[1]
 assert.deepEqual(body(mapCanonicalArgs({ prompt: 'x', resolution: '768p' }, minimax)), { prompt: 'x', resolution: '768P' })
 assert.deepEqual(fields(mapCanonicalArgs({ prompt: 'x', resolution: '1080p' }, minimax)), [['resolution', 'not_allowed']])
+
+// Routes that need "at least one" photo (fal says so only on submit): the list price asks with a sample.
+{
+  const schema = (props: Record<string, unknown>) => ({ json_schema: { properties: { prompt: { type: 'string' }, ...props } } }) as Parameters<typeof mapCanonicalArgs>[1]
+  const startOrEnd = schema({ start_image_url: { type: 'string' }, end_image_url: { type: 'string' } })
+  const refs = schema({ reference_image_urls: { type: 'array', items: { type: 'string' } } })
+  const edit = schema({ image_urls: { type: 'array', items: { type: 'string' } }, num_images: { type: 'integer', default: 1 } })
+  const listed = (s: typeof refs, type: 'image' | 'video', path?: string) => body(listedRequest(s, type, path))
+  assert.equal(typeof listed(startOrEnd, 'video', 'alibaba/happy-wan/image-to-video').start_image_url, 'string', 'image-to-video: sample start photo')
+  assert.equal((listed(refs, 'video', 'alibaba/happy-wan/reference-to-video').reference_image_urls as unknown[]).length, 1, 'reference: one sample photo')
+  assert.equal((listed(edit, 'image', 'xai/grok-imagine-image/v2.0/edit').image_urls as unknown[]).length, 1, 'edit: one sample photo')
+  assert.deepEqual(listed(startOrEnd, 'video', 'alibaba/happy-wan/text-to-video'), { prompt: 'a red square' }, 'text-to-video: no photo added')
+  assert.deepEqual(listed(startOrEnd, 'video'), { prompt: 'a red square' }, 'no path: unchanged')
+  assert.deepEqual(listed(schema({}), 'video', 'x/image-to-video'), { prompt: 'a red square' }, 'no photo input on the route: nothing added')
+}
 
 console.log('canonical.selfcheck: ok')

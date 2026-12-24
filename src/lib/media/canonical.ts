@@ -355,20 +355,34 @@ const SAMPLE_FILES: Record<string, unknown> = {
   audio_refs: [SAMPLE_MEDIA.audio],
 }
 
-/** The smallest request this route takes: a prompt (when it has one) plus sample files for required inputs. */
-export function sampleRequest(schema: RouteSchema, type: 'image' | 'video'): Record<string, unknown> {
+/** Routes that need at least one photo even when no single photo field is marked required. */
+const PHOTO_ROUTES: Array<[RegExp, 'start_image' | 'image_refs']> = [
+  [/image-to-video/, 'start_image'],
+  [/reference-to-video|\/edit(\/|$)/, 'image_refs'],
+]
+
+/**
+ * The smallest request this route takes: a prompt (when it has one) plus sample files for required
+ * inputs, and a sample photo when the route path says it needs one.
+ */
+export function sampleRequest(schema: RouteSchema, type: 'image' | 'video', path?: string): Record<string, unknown> {
   const base: Record<string, unknown> = { prompt: 'a red square' }
   const r = mapCanonicalArgs(base, schema, { type })
   for (const f of 'fields' in r ? r.fields : []) {
     if (f.reason === 'missing' && f.field in SAMPLE_FILES) base[f.field] = SAMPLE_FILES[f.field]
     if (f.reason === 'not_supported' && f.field === 'prompt') delete base.prompt
   }
+  const photo = path && !Object.keys(base).some((k) => k in SAMPLE_FILES) ? PHOTO_ROUTES.find(([re]) => re.test(path))?.[1] : undefined
+  if (photo) {
+    const tried = mapCanonicalArgs({ ...base, [photo]: SAMPLE_FILES[photo] }, schema, { type })
+    if (!('fields' in tried && tried.fields.some((f) => f.field === photo))) base[photo] = SAMPLE_FILES[photo]
+  }
   return base
 }
 
 /** The request a route's list price is for: its default settings and default length. */
-export function listedRequest(schema: RouteSchema, type: 'image' | 'video') {
-  return mapCanonicalArgs(sampleRequest(schema, type), schema, { type })
+export function listedRequest(schema: RouteSchema, type: 'image' | 'video', path?: string) {
+  return mapCanonicalArgs(sampleRequest(schema, type, path), schema, { type })
 }
 
 /** Each allowed value of each setting, in OkVevo spelling, read from the vendor schema. */
