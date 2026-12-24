@@ -80,7 +80,8 @@ export async function listMediaModels(opts: {
              ) as prices,
              (array_agg(r.vendor order by p.price_credits desc))[1] as vendor,
              (array_agg(r.vendor_model_id order by p.price_credits desc))[1] as vendor_model_id,
-             (array_agg(r.pricing ->> 'tier_key' order by p.price_credits desc))[1] as tier_key
+             (array_agg(r.pricing ->> 'tier_key' order by p.price_credits desc))[1] as tier_key,
+             (array_agg(r.pricing ->> 'cost_source' order by p.price_credits desc))[1] as cost_source
         from public.media_model_routes r
         -- The stored listed cost re-priced now, so a promotion that starts or ends shows at once.
         cross join lateral public.resolve_media_price(
@@ -89,7 +90,8 @@ export async function listMediaModels(opts: {
         ) p
        where r.model_id = m.id and r.available and (r.pricing ->> 'reference_cost_usd')::numeric > 0 and p.price_credits > 0
     ) best
-    left join lateral public.media_price_sale(best.vendor, best.vendor_model_id, best.tier_key) s on true
+    -- Sale history prices the unscaled row; only a live list price is the same request.
+    left join lateral public.media_price_sale(best.vendor, best.vendor_model_id, best.tier_key) s on best.cost_source = 'live'
     where m.status = 'active'
       and best.prices is not null
       and m.type in ('image', 'video')

@@ -152,6 +152,24 @@ await releaseMediaSyncLease(sql, MEDIA_SYNC_LEASE_ID)
     assert.equal(models.find((x) => x.id === id)?.sale, null, 'no sale against rows from before the switch')
   }
 
+  // A manual list price is scaled to the default length but sale history prices the 5 s row: no label.
+  {
+    const id = `ledger-sale-manual-${stamp}`
+    const salePath = `ledger/sale-manual-${stamp}`
+    await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, 'video', 'model', 'active')`
+    await sql`
+      insert into public.media_model_routes (model_id, vendor, vendor_model_id, available, vendor_input_schema)
+      values (${id}, 'fal', ${salePath}, true, ${sql.json(schemas.fal)})
+    `
+    await recordCost('fal', salePath, 'resolution=720p', { costUsd: 1, listUsd: 1, percentDiscount: 0 })
+    await recordCost('fal', salePath, 'resolution=720p', { costUsd: 0.5, listUsd: 0.5, percentDiscount: 0 })
+    const manual = { cost_source: 'manual', reference_cost_usd: 0.2, tier_key: 'resolution=720p', settings: { duration: '2', resolution: '720p' } }
+    await sql`update public.media_model_routes set pricing = ${sql.json(manual as never)} where vendor = 'fal' and vendor_model_id = ${salePath}`
+    const m = (await listMediaModels({ q: id })).models.find((x) => x.id === id)
+    assert.ok(m, 'manual price listed')
+    assert.equal(m.sale, null, 'no label on a manual list price')
+  }
+
   // An OkVevo promotion moves list price, label and quote together, with no catalog sync in between.
   {
     const id = `ledger-promo-${stamp}`
