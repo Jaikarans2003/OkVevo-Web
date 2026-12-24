@@ -164,9 +164,9 @@ export async function queryUsage(
       to_char(date_trunc(${params.bucket}, created_at at time zone ${tz}), ${fmt}) as bucket,
       ${keyFrag} as key,
       coalesce(nullif(requested_model, ''), model, '') as model_key,
-      (count(*) filter (where type = 'debit'))::int as requests,
+      (count(distinct coalesce(request_id, id)) filter (where type = 'debit'))::int as requests,
       (sum(case type when 'debit' then amount when 'refund' then -amount else 0 end))::int as credits,
-      (count(*) filter (where type = 'debit' and created_at >= ${fromUtc}))::int as cur_requests,
+      (count(distinct coalesce(request_id, id)) filter (where type = 'debit' and created_at >= ${fromUtc}))::int as cur_requests,
       sum(case when created_at >= ${fromUtc}
            then case type when 'debit' then amount when 'refund' then -amount else 0 end
            else 0 end)::int as cur_credits
