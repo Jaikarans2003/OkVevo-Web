@@ -119,6 +119,7 @@ assert.equal(pageRatio(FAL_PAGES['fal-ai/veo3.1']!, { generate_audio: true }), n
 // The fal job meter bills what fal runs: its defaults (sound on, 720p) fill a missing setting.
 assert.ok(Math.abs(adjustedUsd({ endpoint: 'fal-ai/veo3.1', args: { resolution: '4k' }, unitPrice: 0.4, qty: 8 }) - 0.6 * 8) < 1e-9);
 assert.ok(Math.abs(adjustedUsd({ endpoint: 'fal-ai/veo3.1', args: { generate_audio: false }, unitPrice: 0.4, qty: 8 }) - 0.2 * 8) < 1e-9);
+assert.ok(Math.abs(adjustedUsd({ endpoint: 'fal-ai/veo3.1', args: { generate_audio: false, resolution: null }, unitPrice: 0.4, qty: 8 }) - 0.2 * 8) < 1e-9);
 
 const submit = parseFalQueuePath(['fal-ai', 'flux-2', 'klein', '9b']);
 assert.deepEqual(submit, { kind: 'submit', endpoint: 'fal-ai/flux-2/klein/9b' });
