@@ -121,6 +121,52 @@ const getJob = async (uid: string, id: string, wait = 0) =>
 const stop = async (uid: string, id: string) =>
   (await cancelRoute.POST(call(`/${id}/cancel`, uid, 'POST'), { params: Promise.resolve({ id }) })).json()
 
+// --- Real submit route stores client_ref; job + list return it; a replay keeps the first. ---
+{
+  const u = await newUser()
+  const falSubmit = vendors.fal.submit
+  vendors.fal.submit = async () => ({
+    ok: true,
+    requestId: `fal-jobs-client-ref-${stamp}`,
+    statusUrl: `https://queue.fal.run/m/requests/fal-jobs-client-ref-${stamp}/status`,
+    responseUrl: `https://queue.fal.run/m/requests/fal-jobs-client-ref-${stamp}`,
+    cancelUrl: `https://queue.fal.run/m/requests/fal-jobs-client-ref-${stamp}/cancel`,
+  })
+  const post = (path: string, body: unknown) =>
+    new NextRequest(`http://localhost/api/gateway/media/${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${u}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  try {
+    const quote = await (await quoteRoute.POST(post('quote', { model: modelId, args: { prompt: 'x' } }))).json()
+    const runId = `run-jobs-client-ref-${stamp}`
+    const first = await queueRoute.POST(
+      post(`queue/${modelId}`, { run_id: runId, prompt: 'x', approved_credits: quote.credits, client_ref: { chat_id: 'chat-1' } }),
+      { params: Promise.resolve({ path: [modelId] }) }
+    )
+    const queued = await first.json()
+    assert.equal(first.status, 200, JSON.stringify(queued))
+    assert.ok(queued.job_id, 'submit names the job')
+    const job = await getJob(u, queued.job_id)
+    assert.deepEqual(job.client_ref, { chat_id: 'chat-1' }, 'the job route returns the chat id from submit')
+    await sql`update public.media_jobs set updated_at = updated_at - interval '10 seconds' where id = ${queued.job_id}`
+    const listed = await (await listRoute.GET(call('', u))).json()
+    const row = listed.jobs.find((j: { id: string }) => j.id === queued.job_id)
+    assert.deepEqual(row?.client_ref, { chat_id: 'chat-1' }, 'the jobs list returns the same chat id')
+    const replay = await queueRoute.POST(
+      post(`queue/${modelId}`, { run_id: runId, prompt: 'x', approved_credits: quote.credits, client_ref: { chat_id: 'chat-2' } }),
+      { params: Promise.resolve({ path: [modelId] }) }
+    )
+    const replayed = await replay.json()
+    assert.equal(replay.status, 200, JSON.stringify(replayed))
+    assert.equal(replayed.job_id, queued.job_id, 'the same run_id is the same job')
+    assert.deepEqual((await getJob(u, queued.job_id)).client_ref, { chat_id: 'chat-1' }, 'replay keeps the first client_ref')
+  } finally {
+    vendors.fal.submit = falSubmit
+  }
+}
+
 // --- Quote → submit → wait → file, with no app needed in between. ---
 const uid = await newUser()
 const done = await start(uid, 'wait')

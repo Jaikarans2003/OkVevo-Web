@@ -53,18 +53,21 @@ export async function insertMediaJobQueued(
     modelId: string
     heldCredits: number
     quote?: MediaQuoteSnapshot | null
+    clientRef?: unknown
   }
 ): Promise<void> {
   const q = o.quote ?? null
   await tx`
     insert into public.media_jobs (
       id, run_id, user_id, billing_account_id, model_id, state, approved_credits, held_credits,
-      quoted_cost_usd, quoted_price_credits, cost_row_id, settings_row_id, promotion_id, percent_off_applied
+      quoted_cost_usd, quoted_price_credits, cost_row_id, settings_row_id, promotion_id, percent_off_applied,
+      client_ref
     ) values (
       ${o.id}, ${o.runId}, ${o.userId}, ${o.billingAccountId}::uuid, ${o.modelId}, 'queued',
       ${o.heldCredits}, ${o.heldCredits},
       ${q?.vendorCostUsd ?? null}, ${q?.priceCredits ?? null}, ${q?.costRowId ?? null}::uuid,
-      ${q?.settingsRowId ?? null}::uuid, ${q?.promotionId ?? null}::uuid, ${q?.percentOffApplied ?? 0}
+      ${q?.settingsRowId ?? null}::uuid, ${q?.promotionId ?? null}::uuid, ${q?.percentOffApplied ?? 0},
+      ${o.clientRef == null ? null : tx.json(o.clientRef as never)}
     )
     on conflict (run_id) do nothing
   `
@@ -87,6 +90,7 @@ export async function insertMediaJobRunning(opts: {
   heldCredits?: number | null
   quote?: MediaQuoteSnapshot | null
   payload?: Record<string, unknown> | null
+  clientRef?: unknown
 }): Promise<boolean> {
   const q = opts.quote ?? null
   const payload = q ? { ...opts.payload, tier_key: q.tierKey } : opts.payload
@@ -95,7 +99,7 @@ export async function insertMediaJobRunning(opts: {
       id, run_id, user_id, billing_account_id, model_id, state,
       approved_credits, held_credits, vendor, vendor_request_id, payload,
       quoted_cost_usd, quoted_price_credits, cost_row_id, settings_row_id,
-      promotion_id, percent_off_applied
+      promotion_id, percent_off_applied, client_ref
     ) values (
       ${opts.id},
       ${opts.runId},
@@ -113,7 +117,8 @@ export async function insertMediaJobRunning(opts: {
       ${q?.costRowId ?? null}::uuid,
       ${q?.settingsRowId ?? null}::uuid,
       ${q?.promotionId ?? null}::uuid,
-      ${q?.percentOffApplied ?? 0}
+      ${q?.percentOffApplied ?? 0},
+      ${opts.clientRef == null ? null : sql.json(opts.clientRef as never)}
     )
     on conflict (run_id) do update set
       state = 'running',
@@ -126,6 +131,7 @@ export async function insertMediaJobRunning(opts: {
       settings_row_id = coalesce(excluded.settings_row_id, media_jobs.settings_row_id),
       promotion_id = coalesce(excluded.promotion_id, media_jobs.promotion_id),
       percent_off_applied = excluded.percent_off_applied,
+      client_ref = coalesce(media_jobs.client_ref, excluded.client_ref),
       updated_at = now()
      where media_jobs.id = excluded.id and media_jobs.state = 'queued'
     returning id
