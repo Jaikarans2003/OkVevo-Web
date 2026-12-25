@@ -10,7 +10,7 @@ process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/pos
 process.env.FIRESTORE_EMULATOR_HOST ??= 'localhost:0'
 
 const { sql } = await import('@/lib/db/client')
-const { ensureUserAndBilling, getBillingByUserId, updateJob } = await import('@/lib/db/wallet')
+const { ensureUserAndBilling, getBillingByUserId, insertCreditTransaction, updateJob } = await import('@/lib/db/wallet')
 const { grantCredits, reconcileCredits, reserveCredits } = await import('@/lib/gateway/debit')
 const { captureCreditsOn } = await import('@/lib/gateway/captureCredits')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
@@ -99,6 +99,53 @@ async function ledgerClean(billingId: string) {
   assert.equal(job?.captured, true)
   assert.equal((await captureCreditsOn({ requestId, falUsd: 1, falCredits: 1000 })).skipped, true)
   assert.equal((await captureRows(requestId)).length, 0)
+  await ledgerClean(billingId)
+}
+
+// Org wallet with 10,000 sponsored, 2,000 hold, 1,500 final → sponsored ends at 8,500, not at the refund.
+{
+  const uid = `capture-buckets-org-${stamp}`
+  await sql`insert into users (id) values (${uid}) on conflict (id) do nothing`
+  const [s] = await sql`
+    insert into organizations (public_id, kind, name, created_by)
+    values (${`sorg_cap_${stamp}`}, 'super_org', 'Cap Super', ${uid}) returning id
+  `
+  const orgPublicId = `org_cap_${stamp}`
+  const [c] = await sql`
+    insert into organizations (public_id, kind, name, created_by, parent_id)
+    values (${orgPublicId}, 'org', 'Cap Child', ${uid}, ${s!.id}) returning id
+  `
+  await sql`
+    insert into memberships (org_id, user_id, role, status)
+    values (${c!.id}, ${uid}, 'owner', 'active'), (${s!.id}, ${uid}, 'owner', 'active')
+  `
+  const [cw] = await sql`
+    insert into billing_accounts (owner_org_id, account_kind, access_mode, plan_status,
+      sponsored_balance, sponsored_reference, allocation_balance)
+    values (${c!.id}, 'org', 'prepaid', 'active', 10000, 10000, 0) returning id
+  `
+  const [sw] = await sql`
+    insert into billing_accounts (owner_org_id, account_kind, access_mode, plan_status, top_up_balance, top_up_reference)
+    values (${s!.id}, 'super_org', 'subscription', 'active', 0, 0) returning id
+  `
+  const billingId = String(cw!.id)
+  await insertCreditTransaction(sql, `cap_in_${stamp}`, billingId, {
+    user_id: uid, org_id: String(c!.id), super_org_id: String(s!.id),
+    type: 'transfer_in', amount: 10000, bucket: 'sponsored', reason: 'test.seed',
+    counterparty_billing_account_id: String(sw!.id),
+  })
+  const requestId = `${uid}-hold`
+  await reserveCredits({ uid, requestId, provider: 'fal', estimatedCredits: 2000, orgPublicId })
+  await updateJob(sql, requestId, { status: 'submitted' })
+  await reconcileCredits({ requestId, actualCredits: 2000, provider: 'fal' })
+  const r = await captureCreditsOn({ requestId, falUsd: 0.3, falCredits: 1500 })
+  assert.equal(r.refund, 500)
+  const [w] = await sql`select sponsored_balance::int as s from billing_accounts where id = ${billingId}`
+  assert.equal(w?.s, 8500, 'capture keeps the sponsored balance and adds only the refund')
+  assert.deepEqual(
+    (await captureRows(requestId)).map((x) => [x.amount, x.bucket]),
+    [[500, 'sponsored']]
+  )
   await ledgerClean(billingId)
 }
 

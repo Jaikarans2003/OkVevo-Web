@@ -79,6 +79,7 @@ export async function captureCreditsOn(
       {
         allocationBalance: Number(billing.allocationBalance || 0),
         topUpBalance: Number(billing.topUpBalance || 0),
+        sponsoredBalance: Number(billing.sponsoredBalance || 0),
       },
       job,
       falCredits
