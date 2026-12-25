@@ -673,7 +673,7 @@ export async function reserveFalRun(opts: {
   email?: string | null;
   emailVerified?: boolean;
   /** Registry model: its media_jobs row is written with the hold, before any vendor call. */
-  mediaJob?: { modelId: string; quote?: MediaQuoteSnapshot | null };
+  mediaJob?: { modelId: string; quote?: MediaQuoteSnapshot | null; clientRef?: unknown };
 }): Promise<{
   kind: 'created' | 'continue' | 'replay' | 'unknown';
   holdId: string;
@@ -763,6 +763,7 @@ export async function reserveFalRun(opts: {
         modelId: opts.mediaJob.modelId,
         heldCredits: result.job.estimatedCredits,
         quote: opts.mediaJob.quote,
+        clientRef: opts.mediaJob.clientRef,
       });
     }
     await insertIdemRow(tx, idemId, {

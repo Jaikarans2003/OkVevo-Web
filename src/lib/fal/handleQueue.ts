@@ -1251,7 +1251,7 @@ export async function reserveMediaRun(
         ...base,
         estimatedCredits: quote.holdCredits,
         extra: { ...extra, priceSnapshot: snapshot, reservedFalUsd: snapshot.rawUsd },
-        mediaJob: { modelId: quote.modelId, quote: snapshot.media },
+        mediaJob: { modelId: quote.modelId, quote: snapshot.media, clientRef: quote.request.client_ref ?? null },
       });
       return { reserved, quote };
     } catch (err) {
