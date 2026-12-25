@@ -146,8 +146,9 @@ function jsonError(status: number, message: string) {
   return NextResponse.json({ error: { message } }, { status });
 }
 
-function proxyUrls(endpoint: string, requestId: string) {
-  const base = `${env.siteUrl}/api/gateway/media/queue/${endpoint}/requests/${requestId}`;
+/** Links stay on the route the submit came in on: v1.0.1 apps poll /fal/queue (longer time limit). */
+function proxyUrls(queue: 'fal' | 'media', endpoint: string, requestId: string) {
+  const base = `${env.siteUrl}/api/gateway/${queue}/queue/${endpoint}/requests/${requestId}`;
   return {
     request_id: requestId,
     response_url: base,
@@ -941,6 +942,7 @@ async function handleSubmit(
     orgPublicId: string | null;
     endCustomerRef: string | null;
   },
+  queue: 'fal' | 'media',
   mediaQuote?: MediaQuoteResult
 ): Promise<Response> {
   if (!mediaQuote && !(await isMeterableEndpoint(endpoint))) {
@@ -1000,7 +1002,7 @@ async function handleSubmit(
   if (peeked.action === 'replay' && peeked.falRequestId) {
     const slot = await slotView(uid, peeked.holdId || peeked.falRequestId);
     return NextResponse.json(
-      withSlot({ ...proxyUrls(endpoint, peeked.falRequestId), status: 'IN_PROGRESS', logs: [] }, {
+      withSlot({ ...proxyUrls(queue, endpoint, peeked.falRequestId), status: 'IN_PROGRESS', logs: [] }, {
         ...slot,
         state: 'running',
       })
@@ -1012,7 +1014,7 @@ async function handleSubmit(
       const slot = await slotView(uid, existing.holdId || existing.id);
       return NextResponse.json(
         withSlot(
-          { ...proxyUrls(endpoint, existing.id), status: 'IN_QUEUE', logs: [] },
+          { ...proxyUrls(queue, endpoint, existing.id), status: 'IN_QUEUE', logs: [] },
           { ...slot, state: 'queued' }
         )
       );
@@ -1147,7 +1149,7 @@ async function handleSubmit(
     if (reserved.kind === 'replay' && reserved.falRequestId) {
       const slot = await slotView(uid, reserved.holdId);
       return NextResponse.json(
-        withSlot({ ...proxyUrls(endpoint, reserved.falRequestId), status: 'IN_PROGRESS', logs: [] }, {
+        withSlot({ ...proxyUrls(queue, endpoint, reserved.falRequestId), status: 'IN_PROGRESS', logs: [] }, {
           ...slot,
           state: 'running',
         })
@@ -1162,7 +1164,7 @@ async function handleSubmit(
       const slot = await slotView(uid, holdId);
       return NextResponse.json(
         withSlot(
-          { ...proxyUrls(endpoint, holdId), status: 'IN_QUEUE', logs: [] },
+          { ...proxyUrls(queue, endpoint, holdId), status: 'IN_QUEUE', logs: [] },
           { ...slot, state: 'queued', queuePosition: reserved.position ?? slot.queuePosition }
         )
       );
@@ -1185,14 +1187,14 @@ async function handleSubmit(
       const slot = await slotView(uid, holdId);
       return NextResponse.json(
         withSlot(
-          { ...proxyUrls(endpoint, holdId), status: 'IN_QUEUE', logs: [] },
+          { ...proxyUrls(queue, endpoint, holdId), status: 'IN_QUEUE', logs: [] },
           { ...slot, state: 'queued' }
         )
       );
     }
     const slot = await slotView(uid, holdId);
     return NextResponse.json(
-      withSlot({ ...proxyUrls(endpoint, outcome.requestId), status: 'IN_QUEUE', logs: [] }, {
+      withSlot({ ...proxyUrls(queue, endpoint, outcome.requestId), status: 'IN_QUEUE', logs: [] }, {
         ...slot,
         state: 'running',
         queuePosition: 0,
@@ -1499,6 +1501,7 @@ export async function handleFalQueue(
           orgPublicId: orgPublicIdFromRequest(request),
           endCustomerRef: endCustomerRefFromRequest(request),
         },
+        request.nextUrl.pathname.startsWith('/api/gateway/media/') ? 'media' : 'fal',
         mediaQuote
       );
     }
