@@ -11,7 +11,9 @@ import {
     type BillingPeriod,
     type SelfServePlanType,
 } from '@/config/razorpay';
-import { loadBillingSoTByAccountId } from '@/lib/billing/userSoT';
+import { isEntitled } from '@/lib/billing/entitlement';
+import { isSamePlan } from '@/lib/billing/planChange';
+import { isTerminalPlanStatus, loadBillingSoTByAccountId } from '@/lib/billing/userSoT';
 import { sql } from '@/lib/db/client';
 import { upsertRazorpaySubscription } from '@/lib/db/wallet';
 import { uidFromIdToken } from '@/lib/gateway/auth';
@@ -112,6 +114,22 @@ export async function POST(request: NextRequest) {
             );
         }
 
+        // A plan that is paid now: a second payment for it, or for a change on top of a waiting one, would buy nothing.
+        if (isEntitled(billing) && billing.razorpaySubscriptionId) {
+            const same = isSamePlan(billing.plan, billing.billingCycle, planType, billingPeriod);
+            if ((same && !billing.cancelAtPeriodEnd) || billing.hasScheduledChanges) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: same
+                            ? 'You are already on this plan'
+                            : 'A plan change is already scheduled for the end of this billing cycle.',
+                    },
+                    { status: 400 }
+                );
+            }
+        }
+
         const razorpay = new Razorpay({
             key_id: RAZORPAY_CONFIG.keyId,
             key_secret: RAZORPAY_CONFIG.keySecret,
@@ -128,15 +146,12 @@ export async function POST(request: NextRequest) {
             currency
         );
 
-        let existingSubscriptionId: string | null = null;
-        let isUpgradeFlow = false;
-
-        if (billing.razorpaySubscriptionId && billing.planStatus === 'active') {
-            existingSubscriptionId = billing.razorpaySubscriptionId;
-            if (billing.plan && billing.plan !== planType) {
-                isUpgradeFlow = true;
-            }
-        }
+        // The wallet moves to the new plan only when it names the one it replaces, also when that one
+        // is not paid any more. Without this the customer pays and the webhook drops the new plan.
+        const replaces =
+            billing.razorpaySubscriptionId && !isTerminalPlanStatus(billing.planStatus)
+                ? billing.razorpaySubscriptionId
+                : null;
 
         const affiliateOfferId = process.env.RAZORPAY_AFFILIATE_OFFER_ID || '';
         const shouldApplyOffer = couponCode?.valid && couponCode.type === 'affiliate' && couponCode.discountAmount > 0 && affiliateOfferId;
@@ -155,8 +170,8 @@ export async function POST(request: NextRequest) {
                 billing_account_id: paying.billingAccountId,
                 userEmail: userEmail || '',
                 userName: userName || '',
-                ...(isUpgradeFlow && existingSubscriptionId && {
-                    replacing_subscription_id: existingSubscriptionId,
+                ...(replaces && {
+                    replacing_subscription_id: replaces,
                     upgrade_flow: 'true',
                 }),
                 ...(couponCode?.valid && {
