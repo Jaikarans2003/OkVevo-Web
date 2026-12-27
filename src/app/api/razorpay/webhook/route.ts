@@ -25,8 +25,8 @@ import {
     subscriptionUpdatedRequestId,
 } from '@/lib/billing/planChange';
 import {
-    finishWebhookEventId,
     claimWebhookEventId,
+    finishWebhookEventId,
     releaseWebhookEventId,
 } from '@/lib/billing/razorpayWebhookEvents';
 import { verifyRazorpayWebhookSignature as verifyWebhookSignature } from '@/lib/billing/razorpayWebhookSig';
@@ -38,9 +38,10 @@ import {
     userBillingFromData,
     type SubscriptionEventKind,
 } from '@/lib/billing/userSoT';
+import { isEntitled } from '@/lib/billing/entitlement';
 import { recordPaymentEvent } from '@/lib/billing/payments';
-import { grantCredits } from '@/lib/gateway/debit';
 import { cancelReplacedPlan } from '@/lib/billing/replacedPlan';
+import { grantCredits } from '@/lib/gateway/debit';
 
 export const runtime = 'nodejs';
 
@@ -264,6 +265,9 @@ export async function POST(request: NextRequest) {
             console.log(`↻ Duplicate Razorpay event ${eventId}; skipping`);
             return NextResponse.json({ success: true, duplicate: true });
         }
+        if (claimed === 'busy') {
+            return NextResponse.json({ success: false, error: 'Still being handled' }, { status: 503 });
+        }
 
         const handle = async (): Promise<NextResponse> => {
         // The list of payments for /admin. It must never stop credits from being granted:
@@ -429,6 +433,29 @@ export async function POST(request: NextRequest) {
                         activatedDecision.reason === 'replacement' &&
                         !hasScheduledPlanChange(webhookUser.data.hasScheduledChanges);
 
+                    const planFields = {
+                        planStatus: 'active',
+                        plan: planMeta.plan,
+                        planName: planMeta.planName,
+                        billingCycle: planMeta.billingCycle,
+                        creditsIncluded: planMeta.creditsIncluded,
+                        currency: planMeta.currency,
+                        razorpaySubscriptionId: subscription.id,
+                        cancelAtPeriodEnd: false,
+                        hasScheduledChanges: false,
+                        scheduledChangeAt: null,
+                        scheduledPlanId: null,
+                        scheduledPlanType: null,
+                        ...(periodEnd && { currentPeriodEnd: periodEnd }),
+                        ...(instrument && { paymentMethod: instrument }),
+                    };
+                    // This plan is known already (a late renewal was paid): the month is due only
+                    // when `charged` has not given it yet, as with `charged` itself.
+                    const known =
+                        activatedDecision.reason === 'current' &&
+                        webhookUser.data.nextAllocationDate instanceof Date;
+                    if (known) await patchUserBilling(userId, planFields, webhookUser.billingAccountId);
+
                     await grantCredits({
                         uid: userId,
                         billingAccountId: webhookUser.billingAccountId ?? undefined,
@@ -441,23 +468,8 @@ export async function POST(request: NextRequest) {
                         razorpaySubscriptionId: subscription.id,
                         expiresAt: periodEnd ?? null,
                         planAudit: { action: 'plan.activated', metadata: { plan: planMeta.plan } },
-                        userPatch: {
-                            planStatus: 'active',
-                            plan: planMeta.plan,
-                            planName: planMeta.planName,
-                            billingCycle: planMeta.billingCycle,
-                            creditsIncluded: planMeta.creditsIncluded,
-                            currency: planMeta.currency,
-                            razorpaySubscriptionId: subscription.id,
-                            cancelAtPeriodEnd: false,
-                            hasScheduledChanges: false,
-                            scheduledChangeAt: null,
-                            scheduledPlanId: null,
-                            scheduledPlanType: null,
-                            nextAllocationDate,
-                            ...(periodEnd && { currentPeriodEnd: periodEnd }),
-                            ...(instrument && { paymentMethod: instrument }),
-                        },
+                        ifDue: known,
+                        userPatch: { ...planFields, nextAllocationDate },
                     });
                 }
 
@@ -826,7 +838,12 @@ export async function POST(request: NextRequest) {
                 });
 
                 const completedUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
-                if (pointerDecision(userId, subscription.id, 'completed', completedUser.billing, subscription.notes).apply) {
+                // "Completed" means that no payment follows. For a yearly plan that can be right after its only
+                // one, so what is paid stays: without a refresh date beyond it, the plan ends with its period.
+                if (
+                    pointerDecision(userId, subscription.id, 'completed', completedUser.billing, subscription.notes).apply &&
+                    !isEntitled(completedUser.data)
+                ) {
                     const planStatus = planStatusForSubscriptionEvent('completed');
                     if (planStatus) {
                         await patchUserBilling(userId, { planStatus }, completedUser.billingAccountId, {
@@ -1026,12 +1043,6 @@ export async function POST(request: NextRequest) {
                             bucket: 'topUp',
                             requestId: `rp_${paymentId}`,
                         });
-        };
-        try {
-            const answer = await handle();
-            // Razorpay sends a message again after any answer but 200: then it must count again.
-            await (answer.ok ? finishWebhookEventId : releaseWebhookEventId)(eventId);
-            return answer;
                         console.log(`✅ Top-up credits granted: ${payNotes.uid} +${credits}`);
                     }
                 }
@@ -1053,6 +1064,12 @@ export async function POST(request: NextRequest) {
         }
 
         return NextResponse.json({ success: true });
+        };
+        try {
+            const answer = await handle();
+            // Razorpay sends a message again after any answer but 200: then it must count again.
+            await (answer.ok ? finishWebhookEventId : releaseWebhookEventId)(eventId);
+            return answer;
         } catch (handlerErr) {
             await releaseWebhookEventId(eventId);
             throw handlerErr;
