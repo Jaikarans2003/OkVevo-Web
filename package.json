@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "next dev --webpack",
     "dev:dev": "dotenv -e .env.dev -- next dev --webpack",
+    "local": "node scripts/local/start.mjs",
     "build": "next build --webpack",
     "start": "next start",
     "lint": "next lint",
