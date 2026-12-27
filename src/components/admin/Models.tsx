@@ -191,7 +191,7 @@ export default function Models() {
           <TableBody>
             {!shown ? Array.from({ length: 8 }, (_, i) => <TableRow key={i}><TableCell colSpan={8} className="p-3"><Skeleton className="h-4 w-full" /></TableCell></TableRow>) : null}
             {shown?.map((p) => {
-              const [rise, sale, on] = [sum(p, up), sum(p, campaigns), p.models.filter((m) => m.status === 'On').length]
+              const [rise, sale, on, none] = [sum(p, up), sum(p, campaigns), p.models.filter((m) => m.status === 'On').length, p.models.filter((m) => m.status === 'No price').length]
               const cheapest = p.models.flatMap((m) => m.lines).filter((l) => !l.example.unit).sort((a, b) => a.example.credits - b.example.credits)[0]?.example
               return (
                 <Fragment key={p.id}>
@@ -210,6 +210,7 @@ export default function Models() {
                       <span className="flex flex-wrap gap-1.5">
                         {rise ? <Badge variant="outline" className={cn('border-destructive/50 font-normal', RED)}><ArrowUp className="mr-1 h-3 w-3" aria-hidden />{rise === 1 ? 'A vendor cost' : `${rise} vendor costs`} went up</Badge> : null}
                         {p.models.some((m) => m.priceProblem) ? <Badge variant="outline" className={cn('border-destructive/50 font-normal', RED)}>A bill did not match</Badge> : null}
+                        {none && none < p.models.length ? <Badge variant="outline" className={cn('border-destructive/50 font-normal', RED)}>{none === 1 ? 'No price' : `No price: ${none}`}</Badge> : null}
                         {sale ? <Badge variant="outline" className="font-normal">Campaign</Badge> : null}
                       </span>
                     )}

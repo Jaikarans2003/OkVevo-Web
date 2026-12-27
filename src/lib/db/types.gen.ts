@@ -5,21 +5,7 @@ export type Database = {
   
   "public": {
           Tables: {
-            "admin_rollups": {
-                  Row: {
-                    "data": NonNullable<Json>,"day": string,"written_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "data"?: NonNullable<Json>,"day": string,"written_at"?: string
-                  }
-                  Update: {
-                    "data"?: NonNullable<Json>,"day"?: string,"written_at"?: string
-                  }
-                  Relationships: [
-                    
-                  ]
-                },"audit_log": {
+            "audit_log": {
                   Row: {
                     "action": string,"actor_user_id": string,"created_at": string,"id": string,"metadata": NonNullable<Json>,"org_id": string,"target_id": string | null,"target_type": string
                   }
@@ -345,20 +331,6 @@ isOneToOne: true
       referencedColumns: ["id"]
     }
                   ]
-                },"media_catalog_policy": {
-                  Row: {
-                    "id": string,"last_report": NonNullable<Json>,"makers": (string)[],"max_models": number,"new_release_days": number,"sale_history_since": string,"updated_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "id": string,"last_report"?: NonNullable<Json>,"makers": (string)[],"max_models"?: number,"new_release_days"?: number,"sale_history_since"?: string,"updated_at"?: string
-                  }
-                  Update: {
-                    "id"?: string,"last_report"?: NonNullable<Json>,"makers"?: (string)[],"max_models"?: number,"new_release_days"?: number,"sale_history_since"?: string,"updated_at"?: string
-                  }
-                  Relationships: [
-                    
-                  ]
                 },"media_job_attempts": {
                   Row: {
                     "args": NonNullable<Json>,"attempt_n": number,"billed_usd": number | null,"cancel_url": string | null,"created_at": string,"error_message": string | null,"failure_reason": string | null,"hold_id": string,"http_status": number | null,"idempotency_key": string,"latency_ms": number | null,"price_snapshot": NonNullable<Json>,"response_url": string | null,"result": Json | null,"result_at": string | null,"result_state": string | null,"run_id": string,"status": string,"status_url": string | null,"updated_at": string,"vendor": string,"vendor_model_id": string,"vendor_request_id": string | null
@@ -392,22 +364,10 @@ isOneToOne: false
       referencedRelation: "billing_accounts"
       referencedColumns: ["id"]
     },{
-      foreignKeyName: "media_jobs_cost_row_id_fkey"
-      columns: ["cost_row_id"]
-isOneToOne: false
-      referencedRelation: "media_vendor_cost_history"
-      referencedColumns: ["id"]
-    },{
       foreignKeyName: "media_jobs_model_id_fkey"
       columns: ["model_id"]
 isOneToOne: false
       referencedRelation: "media_models"
-      referencedColumns: ["id"]
-    },{
-      foreignKeyName: "media_jobs_promotion_id_fkey"
-      columns: ["promotion_id"]
-isOneToOne: false
-      referencedRelation: "media_price_promotions"
       referencedColumns: ["id"]
     },{
       foreignKeyName: "media_jobs_settings_row_id_fkey"
@@ -423,46 +383,6 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
-                },"media_model_overrides": {
-                  Row: {
-                    "model_id": string,"patch": NonNullable<Json>,"updated_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "model_id": string,"patch"?: NonNullable<Json>,"updated_at"?: string
-                  }
-                  Update: {
-                    "model_id"?: string,"patch"?: NonNullable<Json>,"updated_at"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "media_model_overrides_model_id_fkey"
-      columns: ["model_id"]
-isOneToOne: true
-      referencedRelation: "media_models"
-      referencedColumns: ["id"]
-    }
-                  ]
-                },"media_model_routes": {
-                  Row: {
-                    "available": boolean,"created_at": string,"id": string,"last_checked_at": string | null,"last_error": string | null,"model_id": string,"pricing": Json | null,"updated_at": string,"vendor": string,"vendor_input_schema": NonNullable<Json>,"vendor_model_id": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "available"?: boolean,"created_at"?: string,"id"?: string,"last_checked_at"?: string | null,"last_error"?: string | null,"model_id": string,"pricing"?: Json | null,"updated_at"?: string,"vendor": string,"vendor_input_schema"?: NonNullable<Json>,"vendor_model_id": string
-                  }
-                  Update: {
-                    "available"?: boolean,"created_at"?: string,"id"?: string,"last_checked_at"?: string | null,"last_error"?: string | null,"model_id"?: string,"pricing"?: Json | null,"updated_at"?: string,"vendor"?: string,"vendor_input_schema"?: NonNullable<Json>,"vendor_model_id"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "media_model_routes_model_id_fkey"
-      columns: ["model_id"]
-isOneToOne: false
-      referencedRelation: "media_models"
-      referencedColumns: ["id"]
-    }
-                  ]
                 },"media_models": {
                   Row: {
                     "created_at": string,"description": string,"display_name": string,"hidden_reason": string | null,"id": string,"input_schema": NonNullable<Json>,"kind": string,"limits": NonNullable<Json>,"modes": (string)[],"released_at": string | null,"status": string,"type": string,"updated_at": string
@@ -473,20 +393,6 @@ isOneToOne: false
                   }
                   Update: {
                     "created_at"?: string,"description"?: string,"display_name"?: string,"hidden_reason"?: string | null,"id"?: string,"input_schema"?: NonNullable<Json>,"kind"?: string,"limits"?: NonNullable<Json>,"modes"?: (string)[],"released_at"?: string | null,"status"?: string,"type"?: string,"updated_at"?: string
-                  }
-                  Relationships: [
-                    
-                  ]
-                },"media_price_promotions": {
-                  Row: {
-                    "allow_below_cost": boolean,"applies_category": string | null,"applies_to": string,"applies_vendor": string | null,"created_at": string,"ended_early_at": string | null,"ends_at": string,"id": string,"model_paths": (string)[],"name": string,"percent_off": number,"show_countdown": boolean,"starts_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "allow_below_cost"?: boolean,"applies_category"?: string | null,"applies_to": string,"applies_vendor"?: string | null,"created_at"?: string,"ended_early_at"?: string | null,"ends_at": string,"id"?: string,"model_paths"?: (string)[],"name": string,"percent_off": number,"show_countdown"?: boolean,"starts_at": string
-                  }
-                  Update: {
-                    "allow_below_cost"?: boolean,"applies_category"?: string | null,"applies_to"?: string,"applies_vendor"?: string | null,"created_at"?: string,"ended_early_at"?: string | null,"ends_at"?: string,"id"?: string,"model_paths"?: (string)[],"name"?: string,"percent_off"?: number,"show_countdown"?: boolean,"starts_at"?: string
                   }
                   Relationships: [
                     
@@ -584,48 +490,6 @@ isOneToOne: false
       referencedRelation: "users"
       referencedColumns: ["id"]
     }
-                  ]
-                },"media_sync_runs": {
-                  Row: {
-                    "cursor_checkpoint": NonNullable<Json>,"id": string,"locked_until": string,"updated_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "cursor_checkpoint"?: NonNullable<Json>,"id"?: string,"locked_until"?: string,"updated_at"?: string
-                  }
-                  Update: {
-                    "cursor_checkpoint"?: NonNullable<Json>,"id"?: string,"locked_until"?: string,"updated_at"?: string
-                  }
-                  Relationships: [
-                    
-                  ]
-                },"media_vendor_cost_history": {
-                  Row: {
-                    "cost_usd": number,"created_at": string,"honour_vendor_sale_end": boolean,"id": string,"list_cost_usd": number | null,"model_path": string,"source": string,"tier_key": string,"valid_from": string,"valid_to": string | null,"vendor": string,"vendor_discount_pct": number,"vendor_sale": boolean,"vendor_sale_ends_at": string | null
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "cost_usd": number,"created_at"?: string,"honour_vendor_sale_end"?: boolean,"id"?: string,"list_cost_usd"?: number | null,"model_path": string,"source": string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor": string,"vendor_discount_pct"?: number,"vendor_sale"?: boolean,"vendor_sale_ends_at"?: string | null
-                  }
-                  Update: {
-                    "cost_usd"?: number,"created_at"?: string,"honour_vendor_sale_end"?: boolean,"id"?: string,"list_cost_usd"?: number | null,"model_path"?: string,"source"?: string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor"?: string,"vendor_discount_pct"?: number,"vendor_sale"?: boolean,"vendor_sale_ends_at"?: string | null
-                  }
-                  Relationships: [
-                    
-                  ]
-                },"media_vendor_cost_overrides": {
-                  Row: {
-                    "cost_usd": number,"created_at": string,"id": string,"model_path": string,"note": string | null,"screenshot_url": string | null,"source": string,"tier_key": string,"unit": string | null,"valid_from": string,"valid_to": string | null,"vendor": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "cost_usd": number,"created_at"?: string,"id"?: string,"model_path": string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"unit"?: string | null,"valid_from"?: string,"valid_to"?: string | null,"vendor": string
-                  }
-                  Update: {
-                    "cost_usd"?: number,"created_at"?: string,"id"?: string,"model_path"?: string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"unit"?: string | null,"valid_from"?: string,"valid_to"?: string | null,"vendor"?: string
-                  }
-                  Relationships: [
-                    
                   ]
                 },"media_vendor_models": {
                   Row: {
@@ -859,16 +723,7 @@ isOneToOne: false
                 }
           }
           Functions: {
-            "media_price_sale":
-{ Args: { "p_at"?: string,"p_model_path": string,"p_tier_key"?: string,"p_vendor": string }; Returns: {
-              "ends_at": string,"now_price_credits": number,"show_countdown": boolean,"was_price_credits": number
-            }[]
-                           },
-"resolve_media_price":
-{ Args: { "p_at"?: string,"p_live_cost_usd"?: number,"p_live_list_cost_usd"?: number,"p_model_path": string,"p_scale"?: number,"p_tier_key"?: string,"p_vendor": string }; Returns: {
-              "cost_row_id": string,"cost_source": string,"floor_applied": boolean,"percent_off_applied": number,"price_credits": number,"promotion_id": string,"settings_row_id": string,"vendor_cost_usd": number
-            }[]
-                           }
+            [_ in never]: never
           }
           Enums: {
             [_ in never]: never
