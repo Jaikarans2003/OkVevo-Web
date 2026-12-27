@@ -52,7 +52,7 @@ export type VendorWebhook =
       metrics?: unknown
     }
 
-export type MediaVendor<Listing = unknown> = {
+export type MediaVendor = {
   name: Vendor
   /** Requests per free-estimate call, and the pause the vendor needs between calls. */
   estimates: { perCall: number; pauseMs: number }
@@ -68,7 +68,6 @@ export type MediaVendor<Listing = unknown> = {
   falQueue: boolean
   /** Settlement key: the gateway hold id, or the vendor request id (an alias of the hold). */
   settleKey: 'hold' | 'vendorRequest'
-  listModels(): Promise<Listing>
   /** One public-price estimate per item, in order; null = vendor gave no price. */
   estimateCost(items: Array<{ model: string; args: Record<string, unknown> }>): Promise<Array<VendorCost | null>>
   /** Worst-case hold for routes billed after the run (per token); null = use the estimate. */

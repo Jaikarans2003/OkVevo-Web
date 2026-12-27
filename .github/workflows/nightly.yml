@@ -47,7 +47,6 @@ jobs:
         run: |
           set -euo pipefail
           for f in src/lib/fal/*.selfcheck.ts \
-                   src/lib/admin/rollup.selfcheck.ts \
                    src/lib/ops/alert.selfcheck.ts \
                    src/lib/gateway/reserve.selfcheck.ts \
                    src/lib/billing/fxDrift.selfcheck.ts \

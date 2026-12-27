@@ -13,7 +13,7 @@ process.env.FAL_KEY ??= 'selfcheck-key'
 process.env.HF_API_KEY_ID ??= 'selfcheck-id'
 process.env.HF_API_KEY_SECRET ??= 'selfcheck-secret'
 
-const METHODS = ['listModels', 'estimateCost', 'submit', 'getResult', 'cancel', 'cancelAndConfirm', 'readWebhook'] as const
+const METHODS = ['estimateCost', 'submit', 'getResult', 'cancel', 'cancelAndConfirm', 'readWebhook'] as const
 for (const [name, v] of Object.entries(vendors)) {
   assert.equal(v.name, name)
   for (const m of METHODS) assert.equal(typeof v[m], 'function', `${name}.${m}`)

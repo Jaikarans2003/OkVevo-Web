@@ -80,14 +80,12 @@ The script owns every timer. `Authorization: Bearer CRON_SECRET` on all HTTP tim
 | `okvevo-fx-drift` | `0 9 * * 1` | `/api/cron/fx-drift` (alert only) |
 | `okvevo-media-cost-drift` | `20 */12 * * *` | `/api/cron/fal-drift` |
 | `okvevo-media-dispatch` | `* * * * *` | `/api/cron/fal-dispatch` |
-| `okvevo-media-catalog-sync` | `0 * * * *` | `/api/cron/media-catalog-sync` (320s) |
-| `okvevo-media-price-sync` | `*/10 * * * *` | `/api/cron/media-price-sync` (320s) |
 | `okvevo-media-vendor-costs` | `40 */6 * * *` | `/api/cron/media-vendor-costs` (320s) |
 | `okvevo-media-sweeper` | `*/10 * * * *` | `/api/cron/media-sweeper` (320s) |
 | `okvevo-media-reconcile` | `30 1 * * *` | `/api/cron/media-reconcile` (320s) |
 | `okvevo-media-capture` | `*/10 * * * *` | Cloud Run job `nia-fal-capture` (OAuth, via `media-infra.sh`) |
 
-Old `nia-*` timer names are paused, replaced, then deleted on the next run. Rotating `CRON_SECRET` means re-running the script, or every timer it did not touch keeps the old header and gets 401.
+Old `nia-*` timer names are paused, replaced, then deleted on the next run. Timers of removed routes (`RETIRED` in the script) are deleted too. Rotating `CRON_SECRET` means re-running the script, or every timer it did not touch keeps the old header and gets 401.
 
 Rebuild production timers and the capture job without the laptop App Hosting deploy (run from a `production` checkout, since `media-infra.sh` deploys the capture job and `storage.rules` from it):
 

@@ -47,7 +47,6 @@ const fake: MediaVendor = {
   billsSourceClip: false,
   falQueue: false,
   settleKey: 'hold',
-  listModels: async () => [],
   estimateCost: async (items) => items.map(() => ({ costUsd: 0.5, listUsd: 0.5, percentDiscount: 0 })),
   holdUsd: () => null,
   chargesUpTo: () => false,

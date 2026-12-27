@@ -160,11 +160,9 @@ assert.equal(absorb.refund, 0);
 
 assert.equal(captureLagMs(Date.parse('2026-10-10T00:00:00Z'), '2026-10-10T00:12:00Z'), 12 * 60 * 1000);
 
-// Cadence: both ops scripts schedule the capture job at the code's interval, and the
-// media give-up stays ≥ 2× the measured billing-events lag p95 (25 min).
-for (const script of ['scripts/media-infra.sh', 'scripts/ops-billing-finish.sh']) {
-  assert.ok(readFileSync(path.join(process.cwd(), script), 'utf8').includes(CAPTURE_INTERVAL_CRON), script);
-}
+// Cadence: media-infra.sh (run by ops-billing-finish.sh) schedules the capture job at the code's
+// interval, and the media give-up stays ≥ 2× the measured billing-events lag p95 (25 min).
+assert.ok(readFileSync(path.join(process.cwd(), 'scripts/media-infra.sh'), 'utf8').includes(CAPTURE_INTERVAL_CRON), 'capture timer');
 assert.ok(MEDIA_CAPTURE_TIMEOUT_MS >= 2 * 25 * 60 * 1000);
 
 console.log('capture.selfcheck: ok');

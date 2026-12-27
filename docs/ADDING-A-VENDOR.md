@@ -11,7 +11,7 @@ file, one charge, clean ledger) without touching shared code.
 `src/lib/media/vendors/<name>.ts` exports a `MediaVendor` (see `index.ts`):
 
 - `submit`, `getResult`, `cancel`, `cancelAndConfirm`, `readWebhook`, `readError`,
-  `estimateCost`, `holdUsd`, `chargesUpTo`, `prepareArgs`, `listModels`;
+  `estimateCost`, `holdUsd`, `chargesUpTo`, `prepareArgs`;
 - the flags `resendSafe` (a resend can't charge twice at the vendor),
   `quoteIsFinal`, `billsSourceClip`, `falQueue`, `settleKey`.
 

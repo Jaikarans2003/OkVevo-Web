@@ -1,5 +1,4 @@
 import { cancelHiggsfield, estimateHiggsfield, higgsfieldStatus, submitHiggsfield } from '../higgsfieldClient'
-import { loadHiggsfieldMap, type HiggsfieldMapEntry } from '../higgsfieldMap'
 import { errorJson, vendorError } from '../errors'
 import { verifyHiggsfieldWebhook } from '../verifyHiggsfieldWebhook'
 
@@ -12,7 +11,7 @@ function stateOf(status: unknown): VendorResult['state'] {
   return s === 'completed' ? 'success' : FAILED.has(s) ? 'failed' : 'pending'
 }
 
-export const higgsfield: MediaVendor<HiggsfieldMapEntry[]> = {
+export const higgsfield: MediaVendor = {
   name: 'higgsfield',
   estimates: { perCall: 1, pauseMs: 0 },
   resendSafe: true,
@@ -20,10 +19,6 @@ export const higgsfield: MediaVendor<HiggsfieldMapEntry[]> = {
   billsSourceClip: true,
   falQueue: false,
   settleKey: 'hold',
-
-  async listModels() {
-    return loadHiggsfieldMap()
-  },
 
   async estimateCost(items) {
     const out: Array<VendorCost | null> = []

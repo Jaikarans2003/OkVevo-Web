@@ -1,8 +1,7 @@
 /**
  * Cloud Scheduler every 12h → POST Authorization: Bearer CRON_SECRET.
- * Schema drift vs pinned OpenAPI + abandoned submitted holds + daily rollup.
- * Live Fal pricing is the meter SoT (no hand rate card). Cost drift vs Fal
- * usage API lives in /api/cron/media-reconcile (Part B).
+ * Schema drift vs pinned OpenAPI, abandoned holds, and the ledger against the wallets.
+ * What fal billed against our own costs is checked in /api/cron/media-reconcile.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -10,9 +9,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { env } from '@/config/env';
 import { sql } from '@/lib/db/client';
 import { gatewayJobRowToData } from '@/lib/db/wallet';
-import { auth } from '@/lib/firebase-admin';
-import { buildRollup, type RollupJobRow } from '@/lib/admin/rollup';
-import { estimateHistoricalCost } from '@/lib/fal/client';
 import { sweepStuckDispatching } from '@/lib/fal/handleQueue';
 import { readGatewayJob } from '@/lib/gateway/debit';
 import { checkHold } from '@/lib/media/timer';
@@ -70,7 +66,6 @@ export async function POST(request: NextRequest) {
   }
 
   const sweep = { settled: 0, released: 0, left: 0, alerted: 0, unknown: 0 };
-  let submittedOld = 0;
   const submittedRows = await sql`select * from gateway_jobs where status = 'submitted'`;
   for (const row of submittedRows) {
     const id = row.id as string;
@@ -91,7 +86,6 @@ export async function POST(request: NextRequest) {
     ) {
       continue;
     }
-    submittedOld += 1;
     if (!vendor.falQueue) {
       sweep.alerted += 1;
       await alertOnce('HIGH', 'hold-unknown', id, `submitted ${vendor.name} hold ${id} has no media job row; not polled here`, nowMs);
@@ -112,10 +106,9 @@ export async function POST(request: NextRequest) {
   // A `reserved` hold (never submitted to Fal, no request id) past the
   // abandoned threshold gets ONE HIGH alert per UTC day. NEVER auto-release
   // and NEVER resubmit: only a human can tell Fal did not run the job (Fal
-  // dashboard usage page for its window), then scripts/drama-release-hold.ts
-  // releases through the same compare-and-set. HIGH log lines email via
+  // dashboard usage page for its window) and then return the credits with
+  // releaseCredits, the same compare-and-set. HIGH log lines email via
   // Cloud Monitoring until resolved.
-  let reservedOld = 0;
   const reservedRows = await sql`select * from gateway_jobs where status in ('reserved', 'dispatching')`;
   for (const row of reservedRows) {
     const id = row.id as string;
@@ -137,14 +130,13 @@ export async function POST(request: NextRequest) {
     ) {
       continue;
     }
-    reservedOld += 1;
     sweep.alerted += 1;
     await alertOnce(
       'HIGH',
       'hold-reserved-no-fal-id',
       id,
       `reserved hold ${id} older than 30m has no Fal request id; not released, not resubmitted. ` +
-        'Check the Fal usage page for its window, then scripts/drama-release-hold.ts',
+        'Check the Fal usage page for its window, then return the credits with releaseCredits',
       nowMs
     );
   }
@@ -186,23 +178,6 @@ export async function POST(request: NextRequest) {
     })
   );
 
-  // Pre-aggregated daily rollup. Admin console is deferred; this write stays
-  // so a later console can read it without scanning gatewayJobs.
-  const day = utcDay(nowMs);
-  const dayStartMs = Date.parse(`${day}T00:00:00.000Z`);
-  const createdTodayRows = await sql`select * from gateway_jobs where created_at >= ${new Date(dayStartMs)}`;
-  const jobsToday: RollupJobRow[] = createdTodayRows.map((row) => {
-    const d = gatewayJobRowToData(row as Record<string, unknown>);
-    return {
-      uid: String(d?.uid ?? ''),
-      endpoint: String(d?.endpoint ?? ''),
-      status: String(d?.status ?? ''),
-      createdAtMs: (d?.createdAt as Date | undefined)?.getTime() ?? dayStartMs,
-      settledAtMs: (d?.settledAt as Date | undefined)?.getTime(),
-      settledCredits: typeof d?.settledCredits === 'number' ? d.settledCredits : undefined,
-      settledFalUsd: typeof d?.settledFalUsd === 'number' ? d.settledFalUsd : undefined,
-    };
-  });
   const unknownHoldRows = await sql`select id from gateway_jobs where status = 'unknown'`;
   for (const row of unknownHoldRows) {
     const id = row.id as string;
@@ -212,84 +187,10 @@ export async function POST(request: NextRequest) {
       'hold-unknown',
       id,
       `hold ${id} is unknown (Fal submit outcome not known); credits held, not resubmitted. ` +
-        'Check the Fal usage page for its window, then scripts/drama-release-hold.ts',
+        'Check the Fal usage page for its window, then return the credits with releaseCredits',
       nowMs
     );
   }
-
-  // Historical drift tripwire (deterministic mode, ADR-001): Fal's estimate
-  // API (historical_api_price) vs our rate-card average per call over the
-  // same settled jobs. Thresholds: INFO above 25% deviation, HIGH above 100%
-  // — below 25% is inside the formula's conservative-rounding noise (H3 step
-  // table, ceil-per-second audio); 2x means the card or Fal's price moved.
-  const settledCosts = new Map<string, number[]>();
-  for (const j of jobsToday) {
-    if (typeof j.settledFalUsd === 'number' && j.settledFalUsd > 0) {
-      const arr = settledCosts.get(j.endpoint) ?? [];
-      arr.push(j.settledFalUsd);
-      settledCosts.set(j.endpoint, arr);
-    }
-  }
-  const historical: { endpoint: string; level: string; note: string }[] = [];
-  for (const [endpoint, costs] of settledCosts) {
-    if (costs.length < 5) continue;
-    const ours = costs.reduce((a, b) => a + b, 0) / costs.length;
-    const falTotal = await estimateHistoricalCost(endpoint, costs.length);
-    if (falTotal == null || falTotal <= 0) continue;
-    const falAvg = falTotal / costs.length;
-    const deviation = Math.abs(falAvg - ours) / Math.max(falAvg, 0.0001);
-    const level = deviation > 1 ? 'HIGH' : deviation > 0.25 ? 'INFO' : 'ok';
-    const note =
-      `fal historical avg $${falAvg.toFixed(4)} vs rate-card avg $${ours.toFixed(4)} ` +
-      `over ${costs.length} calls (${(deviation * 100).toFixed(0)}%)`;
-    historical.push({ endpoint, level, note });
-    if (level !== 'ok') {
-      await alertOnce(
-        level === 'HIGH' ? 'HIGH' : 'INFO',
-        'price-drift-historical',
-        endpoint,
-        `${level} historical cost deviation ${endpoint}: ${note}`,
-        nowMs
-      );
-    }
-  }
-
-  const spendRows = await sql`select * from spend_daily where day = ${day}`;
-  const spendData = (spendRows[0] as Record<string, unknown> | undefined) ?? {};
-  const rollup = buildRollup({
-    day,
-    jobsToday,
-    holds: { unknown: unknownHoldRows.length, reservedOld, submittedOld },
-    spendDaily: {
-      falUsd: Number(spendData.fal_usd ?? 0),
-      creditsCharged: Number(spendData.credits_charged ?? 0),
-      jobs: Number(spendData.jobs ?? 0),
-      overReserveEvents: Number(spendData.over_reserve_events ?? 0),
-    },
-  });
-  const topUsers = await Promise.all(
-    rollup.topUsers.map(async (row) => {
-      let email = '';
-      try {
-        email = (await auth.getUser(row.uid)).email ?? '';
-      } catch {
-        /* user may be deleted; uid stays */
-      }
-      return { uid: row.uid, email, creditsCharged: row.creditsCharged };
-    })
-  );
-  const rollupData = {
-    ...rollup,
-    topUsers,
-    priceHealth: [
-      ...schemaLines.map((l) => ({ endpoint: l.endpoint, level: l.level, note: l.note })),
-      ...historical,
-    ],
-  };
-  await sql`
-    insert into admin_rollups ${sql({ day, data: rollupData })}
-    on conflict (day) do update set data = excluded.data, written_at = now()
-  `;
 
   return NextResponse.json({
     ok: true,

@@ -11,14 +11,10 @@ import { adjustedUsd, FAL_PAGES, pageRatio, quantity, QuantityError } from '@/li
 import { applyFalSafetyOff } from '@/lib/fal/safety'
 import { verifyFalWebhook } from '@/lib/fal/verifyWebhook'
 
-import { BOOTSTRAP_FAL_ENDPOINTS } from '../bootstrapFalEndpoints'
 import { errorJson, vendorError } from '../errors'
-import { listFalCommercialCatalog, type FalDiscoveredEndpoint, type FalOtherEndpoint } from '../falDiscover'
 import { TOKEN_SPECS, tokenHoldUsd } from '../tokenHold'
 
 import type { MediaVendor, VendorCost } from './index'
-
-export type FalListing = { visual: FalDiscoveredEndpoint[]; other: FalOtherEndpoint[] }
 
 const FAL_FILE_ERRORS = /^(image_load_error|file_download_error|file_too_large|unsupported_\w+_format)$/
 /** pydantic `ctx` keys that carry a limit: `expected`, `ge`, `le`, `max_duration`, `max_width`, ... */
@@ -62,7 +58,7 @@ function failureReason(body: unknown, error?: string): Record<string, unknown> {
 
 const keyRefused = (status: number) => status === 401 || status === 403
 
-export const fal: MediaVendor<FalListing> = {
+export const fal: MediaVendor = {
   name: 'fal',
   estimates: { perCall: 20, pauseMs: 4_000 },
   async basePrice(model) {
@@ -74,31 +70,6 @@ export const fal: MediaVendor<FalListing> = {
   billsSourceClip: false,
   falQueue: true,
   settleKey: 'vendorRequest',
-
-  async listModels() {
-    const listed = await listFalCommercialCatalog()
-    if (listed.visual.length > 0) return listed
-    // Fallback seed if discovery fails (rate limit / key).
-    return {
-      visual: BOOTSTRAP_FAL_ENDPOINTS.map((endpointId) => ({
-        endpointId,
-        category: '',
-        type: /video|veo|pixverse|kling|seedance|ltx/i.test(endpointId)
-          ? ('video' as const)
-          : ('image' as const),
-        displayName: endpointId,
-        description: '',
-        releasedAt: null,
-        groupKey: null,
-        groupLabel: null,
-        tags: [],
-        highlighted: false,
-        deprecated: false,
-        licenseType: 'commercial',
-      })),
-      other: [],
-    }
-  },
 
   async estimateCost(items) {
     const exact = await estimateFalItems(items.map((i) => ({ endpoint: i.model, input: i.args })))

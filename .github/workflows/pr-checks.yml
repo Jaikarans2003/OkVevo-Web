@@ -128,12 +128,10 @@ jobs:
             fi
           done
           for f in src/lib/fal/*.selfcheck.ts \
-                   src/lib/admin/rollup.selfcheck.ts \
                    src/lib/ops/alert.selfcheck.ts \
                    src/lib/gateway/reserve.selfcheck.ts \
                    src/lib/billing/fxDrift.selfcheck.ts \
                    src/lib/billing/ledgerInvariant.selfcheck.ts \
-                   src/lib/media/seedCosts.selfcheck.ts \
                    src/lib/db/client.selfcheck.ts; do
             echo "==> $f"
             npx tsx "$f"
