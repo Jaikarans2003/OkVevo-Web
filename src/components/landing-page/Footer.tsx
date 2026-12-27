@@ -8,7 +8,6 @@ const COLUMNS = [
             { name: 'How it works', href: '/#how' },
             { name: 'Why OkVevo', href: '/#problem' },
             { name: 'Pricing', href: '/pricing' },
-            { name: 'FAQ', href: '/#faq' },
         ],
     },
     {
