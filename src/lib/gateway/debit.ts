@@ -1267,6 +1267,8 @@ export async function grantCredits(opts: {
   if (!Number.isInteger(amount) || amount < 0) {
     throw new Error('amount must be a non-negative integer');
   }
+  // Scripts are not type-checked: without a bucket the wallet and the ledger would disagree.
+  if (bucket !== 'allocation' && bucket !== 'topUp') throw new Error('bucket must be allocation or topUp');
   if (bucket === 'topUp' && amount <= 0) {
     throw new Error('topUp amount must be a positive integer');
   }

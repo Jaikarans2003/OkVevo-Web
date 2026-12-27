@@ -3,6 +3,7 @@
  * Run: DATABASE_URL=… npx tsx src/lib/billing/ledgerInvariant.ledgercheck.ts
  */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 
 process.env.OKVEVO_ENV ??= 'local'
 process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
@@ -76,6 +77,13 @@ await sql`
   where id = ${holdId}
 `
 await releaseCredits(holdId, { from: ['reserved'] })
+
+// Extra credits given by hand are extra credits in the ledger too, and a grant must name its kind.
+execFileSync('npx', ['tsx', 'scripts/grant-test-credits.ts', '--uid', uid, '--amount', '70'], { env: process.env })
+const extra = await getBillingByUserId(sql, uid)
+assert.deepEqual([extra!.allocationBalance, extra!.topUpBalance], [100, 70])
+assert.deepEqual((await findLedgerMismatches(sql)).filter((m) => m.billingAccountId === wallet!.id), [])
+await assert.rejects(grantCredits({ uid, amount: 5, reason: 'no bucket' } as Parameters<typeof grantCredits>[0]), /bucket/)
 
 console.log('ledgerInvariant.ledgercheck: ok')
 await sql.end({ timeout: 1 })
