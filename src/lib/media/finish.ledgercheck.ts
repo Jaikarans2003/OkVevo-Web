@@ -17,9 +17,9 @@ const { grantCredits, readGatewayJob, reserveFalRun } = await import('@/lib/gate
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { reserveMediaRun, settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { captureLateBill, finishDeps } = await import('./finish')
-const { quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { planMediaAttempts, resolveAttemptResult } = await import('./attempts')
 type Submitters = import('./attempts').VendorSubmitters
 type SubmitResult = Awaited<ReturnType<Submitters['submit']>>
@@ -27,25 +27,13 @@ type SubmitResult = Awaited<ReturnType<Submitters['submit']>>
 const stamp = Date.now().toString(16)
 let seq = 0
 
-async function model(name: string, routes: Array<['fal' | 'higgsfield', number]>) {
-  const id = `ledger-finish-${name}-${stamp}`
-  await sql`
-    insert into public.media_models (id, display_name, type, kind, status)
-    values (${id}, ${`Ledger finish ${name}`}, 'image', 'model', 'active')
-  `
-  for (const [vendor, usd] of routes) {
-    const path = `ledger/finish-${name}-${vendor}-${stamp}`
-    await sql`
-      insert into public.media_model_routes (model_id, vendor, vendor_model_id, available)
-      values (${id}, ${vendor}, ${path}, true)
-    `
-    await sql`
-      insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-      values (${vendor}, ${path}, 'default', ${usd}, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-    `
-  }
-  return id
-}
+const model = (name: string, routes: Array<['fal' | 'higgsfield', number]>) =>
+  seedProduct(
+    sql,
+    `ledger-finish-${name}-${stamp}`,
+    routes.map(([vendor, usd]) => ({ vendor, path: `ledger/finish-${name}-${vendor}-${stamp}`, lines: [{ meter: 'request', usd }] })),
+    'image'
+  )
 
 // 0.5 USD → 1,000 credits; 1.0 USD → 2,000 credits.
 const hfOnly = await model('hf', [['higgsfield', 0.5]])
@@ -140,7 +128,7 @@ async function moneyRow(name: string, holdId: string, held: number, vendorUsd: n
 async function startRun(o: { model: string; submitters: Submitters; alloc?: number; topUp?: number; uid?: string; runId?: string }) {
   const uid = o.uid ?? (await newUser(o.alloc ?? 5000, o.topUp ?? 0))
   const runId = o.runId ?? `run-${seq++}-${stamp}`
-  const q = await quoteMediaModel({ modelOrEndpoint: o.model, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: o.model, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
   if ('error' in q) throw new Error(q.error)
   const { reserved, quote } = await reserveMediaRun({
     uid,

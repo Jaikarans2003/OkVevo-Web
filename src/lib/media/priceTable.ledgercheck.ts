@@ -16,7 +16,7 @@ process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ??= 'ledgercheck-bucket'
 
 const { NextRequest } = await import('next/server')
 const { sql } = await import('@/lib/db/client')
-const { auth } = await import('@/lib/firebase-admin')
+const { auth, getAdminBucket } = await import('@/lib/firebase-admin')
 const { ensureUserAndBilling, getBillingByUserId, updateJob } = await import('@/lib/db/wallet')
 const { grantCredits } = await import('@/lib/gateway/debit')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
@@ -24,6 +24,7 @@ const { captureLateBill, finishDeps } = await import('./finish')
 const { campaignCredits, listCatalog, pricingSettings } = await import('./products')
 const { seedPrice, seedProduct } = await import('./priceTable.fixture')
 const { supplierNamesIn } = await import('./supplierNames')
+const { recordRouteFailure, resetCircuitBreakers } = await import('./router')
 const { checkJob, deliverLateFiles, readTimerJob } = await import('./timer')
 const { saveWebhookResult } = await import('./webhookSave')
 const { vendors } = await import('./vendors')
@@ -303,6 +304,9 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
   assert.deepEqual([(await problem())!.billed_usd, (await problem())!.our_usd, (await problem())!.parts.length], [0.6, 0.5, 1], 'the model is marked: its price is wrong')
   assert.ok(await alerted('media-price-too-low', c.id))
   await money(higher, 'bill higher', 1000)
+  await captureLateBill({ jobId: c.id, costUsd: 0.6 })
+  assert.equal((await row(c.id)).absorbed, 200, 'the same higher bill twice: our part is added once')
+  await money(higher, 'the same higher bill twice', 1000)
 
   const nothing = await newUser()
   const d = await finished(nothing, model)
@@ -492,10 +496,48 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
     ['a file of another kind', await upload(uid, 7, 'audio')],
     ['a length nobody measured', await upload(uid, null)],
     ['a link we do not know', 'https://example.com/clip.mp4'],
+    ['a space in front', ' https://example.com/clip.mp4'],
+    ['no protocol', '//example.com/clip.mp4'],
+    ['no address', 'https://'],
+    ['a vendor link without https', 'http://v3b.fal.media/clip.mp4'],
+    ['a vendor link we never recorded', 'https://v3b.fal.media/clip.mp4'],
+    ['another bucket', 'https://storage.googleapis.com/other-bucket/media-outputs/r/0.mp4'],
   ] as const) {
-    const r = await q(link)
-    assert.equal(r.status, 400, `${why}: ${JSON.stringify(r.body)}`)
+    const before = sent.length
+    for (const r of [await q(link), await submit(uid, model, { prompt: 'x', video_refs: [link] })]) assert.equal(r.status, 400, `${why}: ${JSON.stringify(r.body)}`)
+    assert.equal(sent.length, before, `${why}: nothing sent`)
   }
+
+  // A vendor cannot open our upload links: it gets a signed one, at submit.
+  const mine = await upload(uid, 5)
+  await sql`update public.drama_uploads set generation = '1' where id = ${mine.slice('drama-upload://'.length)}`
+  Object.getPrototypeOf(getAdminBucket()).file = () => ({ getMetadata: async () => [{ generation: '1' }], getSignedUrl: async () => ['https://storage.okvevo.test/signed'] })
+  assert.equal((await submit(uid, model, { prompt: 'x', video_refs: [mine] })).status, 200)
+  assert.equal(sent.at(-1)!.args.video_url, 'https://storage.okvevo.test/signed')
+  assert.ok(!JSON.stringify(sent).includes('drama-upload://'), 'no upload link is ever sent to a vendor')
+
+  // A picture link from anywhere works: its price does not hang on its length.
+  const pictures = await seedProduct(sql, `pt-links-${stamp}`, [
+    { vendor: 'fal', path: `ledger/pt-links-${stamp}`, job: 'picture', properties: { image_url: { type: 'string' } }, required: ['image_url'], lines: [{ meter: 'request', usd: 0.1 }] },
+  ])
+  assert.equal((await quote(uid, pictures, { prompt: 'x', start_image: 'https://example.com/a.png' })).body.credits, 200)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 9. Every vendor of a model is failing: temporarily unavailable, nothing charged, admin told.
+// ---------------------------------------------------------------------------------------------
+{
+  const m = perSecond('fal', 'down', 0.1)
+  const model = await seedProduct(sql, `pt-down-${stamp}`, [m])
+  const uid = await newUser()
+  for (let i = 0; i < 3; i++) recordRouteFailure('fal', model)
+  for (const r of [await quote(uid, model, five.args), await submit(uid, model, five.args)]) {
+    assert.deepEqual([r.status, r.body.error.code, r.body.error.credits_charged], [503, 'model_unavailable', 0], JSON.stringify(r.body))
+    assert.match(r.body.error.message, /temporarily unavailable/)
+  }
+  assert.ok(await alerted('media-no-vendor', model))
+  await money(uid, 'every vendor failing', 0)
+  resetCircuitBreakers()
 }
 
 assert.deepEqual(supplierNamesIn(replies), [], 'no supplier name in any reply')

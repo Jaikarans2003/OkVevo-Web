@@ -26,9 +26,9 @@ const { claimQueuedToDispatching } = await import('@/lib/fal/dispatch')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { dispatchQueuedUsers, handleCancel, handleResponse, handleStatus, reserveMediaRun, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
-const { quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { listMediaAttempts, planMediaAttempts } = await import('./attempts')
 const { jobRouteDeps, waitJob } = await import('./jobRoutes')
 const { checkJob, deliverLateFiles, readTimerJob, runTimer } = await import('./timer')
@@ -70,18 +70,8 @@ finishDeps.save = async ({ runId, index }) => {
 jobRouteDeps.sign = async (path) => ({ signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString() })
 
 // --- Models: one price each, 1,000 credits. --------------------------------------------------
-async function model(name: string, type: 'image' | 'video', routes: ['fal' | 'higgsfield', string][]) {
-  const id = `ledger-stuck-${name}-${stamp}`
-  await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, ${type}, 'model', 'active')`
-  for (const [i, [vendor, path]] of routes.entries()) {
-    await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${id}, ${vendor}, ${path}, true)`
-    await sql`
-      insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-      values (${vendor}, ${path}, 'default', ${0.5 + i / 10}, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-    `
-  }
-  return id
-}
+const model = (name: string, type: 'image' | 'video', routes: ['fal' | 'higgsfield', string][]) =>
+  seedProduct(sql, `ledger-stuck-${name}-${stamp}`, routes.map(([vendor, path], i) => ({ vendor, path, lines: [{ meter: 'request', usd: 0.5 + i / 10 }] })), type)
 const picture = await model('picture', 'image', [['fal', `ledger/stuck-picture-${stamp}`]])
 const video = await model('video', 'video', [['fal', `ledger/stuck-video-${stamp}`]])
 const hfPicture = await model('hf', 'image', [['higgsfield', `ledger/stuck-hf-${stamp}`]])
@@ -108,7 +98,7 @@ async function start(modelId: string, user?: string): Promise<Job> {
   const vendorId = `v-${n}-${stamp}`
   const base = modelId === hfPicture ? `${HF}/requests/${vendorId}` : `${FAL}/m/requests/${vendorId}`
   const before = await wallet(uid)
-  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
   if ('error' in q) throw new Error(q.error)
   const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: modelId, falBody: { prompt: 'x' } } })
   await planMediaAttempts(reserved.holdId, runId, q)

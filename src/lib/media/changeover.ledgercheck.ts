@@ -22,9 +22,9 @@ const { reserveMediaRun, settleFalJob, submitReservedHold } = await import('@/li
 const { checkHold } = await import('./timer')
 const { finishDeps } = await import('./finish')
 const { insertMediaJobRunning } = await import('./jobs')
-const { quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { planMediaAttempts } = await import('./attempts')
 const sweeper = await import('@/app/api/cron/media-sweeper/route')
 type Submitters = import('./attempts').VendorSubmitters
@@ -52,17 +52,8 @@ finishDeps.save = async ({ runId, index }) => {
 const filesFor = (id: string) => [...saved.keys()].filter((p) => p.includes(id))
 const payload = { images: [{ url: 'https://vendor.test/out.png' }] }
 
-async function model(name: string, vendor: 'fal' | 'higgsfield') {
-  const id = `ledger-change-${name}-${stamp}`
-  const path = `ledger/change-${name}-${stamp}`
-  await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, 'image', 'model', 'active')`
-  await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${id}, ${vendor}, ${path}, true)`
-  await sql`
-    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-    values (${vendor}, ${path}, 'default', 0.5, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-  `
-  return id
-}
+const model = (name: string, vendor: 'fal' | 'higgsfield') =>
+  seedProduct(sql, `ledger-change-${name}-${stamp}`, [{ vendor, path: `ledger/change-${name}-${stamp}`, lines: [{ meter: 'request', usd: 0.5 }] }], 'image')
 const hfModel = await model('hf', 'higgsfield')
 const falModel = await model('fal', 'fal')
 
@@ -137,7 +128,7 @@ const accepted = (requestId: string, host = 'https://vendor.test'): SubmitResult
 })
 
 async function quote(modelId: string, runId: string) {
-  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
   if ('error' in q) throw new Error(q.error)
   return q
 }

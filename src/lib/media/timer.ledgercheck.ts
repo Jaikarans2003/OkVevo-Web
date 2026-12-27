@@ -20,9 +20,9 @@ const { grantCredits, readGatewayJob } = await import('@/lib/gateway/debit')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { reserveMediaRun, resumeStuckMediaSubmit, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
-const { quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { listMediaAttempts, planMediaAttempts } = await import('./attempts')
 const { checkJob, readTimerJob, runTimer } = await import('./timer')
 const { saveWebhookResult } = await import('./webhookSave')
@@ -55,25 +55,11 @@ finishDeps.save = async ({ runId, index }) => {
 const filesFor = (holdId: string) => [...saved.entries()].filter(([p]) => p.includes(holdId))
 const video = { video: { url: 'https://cdn.vendor.test/out.mp4' } }
 
-async function model(name: string, vendor: 'fal' | 'higgsfield') {
-  const id = `ledger-timer-${name}-${stamp}`
-  const path = `ledger/timer-${name}-${stamp}`
-  await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, 'video', 'model', 'active')`
-  await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${id}, ${vendor}, ${path}, true)`
-  await sql`
-    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-    values (${vendor}, ${path}, 'default', 0.5, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-  `
-  return id
-}
-const hfModel = await model('hf', 'higgsfield')
-const falModel = await model('fal', 'fal')
-const twoFal = await model('two', 'fal')
-await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${twoFal}, 'fal', ${`ledger/timer-two-b-${stamp}`}, true)`
-await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-  values ('fal', ${`ledger/timer-two-b-${stamp}`}, 'default', 0.6, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-`
+const model = (name: string, routes: Array<['fal' | 'higgsfield', number]>) =>
+  seedProduct(sql, `ledger-timer-${name}-${stamp}`, routes.map(([vendor, usd], i) => ({ vendor, path: `ledger/timer-${name}-${i}-${stamp}`, lines: [{ meter: 'request', usd }] })))
+const hfModel = await model('hf', [['higgsfield', 0.5]])
+const falModel = await model('fal', [['fal', 0.5]])
+const twoFal = await model('two', [['fal', 0.5], ['fal', 0.6]])
 vendors.fal.prepareArgs = (_m, args) => ({ ...args, safety_off: true })
 
 const users: string[] = []
@@ -137,7 +123,7 @@ const accepted = (requestId: string, host: string): SubmitResult => ({
 async function start(modelId: string, name: string, submit?: SubmitResult | SubmitResult[], user?: string) {
   const uid = user ?? (await newUser())
   const runId = `run-timer-${name}-${stamp}`
-  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
   if ('error' in q) throw new Error(q.error)
   const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: modelId, falBody: { prompt: 'x' } } })
   assert.equal(reserved.kind, 'created')

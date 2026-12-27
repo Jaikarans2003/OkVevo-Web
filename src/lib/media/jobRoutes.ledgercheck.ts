@@ -20,9 +20,8 @@ const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { reserveMediaRun, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
 const { seedProduct } = await import('./priceTable.fixture')
-const { quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { planMediaAttempts } = await import('./attempts')
 const { WAITER_CAP, jobRouteDeps, listJobs } = await import('./jobRoutes')
 const { checkJob, readTimerJob } = await import('./timer')
@@ -52,16 +51,6 @@ let signs = 0
 jobRouteDeps.sign = async (path) => ({ signedUrl: `https://signed.test/${path}?fresh=${++signs}`, expiresAt: new Date(Date.now() + 9e5).toISOString() })
 const video = { video: { url: 'https://cdn.vendor.test/out.mp4' } }
 
-const modelId = `ledger-jobs-${stamp}`
-const modelPath = `ledger/jobs-${stamp}`
-await sql`insert into public.media_models (id, display_name, type, kind, status) values (${modelId}, ${modelId}, 'video', 'model', 'active')`
-await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${modelId}, 'fal', ${modelPath}, true)`
-await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-  values ('fal', ${modelPath}, 'default', 0.5, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-`
-
-// The quote and submit routes price from the price table.
 const product = await seedProduct(sql, `ledger-product-${stamp}`, [{ vendor: 'fal', path: `ledger/product-${stamp}`, lines: [{ meter: 'request', usd: 0.5 }] }])
 
 const users: string[] = []
@@ -110,9 +99,9 @@ const inProgress = (falId: string) => ({ [`https://queue.fal.run/m/requests/${fa
 
 async function start(uid: string, name: string, submit = true) {
   const runId = `run-jobs-${name}-${stamp}`
-  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: product, args: { prompt: 'x' }, runId, uid, canonical: true })
   if ('error' in q) throw new Error(q.error)
-  const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: modelId, falBody: { prompt: 'x' } } })
+  const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: product, falBody: { prompt: 'x' } } })
   await planMediaAttempts(reserved.holdId, runId, q)
   const falId = `fal-jobs-${name}-${stamp}`
   if (submit) await submitReservedHold(uid, runId, reserved.holdId, false, false, fakes(accepted(falId)))
