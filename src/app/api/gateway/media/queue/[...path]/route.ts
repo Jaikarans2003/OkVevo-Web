@@ -1,15 +1,15 @@
 /**
  * Media queue alias (B8). Fal-queue-compatible path shape.
- * Submit for a registry model (canonical id or a route's vendor id) is quoted
- * once via quoteMediaModel; handleFalQueue holds once and tries each quoted
- * route in order (media_job_attempts). Non-registry Fal endpoints and
+ * Submit for a product (its id, or one vendor model's path) is priced once from
+ * the price table (quoteProduct); handleFalQueue holds once and tries each priced
+ * vendor model in order (media_job_attempts). Other Fal endpoints and
  * status/result/cancel pass to handleFalQueue (those look the job up by request id).
  */
 import { NextRequest } from 'next/server'
 
 import { handleFalQueue, uidFromRequest } from '@/lib/fal/handleQueue'
-import { quoteMediaModel } from '@/lib/media/quote'
-import { resolveActiveModelId } from '@/lib/media/routes'
+import { quoteProduct } from '@/lib/media/priceQuote'
+import { findProduct } from '@/lib/media/products'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -24,8 +24,9 @@ async function delegate(request: NextRequest, segments: string[]) {
   if (!isSubmit) return handleFalQueue(request, segments)
 
   const modelOrEndpoint = segments.join('/')
-  const modelId = await resolveActiveModelId(modelOrEndpoint)
-  if (!modelId && segments.length > 1) return handleFalQueue(request, segments)
+  // A vendor's own path (more than one part) that is not in our price table keeps its old way.
+  const canonical = segments.length === 1
+  if (!canonical && 'nearest' in (await findProduct(modelOrEndpoint))) return handleFalQueue(request, segments)
   const uid = await uidFromRequest(request)
   if (!uid) return jsonError(401, 'invalid_token')
 
@@ -40,8 +41,7 @@ async function delegate(request: NextRequest, segments: string[]) {
   if (!runId) return jsonError(400, 'run_id is required for every metered submit')
 
   // Model id (or a name to look up) → OkVevo request; a vendor id path keeps the vendor body.
-  const canonical = !modelId || modelOrEndpoint === modelId
-  const quoted = await quoteMediaModel({ modelOrEndpoint, args: body, runId, uid, canonical })
+  const quoted = await quoteProduct({ modelOrEndpoint, args: body, runId, uid, canonical })
   if ('error' in quoted) {
     return quoted.body ? Response.json(quoted.body, { status: quoted.status }) : jsonError(quoted.status, quoted.error)
   }

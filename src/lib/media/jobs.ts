@@ -61,13 +61,14 @@ export async function insertMediaJobQueued(
     insert into public.media_jobs (
       id, run_id, user_id, billing_account_id, model_id, state, approved_credits, held_credits,
       quoted_cost_usd, quoted_price_credits, cost_row_id, settings_row_id, promotion_id, percent_off_applied,
-      client_ref
+      client_ref, price_lines
     ) values (
       ${o.id}, ${o.runId}, ${o.userId}, ${o.billingAccountId}::uuid, ${o.modelId}, 'queued',
       ${o.heldCredits}, ${o.heldCredits},
       ${q?.vendorCostUsd ?? null}, ${q?.priceCredits ?? null}, ${q?.costRowId ?? null}::uuid,
       ${q?.settingsRowId ?? null}::uuid, ${q?.promotionId ?? null}::uuid, ${q?.percentOffApplied ?? 0},
-      ${o.clientRef == null ? null : tx.json(o.clientRef as never)}
+      ${o.clientRef == null ? null : tx.json(o.clientRef as never)},
+      ${q?.price ? tx.json(q.price as never) : null}
     )
     on conflict (run_id) do nothing
   `
@@ -99,7 +100,7 @@ export async function insertMediaJobRunning(opts: {
       id, run_id, user_id, billing_account_id, model_id, state,
       approved_credits, held_credits, vendor, vendor_request_id, payload,
       quoted_cost_usd, quoted_price_credits, cost_row_id, settings_row_id,
-      promotion_id, percent_off_applied, client_ref
+      promotion_id, percent_off_applied, client_ref, price_lines
     ) values (
       ${opts.id},
       ${opts.runId},
@@ -118,7 +119,8 @@ export async function insertMediaJobRunning(opts: {
       ${q?.settingsRowId ?? null}::uuid,
       ${q?.promotionId ?? null}::uuid,
       ${q?.percentOffApplied ?? 0},
-      ${opts.clientRef == null ? null : sql.json(opts.clientRef as never)}
+      ${opts.clientRef == null ? null : sql.json(opts.clientRef as never)},
+      ${q?.price ? sql.json(q.price as never) : null}
     )
     on conflict (run_id) do update set
       state = 'running',
@@ -131,6 +133,7 @@ export async function insertMediaJobRunning(opts: {
       settings_row_id = coalesce(excluded.settings_row_id, media_jobs.settings_row_id),
       promotion_id = coalesce(excluded.promotion_id, media_jobs.promotion_id),
       percent_off_applied = excluded.percent_off_applied,
+      price_lines = coalesce(excluded.price_lines, media_jobs.price_lines),
       client_ref = coalesce(media_jobs.client_ref, excluded.client_ref),
       updated_at = now()
      where media_jobs.id = excluded.id and media_jobs.state = 'queued'

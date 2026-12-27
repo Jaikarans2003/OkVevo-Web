@@ -48,6 +48,8 @@ export type MediaQuoteResult = {
   vendorArgs: Record<string, unknown>
   /** The client's request after normalization: one hash for every spelling. */
   request: Record<string, unknown>
+  /** The user is asked in every mode (a trained character). */
+  alwaysAsk?: boolean
 }
 
 export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen): PriceSnapshot {
@@ -70,6 +72,7 @@ export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen
       percentOffApplied: c.percentOffApplied,
       priceCredits: c.priceCredits,
       holdCredits: q.holdCredits,
+      ...(c.price ? { price: c.price } : {}),
     },
   }
 }
@@ -93,13 +96,13 @@ export function quoteWithin(q: MediaQuoteResult, credits: number): MediaQuoteRes
 }
 
 function certaintyOf(p: RoutePrice): PriceCertainty {
-  if (p.costSource === 'live' || p.costSource === 'api') return 'live'
+  if (p.costSource === 'live' || p.costSource === 'api' || p.costSource === 'price_table') return 'live'
   return p.costSource
 }
 
 export type MediaQuoteError = { error: string; status: number; body?: ReturnType<typeof mediaErrorBody> }
 
-const UNPINNED_LINK_ERROR =
+export const UNPINNED_LINK_ERROR =
   'Videos and audio must be files uploaded through OkVevo or earlier OkVevo results. Upload other files first.'
 
 /**
@@ -121,7 +124,7 @@ async function hasUnpinnedLink(value: unknown, key = ''): Promise<boolean> {
   return !(await isGatewayOutput(link))
 }
 
-function coded(code: MediaErrorCode, extra?: Parameters<typeof mediaErrorBody>[1]): MediaQuoteError {
+export function coded(code: MediaErrorCode, extra?: Parameters<typeof mediaErrorBody>[1]): MediaQuoteError {
   const body = mediaErrorBody(code, extra)
   return { error: body.error.message, status: mediaErrorStatus(code), body }
 }

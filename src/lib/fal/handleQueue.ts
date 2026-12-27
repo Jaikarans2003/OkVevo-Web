@@ -320,7 +320,10 @@ export async function settleFalJob(opts: {
     payload: opts.payload,
     charge,
     absorbed,
-    requireFile: Boolean(mediaQuote),
+    requireFile: Boolean(mediaQuote) && !mediaQuote?.price?.measure.no_file,
+    ...(mediaQuote?.price
+      ? { price: { record: mediaQuote.price, hold: job.estimatedCredits, vendor: mediaQuote.vendor, requestId: job.falRequestId ?? '' } }
+      : {}),
   });
   if (done !== 'finished') return done;
   if (overReserve != null) {

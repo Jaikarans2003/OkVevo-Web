@@ -6,7 +6,7 @@
 import { sql } from '@/lib/db/client'
 import { withTx, type TxSql } from '@/lib/db/tx'
 import { updateJob } from '@/lib/db/wallet'
-import { eventCostUsd, mediaCaptureOutcome, pickEvent, type BillingEvent } from '@/lib/fal/capture'
+import { billFor, mediaCaptureOutcome, type BillingEvent } from '@/lib/fal/capture'
 import { handoffSlotOn } from '@/lib/fal/dispatch'
 import { captureCreditsOn } from '@/lib/gateway/captureCredits'
 import { reconcileCredits, releaseCredits } from '@/lib/gateway/debit'
@@ -14,12 +14,17 @@ import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 import { failedJobError } from './errors'
 import { finalizeMediaCapture, mediaCaptureInputs } from './jobs'
+import type { FileFacts } from './measure'
 import { copyVendorOutputToStorage, extractOutputUrls, unknownOutputUrls } from './outputStorage'
+import { priceJob, type Usage } from './priceJob'
+import { usageAfter, type PriceRecord } from './usage'
+import type { Vendor } from './vendors'
 
-export type MediaOutput = { path: string; signedUrl: string; expiresAt: string; bytes: number }
+export type MediaOutput = { path: string; signedUrl: string; expiresAt: string; bytes: number; facts?: FileFacts | null }
 export type SaveOutput = (o: { runId: string; sourceUrl: string; index: number }) => Promise<MediaOutput>
 export type FinishResult = 'finished' | 'busy' | 'retry'
 type Absorbed = { credits: number; usd: number; reason: string }
+type FinalPrice = { usage: Usage; costUsd: number; credits: number }
 
 /** Test seams: storage, and a hook at each step (claimed, saved, charge, charged). */
 export const finishDeps: { save: SaveOutput; step: (name: string) => Promise<void> } = {
@@ -60,10 +65,41 @@ async function releaseLease(holdId: string, token: string): Promise<void> {
   `
 }
 
+/** The job priced again with its own saved lines, from the files that arrived. Null when they cannot be measured. */
+function priceAfter(p: PriceRecord, outputs: MediaOutput[], reply: unknown): FinalPrice | null {
+  const usage = usageAfter({ before: p.usage, fixed: p.fixed, measure: p.measure, outputs: outputs.map((o) => o.facts ?? { kind: 'image' }), reply })
+  if (!usage) return null
+  try {
+    const r = priceJob(p.lines, usage, p.settings)
+    return r.credits > 0 ? { usage, ...r } : null
+  } catch {
+    return null
+  }
+}
+
+/** A finished draft, kept on its job so its owner can have the same vendor complete it. */
+function draftMark(p: PriceRecord | undefined, by: { vendor: Vendor; requestId: string }, reply: unknown) {
+  if (!p?.draft) return null
+  const { id: from, days, ...facts } = p.draft
+  const id = from === 'request_id' ? by.requestId : (reply as { draft_id?: unknown } | null)?.draft_id
+  return typeof id === 'string' && id ? { ...facts, id, vendor: by.vendor, until: new Date(Date.now() + days * 864e5).toISOString() } : null
+}
+
 /** Close the job row; the settlement row is written once the charge is final. */
 async function closeJob(
   tx: TxSql,
-  o: { holdId: string; ok: boolean; credits: number; final: boolean; kind: string; outputs?: MediaOutput[] | null; error?: Record<string, unknown>; absorbed?: Absorbed }
+  o: {
+    holdId: string
+    ok: boolean
+    credits: number
+    final: boolean
+    kind: string
+    outputs?: MediaOutput[] | null
+    error?: Record<string, unknown>
+    absorbed?: Absorbed
+    price?: FinalPrice | null
+    draft?: ReturnType<typeof draftMark>
+  }
 ): Promise<void> {
   const [row] = await tx<{ run_id: string }[]>`
     update public.media_jobs set
@@ -77,6 +113,8 @@ async function closeJob(
       absorbed_credits = case when ${o.absorbed != null} then coalesce(absorbed_credits, 0) + ${o.absorbed?.credits ?? 0} else absorbed_credits end,
       absorbed_usd = case when ${o.absorbed != null} then coalesce(absorbed_usd, 0) + ${o.absorbed?.usd ?? 0} else absorbed_usd end,
       absorbed_reason = coalesce(absorbed_reason, ${o.absorbed?.reason ?? null}),
+      price_lines = price_lines || ${o.price ? tx.json({ final: o.price } as never) : tx.json({})},
+      payload = case when ${o.draft != null} then coalesce(payload, '{}'::jsonb) || ${tx.json({ draft: o.draft ?? null } as never)} else payload end,
       updated_at = now()
      where id = ${o.holdId} and state not in ('completed', 'failed')
     returning run_id
@@ -139,6 +177,8 @@ export async function finishJob(o: {
   reason?: string
   /** Media runs must deliver a file: success with none releases the hold and absorbs the vendor cost. */
   requireFile?: boolean
+  /** Priced from the price table: charged again from the files that arrived, never above `hold`. */
+  price?: { record: PriceRecord; hold: number; vendor: Vendor; requestId: string }
 }): Promise<FinishResult> {
   let lease = await claimLease(o.holdId)
   if (lease === null) return 'busy'
@@ -184,6 +224,15 @@ export async function finishJob(o: {
   if (urls.length > 0) await finishDeps.step('saved')
 
   const { final, gateway, ...charge } = o.charge!
+  let absorbed = o.absorbed
+  const after = o.price ? priceAfter(o.price.record, outputs, o.payload) : null
+  if (o.price && after) {
+    const { hold, record } = o.price
+    charge.actualCredits = Math.min(after.credits, hold)
+    charge.priceUsd = after.costUsd
+    const over = after.credits - charge.actualCredits
+    if (over > 0) absorbed = { credits: over, usd: over / (record.settings.creditsPerUsd * record.settings.markup), reason: 'over_hold' }
+  }
   const reply =
     outputs.length > 0 && o.payload && typeof o.payload === 'object' && !Array.isArray(o.payload)
       ? { ...(o.payload as Record<string, unknown>), okvevo_media_outputs: outputs.map(({ path, signedUrl, expiresAt }) => ({ path, signedUrl, expiresAt })) }
@@ -193,7 +242,7 @@ export async function finishJob(o: {
     ...charge,
     requestId: o.holdId,
     inTx: async (tx, debit) => {
-      await closeJob(tx, { holdId: o.holdId, ok: true, credits: debit, final, kind: o.kind, outputs, absorbed: o.absorbed })
+      await closeJob(tx, { holdId: o.holdId, ok: true, credits: debit, final, kind: o.kind, outputs, absorbed, price: after, draft: o.price && draftMark(o.price.record, o.price, o.payload) })
       await updateJob(tx, o.holdId, {
         settledAt: new Date(),
         settledCredits: debit,
@@ -204,6 +253,12 @@ export async function finishJob(o: {
     },
   })
   await finishDeps.step('charged')
+  if (o.price && !after) {
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-not-measured', id: o.holdId, text: 'the finished files could not be measured; charged the price shown before the run' },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    )
+  }
   return 'finished'
 }
 
@@ -234,14 +289,58 @@ export async function closeSettledMediaJob(holdId: string): Promise<boolean> {
   return true
 }
 
+type LateBill = { skipped: boolean; kind: string; absorbedCredits: number; fromTable?: true }
+
+/** The two costs mean the same: within 1%, or a rounding step on a very small job. */
+const sameCost = (a: number, b: number) => Math.abs(a - b) <= Math.max(b * 0.01, 0.0001)
+
+/**
+ * The vendor's bill (before its discount) for a job priced from the price table. The same: done.
+ * Lower: the difference goes back, in proportion when a campaign price applied. Higher: OkVevo
+ * pays it, and the vendor model is marked, because its price or formula is wrong.
+ */
+async function settleTableBill(
+  o: { jobId: string; costUsd: number; events?: BillingEvent[] },
+  j: { charged: number; run_id: string; quoted: number; price: PriceRecord & { final?: FinalPrice } }
+): Promise<LateBill> {
+  const ours = j.price.final?.costUsd ?? j.quoted
+  const perUsd = j.price.settings.creditsPerUsd * j.price.settings.markup
+  const campaign = j.price.lines.some((l) => l.campaignCredits != null)
+  const same = sameCost(o.costUsd, ours)
+  const atBill = Math.ceil((campaign ? (j.charged * o.costUsd) / ours : o.costUsd * perUsd) - 1e-6)
+  const credits = same || o.costUsd > ours ? j.charged : Math.min(j.charged, atBill)
+  const over = same ? 0 : Math.max(0, o.costUsd - ours)
+  const kind = over > 0 ? 'price_too_low' : 'capture'
+  const absorbedCredits = over > 0 ? Math.ceil(over * perUsd - 1e-6) : 0
+  const result = await captureCreditsOn({ requestId: o.jobId, falUsd: o.costUsd, falCredits: credits })
+  await finalizeMediaCapture({
+    jobId: o.jobId, runId: j.run_id, credits, costUsd: o.costUsd, kind,
+    absorbed: over > 0 ? { credits: absorbedCredits, usd: over, reason: kind } : undefined,
+  })
+  if (over > 0) {
+    const parts = (o.events ?? []).map(({ quantity, unit, unit_price }) => ({ quantity, unit, unit_price }))
+    await sql`
+      update public.media_vendor_models v
+         set price_problem = ${sql.json({ job: o.jobId, at: new Date().toISOString(), billed_usd: o.costUsd, our_usd: ours, parts } as never)}, updated_at = now()
+        from public.media_jobs m
+       where m.id = ${o.jobId} and v.vendor = m.vendor and v.vendor_model_id = m.payload ->> 'endpoint'
+    `
+    await sendOpsAlert(
+      { severity: 'HIGH', condition: 'media-price-too-low', id: o.jobId, text: `vendor billed more than our price table says; price or formula is wrong, ${absorbedCredits} credits absorbed, user not charged` },
+      { nowMs: Date.now(), store: alertStore(sql) }
+    )
+  }
+  return { skipped: result.skipped, kind, absorbedCredits, fromTable: true }
+}
+
 /**
  * Fal's late bill for a media run: refund down to it (one row per bucket), or,
  * when it prices above what was charged, absorb the rest on the job row.
  */
-export async function captureLateBill(o: { jobId: string; costUsd: number }): Promise<{ skipped: boolean; kind: string; absorbedCredits: number } | null> {
+export async function captureLateBill(o: { jobId: string; costUsd: number; events?: BillingEvent[] }): Promise<LateBill | null> {
   const media = await mediaCaptureInputs(o.jobId, o.costUsd)
-  const [g] = await sql<{ charged: number; run_id: string }[]>`
-    select coalesce(g.settled_credits, g.estimated_credits) as charged, m.run_id
+  const [g] = await sql<{ charged: number; run_id: string; quoted: number; price: (PriceRecord & { final?: FinalPrice }) | null }[]>`
+    select coalesce(g.settled_credits, g.estimated_credits) as charged, m.run_id, m.quoted_cost_usd::float8 as quoted, m.price_lines as price
       from public.gateway_jobs g join public.media_jobs m on m.id = g.id
      where g.id = ${o.jobId}
   `
@@ -252,6 +351,7 @@ export async function captureLateBill(o: { jobId: string; costUsd: number }): Pr
     await finalizeMediaCapture({ jobId: o.jobId, runId: g.run_id, credits: g.charged, costUsd: null, kind: 'capture_zero_event' })
     return { skipped: true, kind: 'capture_zero_event', absorbedCredits: 0 }
   }
+  if (g.price) return settleTableBill(o, { ...g, price: g.price })
   const outcome = mediaCaptureOutcome({ ...media, holdCredits: g.charged })
   const wanted = Math.max(media.formulaCredits, media.floorCredits)
   const absorbedCredits = Math.max(0, wanted - outcome.finalCredits)
@@ -286,9 +386,8 @@ export async function absorbStrayFalBills(readBills: BillReader, limit = 500): P
   let absorbed = 0
   for (const r of rows) {
     const { events } = await readBills(r.vendor_request_id, new Date(r.created_at.getTime() - 15 * 60_000).toISOString())
-    const ev = pickEvent(events, r.vendor_request_id)
-    if (!ev) continue
-    const usd = eventCostUsd(ev)
+    const { costUsd: usd } = billFor(events, r.vendor_request_id)
+    if (!(usd > 0)) continue
     const recorded = await withTx(async (tx) => {
       const [hit] = await tx`
         update public.media_job_attempts set billed_usd = ${usd}

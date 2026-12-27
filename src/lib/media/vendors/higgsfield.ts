@@ -28,7 +28,7 @@ export const higgsfield: MediaVendor<HiggsfieldMapEntry[]> = {
     const out: Array<VendorCost | null> = []
     for (const i of items) {
       const est = await estimateHiggsfield(i.model, i.args)
-      out.push(est && est.usd > 0 ? { costUsd: est.usd, listUsd: est.usd, percentDiscount: 0 } : null)
+      out.push(est && est.usd > 0 ? { costUsd: est.usd, listUsd: est.listUsd, percentDiscount: est.percentDiscount } : null)
     }
     return out
   },

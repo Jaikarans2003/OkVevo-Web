@@ -294,6 +294,7 @@ async function adoptAttempt(a: AttemptRow): Promise<void> {
            settings_row_id = ${q?.settingsRowId ?? null}::uuid,
            promotion_id = ${q?.promotionId ?? null}::uuid,
            percent_off_applied = ${q?.percentOffApplied ?? 0},
+           price_lines = ${q?.price ? sql.json(q.price as never) : null},
            updated_at = now()
      where id = ${a.hold_id}
   `

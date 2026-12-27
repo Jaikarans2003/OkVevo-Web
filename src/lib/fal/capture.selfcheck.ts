@@ -9,6 +9,7 @@ import path from 'node:path';
 import { applyCapture, applyReconcile, applyReserve } from '@/lib/gateway/reserve';
 import { creditsFromUsd } from '@/lib/gateway/pricing';
 import {
+  billFor,
   billingEventsFrom,
   CAPTURE_INTERVAL_CRON,
   captureCharge,
@@ -47,6 +48,12 @@ assert.equal(pickEvent([{ request_id: 'abc', cost_total: -1 }], 'abc'), null);
 assert.equal(eventCostUsd({ cost_total: '0.25' }), 0.25);
 assert.equal(eventCostUsd({ cost_estimate_nano_usd: '70000000' }), 0.07);
 assert.equal(eventCostUsd({ cost_total: '0', cost_estimate_nano_usd: 0 }), 0);
+// A vendor sale never changes our price: the cost before the discount counts.
+assert.equal(eventCostUsd({ cost_subtotal: 0.5, cost_total: 0.35 }), 0.5);
+assert.equal(eventCostUsd({ cost_subtotal: null, cost_total: 0.35 }), 0.35);
+// One request can be billed in parts.
+assert.deepEqual(billFor([{ request_id: 'a', cost_subtotal: 0.4 }, { request_id: 'b', cost_subtotal: 9 }, { request_id: 'a', cost_subtotal: 0.25 }, { request_id: 'a', cost_subtotal: 0 }], 'a').costUsd, 0.65);
+assert.equal(billFor([], 'a').costUsd, 0);
 assert.ok(pickEvent([{ request_id: 'abc', cost_total: '0.4' }], 'abc'));
 
 // Media final: never above hold; floor wins over a deep promotion; labels.

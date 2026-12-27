@@ -5,10 +5,11 @@
  */
 import { sql } from '@/lib/db/client'
 
+import type { PriceRecord } from './usage'
 import { vendors, type Vendor } from './vendors'
 
 export type MediaVendor = Vendor
-export type CostSource = 'live' | 'api' | 'manual' | 'manual_estimate'
+export type CostSource = 'live' | 'api' | 'manual' | 'manual_estimate' | 'price_table'
 
 /** `upTo`: from the vendor's live unit price, so the hold is a ceiling and the real bill is charged. */
 export type LiveCost = { costUsd: number; listUsd: number; upTo?: true }
@@ -27,6 +28,8 @@ export type RoutePrice = {
   percentOffApplied: number
   priceCredits: number
   floorApplied: boolean
+  /** Priced from media_prices: the lines and units, for the charge after the run. */
+  price?: PriceRecord
 }
 
 export const REFERENCE_SECONDS = 5

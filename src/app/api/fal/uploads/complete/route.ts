@@ -3,10 +3,9 @@
  * Body: { path } (must be this user's drama-inputs object).
  *
  * The server — never the client — verifies the bytes: size cap, magic-byte
- * sniff vs the declared kind, sha256, and for audio/video the duration
- * (music-metadata, pure JS — App Hosting buildpacks ship no ffprobe) and for
- * images the pixel size (image-size), enforcing the ≤2048px normalization
- * bound the rate card prices against. The measured record lands in
+ * sniff vs the declared kind, sha256, and the duration and pixel size
+ * (measureFile), enforcing the ≤2048px normalization bound for images that the
+ * rate card prices against. The measured record lands in
  * drama_uploads/{id} with the object's GCS generation so a later overwrite is
  * detected at submit time.
  */
@@ -14,13 +13,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createHash } from 'node:crypto';
 
-import { imageSize } from 'image-size';
-import { parseBuffer } from 'music-metadata';
-
 import { sql } from '@/lib/db/client';
 import { ensureUserAndBilling } from '@/lib/db/wallet';
 import { getAdminBucket } from '@/lib/firebase-admin';
 import { uidFromIdToken } from '@/lib/gateway/auth';
+import { measureFile } from '@/lib/media/measure';
 import {
   UPLOAD_CAPS,
   UPLOAD_IMAGE_MAX_EDGE,
@@ -83,18 +80,12 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let durationSeconds: number | null = null;
-  let width: number | null = null;
-  let height: number | null = null;
+  const facts = await measureFile(new Uint8Array(bytes));
+  const width = facts?.width ?? null;
+  const height = facts?.height ?? null;
+  const durationSeconds = kind === 'image' ? null : (facts?.seconds ?? null);
   if (kind === 'image') {
-    try {
-      const dims = imageSize(new Uint8Array(bytes));
-      width = dims.width ?? null;
-      height = dims.height ?? null;
-    } catch {
-      return NextResponse.json({ error: 'Could not read image dimensions' }, { status: 400 });
-    }
-    if (!width || !height) {
+    if (facts?.kind !== 'image' || !width || !height) {
       return NextResponse.json({ error: 'Could not read image dimensions' }, { status: 400 });
     }
     if (Math.max(width, height) > UPLOAD_IMAGE_MAX_EDGE) {
@@ -103,31 +94,11 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-  } else {
-    const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
-    const hint =
-      {
-        mp4: 'video/mp4',
-        mov: 'video/quicktime',
-        webm: 'video/webm',
-        mp3: 'audio/mpeg',
-        wav: 'audio/wav',
-        m4a: 'audio/mp4',
-      }[ext] ?? 'video/mp4';
-    try {
-      const parsed = await parseBuffer(new Uint8Array(bytes), { mimeType: hint }, { duration: true });
-      // Silent video has no audio-derived duration; the track headers still carry it.
-      durationSeconds =
-        Math.max(parsed.format.duration ?? 0, ...parsed.format.trackInfo.map((t) => t.duration ?? 0)) || null;
-    } catch {
-      durationSeconds = null;
-    }
-    if (!(durationSeconds != null && durationSeconds > 0)) {
-      return NextResponse.json(
-        { error: 'Could not measure the media duration — the file may be corrupt' },
-        { status: 400 }
-      );
-    }
+  } else if (!durationSeconds || (kind === 'video' && facts?.kind !== 'video')) {
+    return NextResponse.json(
+      { error: 'Could not measure the media duration — the file may be corrupt' },
+      { status: 400 }
+    );
   }
 
   await ensureUserAndBilling(sql, user.uid);

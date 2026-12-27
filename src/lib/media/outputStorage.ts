@@ -5,6 +5,8 @@
 import { createHash } from 'node:crypto'
 import { extname } from 'node:path'
 
+import { measureFile, type FileFacts } from './measure'
+
 export const MEDIA_OUTPUT_PREFIX = 'media-outputs'
 export const MEDIA_SIGNED_URL_TTL_MS = 15 * 60_000
 
@@ -23,7 +25,7 @@ export async function copyVendorOutputToStorage(opts: {
   runId: string
   sourceUrl: string
   index?: number
-}): Promise<{ path: string; signedUrl: string; expiresAt: string; bytes: number }> {
+}): Promise<{ path: string; signedUrl: string; expiresAt: string; bytes: number; facts: FileFacts | null }> {
   const res = await fetch(opts.sourceUrl, {
     signal: AbortSignal.timeout(120_000),
     cache: 'no-store',
@@ -55,7 +57,7 @@ export async function copyVendorOutputToStorage(opts: {
     throw new Error(`media output saved ${meta.size} of ${buf.length} bytes`)
   }
 
-  return { path, ...(await signMediaOutput(path)), bytes: buf.length }
+  return { path, ...(await signMediaOutput(path)), bytes: buf.length, facts: await measureFile(buf) }
 }
 
 /** A fresh 15-min read link for a saved output. */

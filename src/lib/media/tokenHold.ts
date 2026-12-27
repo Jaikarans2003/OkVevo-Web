@@ -55,11 +55,12 @@ const gptImage: TokenSpec = {
   // ponytail: Fal's estimate cannot size input images; 8k ≥ OpenAI high-fidelity input (~6.2k + tiles).
   imageIn: 8_000,
   extraIn: () => TEMPLATE_TOKENS,
-  // Presets and `auto` are ≤ 1 MP (Fal prices `auto` as square_hd); custom sizes scale linearly (Fal is sublinear).
+  // Presets and `auto` are ≤ 1 MP (Fal prices `auto` as square_hd). Bigger custom sizes: Fal counts at most
+  // 2.05× the 1 MP tokens, at 2048² and at 3840×2160 (2026-12-27).
   imageOut: (a) =>
     Math.ceil(
       (GPT_QUALITY_TOKENS[str(a.quality) || 'high'] ?? GPT_QUALITY_TOKENS.max) *
-        Math.max(1, (customPixels(a) ?? MP) / MP) *
+        Math.min(2.1, Math.max(1, (customPixels(a) ?? MP) / MP)) *
         (str(a.output_format) === 'gif' ? Number(a.frame_count) || 9 : 1)
     ),
   // ponytail: reasoning/revised-prompt output has no documented max; 4k per output.
@@ -109,6 +110,11 @@ export const TOKEN_SPECS: Record<string, TokenSpec> = {
     imageOut: (a) => Math.ceil(Number.parseFloat(String(a.duration ?? 8)) || 8) * 6_400,
     textOut: () => 2_048,
   },
+  'openai/gpt-image-2': {
+    ...gptImage,
+    // Fal's tokens at square_hd: low 196, medium 1,756 (the shared table's `high`), high 7,024 (its `max`).
+    imageOut: (a) => gptImage.imageOut({ ...a, quality: { low: 'low', medium: 'high' }[str(a.quality)] ?? 'max' }),
+  },
   'openai/gpt-image-2.5/sunburst/edit': gptImage,
   'openai/gpt-image-2.6/sunburst/edit': gptImage,
   'minimax/h3-image/highspeed/edit': {
@@ -150,8 +156,8 @@ export function capTokenArgs(endpoint: string, args: Args): Args {
   return pin ? { ...args, ...pin } : args
 }
 
-/** Worst-case USD for one request on a per-token Fal route; null when the route is not token-billed. */
-export function tokenHoldUsd(endpoint: string, args: Args): number | null {
+/** Worst-case tokens for one request, per meter of the price table; null when the route is not token-billed. */
+export function tokenAmounts(endpoint: string, args: Args, images = inputImages(args)): Record<string, number> | null {
   const spec = TOKEN_SPECS[endpoint]
   if (!spec) return null
   const n = Number(args.num_images)
@@ -161,10 +167,28 @@ export function tokenHoldUsd(endpoint: string, args: Args): number | null {
     (sum, k) => sum + (typeof args[k] === 'string' ? Buffer.byteLength(args[k] as string) : 0),
     0
   )
-  const r = spec.rates
+  const input_text_token = promptTokens + spec.extraIn(args)
+  const input_image_token = images * spec.imageIn
+  const output_text_token = outputs * spec.textOut(args)
+  const output_image_token = outputs * spec.imageOut(args)
+  return {
+    input_text_token,
+    input_text_token_cached: 0,
+    input_image_token,
+    input_image_token_cached: 0,
+    output_text_token,
+    output_image_token,
+    input_token: input_text_token + input_image_token,
+    output_token: output_text_token + output_image_token,
+  }
+}
+
+/** Worst-case USD for one request on a per-token Fal route; null when the route is not token-billed. */
+export function tokenHoldUsd(endpoint: string, args: Args): number | null {
+  const t = tokenAmounts(endpoint, args)
+  if (!t) return null
+  const r = TOKEN_SPECS[endpoint]!.rates
   const micros =
-    (promptTokens + spec.extraIn(args)) * r.textIn +
-    inputImages(args) * spec.imageIn * r.imageIn +
-    outputs * (spec.imageOut(args) * r.imageOut + spec.textOut(args) * r.textOut)
+    t.input_text_token! * r.textIn + t.input_image_token! * r.imageIn + t.output_image_token! * r.imageOut + t.output_text_token! * r.textOut
   return Math.ceil(micros / 100) / 10_000
 }

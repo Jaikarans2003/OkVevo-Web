@@ -54,10 +54,11 @@ export function higgsfieldConfigured(): boolean {
   }
 }
 
-export type HiggsfieldEstimate = { usd: number }
+/** `usd` is after the vendor's own sale, `listUsd` before it. */
+export type HiggsfieldEstimate = { usd: number; listUsd: number; percentDiscount: number }
 
 export type HiggsfieldEstimateResult =
-  | { ok: true; usd: number }
+  | ({ ok: true } & HiggsfieldEstimate)
   | { ok: false; status: number; reason: string }
 
 /** Live estimate in USD. Never returns credential material. */
@@ -93,12 +94,12 @@ export async function estimateHiggsfieldDetailed(
   if (!res.ok) {
     return { ok: false, status: res.status, reason: 'http' }
   }
-  const json = (await res.json().catch(() => null)) as { usd?: string | number } | null
+  const json = (await res.json().catch(() => null)) as { usd?: string | number; discount?: { usd?: string | number; percentage?: string | number } | null } | null
   const usd = Number(json?.usd)
   if (!(usd > 0) || !Number.isFinite(usd)) {
     return { ok: false, status: res.status, reason: 'bad_usd' }
   }
-  return { ok: true, usd }
+  return { ok: true, usd, listUsd: Number((usd + (Number(json?.discount?.usd) || 0)).toFixed(6)), percentDiscount: Number(json?.discount?.percentage) || 0 }
 }
 
 /** Live estimate in USD. null when unconfigured or vendor error. */
@@ -107,7 +108,7 @@ export async function estimateHiggsfield(
   body: Record<string, unknown> = { prompt: 'estimate' }
 ): Promise<HiggsfieldEstimate | null> {
   const r = await estimateHiggsfieldDetailed(restModelPath, body)
-  return r.ok ? { usd: r.usd } : null
+  return r.ok ? { usd: r.usd, listUsd: r.listUsd, percentDiscount: r.percentDiscount } : null
 }
 
 export async function submitHiggsfield(

@@ -25,7 +25,8 @@ const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { finishDeps } = await import('../finish')
 const { jobRouteDeps } = await import('../jobRoutes')
 const { supplierNamesIn } = await import('../supplierNames')
-const { quoteMediaModel } = await import('../quote')
+const { quoteProduct } = await import('../priceQuote')
+const { seedProduct } = await import('../priceTable.fixture')
 const { handleFalQueue } = await import('@/lib/fal/handleQueue')
 const { vendorOfSnapshot, vendors } = await import('./index')
 type MediaVendor = import('./index').MediaVendor
@@ -82,8 +83,7 @@ jobRouteDeps.sleep = async () => {
 }
 
 const modelId = `ledger-fake-${stamp}`
-await sql`insert into public.media_models (id, display_name, type, kind, status) values (${modelId}, ${modelId}, 'video', 'model', 'active')`
-await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${modelId}, ${NAME}, ${`fake/model-${stamp}`}, true)`
+await seedProduct(sql, modelId, [{ vendor: NAME, path: `fake/model-${stamp}`, lines: [{ meter: 'request', usd: 0.5 }] }])
 
 const uid = `fakevendor-${stamp}`
 await ensureUserAndBilling(sql, uid, {
@@ -124,7 +124,7 @@ const replay = await api(
 )
 assert.equal(replay.job_id, id, 'the same run_id again (app reopened) is the same job')
 assert.equal(submitted.length, 1, 'and no second generation')
-const quotedAgain = await quoteMediaModel({ modelOrEndpoint: modelId, args: { ...input, run_id: runId }, runId, uid, canonical: true })
+const quotedAgain = await quoteProduct({ modelOrEndpoint: modelId, args: { ...input, run_id: runId }, runId, uid, canonical: true })
 assert.ok(!('error' in quotedAgain))
 // Not added to `replies`: the v1.0.1 address itself says /fal/queue and must not change.
 const v101 = await (

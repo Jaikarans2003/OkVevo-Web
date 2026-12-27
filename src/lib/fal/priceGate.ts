@@ -3,6 +3,7 @@
  * Live Fal pricing is the only meter source — see meterRawUsd in handleQueue.
  */
 
+import type { PriceRecord } from '@/lib/media/usage'
 import type { Vendor } from '@/lib/media/vendors'
 
 export const MAX_JOB_CREDITS = 70_000
@@ -47,6 +48,7 @@ export type MediaQuoteSnapshot = {
   percentOffApplied: number
   priceCredits: number
   holdCredits: number
+  price?: PriceRecord
 }
 
 export type PriceSnapshot = {

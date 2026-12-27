@@ -15,15 +15,23 @@ export type BillingEvent = {
   request_id?: string;
   timestamp?: string;
   endpoint?: string;
-  /** USD; may arrive as a decimal string. */
+  /** USD before the vendor's discount; may arrive as a decimal string. Our prices never follow a vendor discount. */
+  cost_subtotal?: number | string | null;
+  /** USD after the discount. */
   cost_total?: number | string | null;
   cost_estimate_nano_usd?: number | string | null;
+  /** What was billed: these name the price line that is wrong. */
+  quantity?: number | null;
+  unit?: string | null;
+  unit_price?: number | null;
 };
 
-/** Billed USD for one event: cost_total, else cost_estimate_nano_usd / 1e9; 0 when absent. */
+/** Billed USD for one event: cost_subtotal, else cost_total, else cost_estimate_nano_usd / 1e9; 0 when absent. */
 export function eventCostUsd(e: BillingEvent): number {
-  const total = Number(e.cost_total);
-  if (e.cost_total != null && Number.isFinite(total) && total > 0) return total;
+  for (const v of [e.cost_subtotal, e.cost_total]) {
+    const usd = Number(v);
+    if (v != null && Number.isFinite(usd) && usd > 0) return usd;
+  }
   const nano = Number(e.cost_estimate_nano_usd);
   return e.cost_estimate_nano_usd != null && Number.isFinite(nano) && nano > 0 ? nano / 1e9 : 0;
 }
@@ -38,6 +46,15 @@ export function pickEvent(events: BillingEvent[], requestId: string): BillingEve
   // cost_total 0 is not a final bill — treating it as captured would lock
   // the charge at 0 and ignore a later real event.
   return events.find((e) => e.request_id === requestId && eventCostUsd(e) > 0) ?? null;
+}
+
+/**
+ * The whole bill of one request: a model with several price parts can send one event per part.
+ * ponytail: takes the events there are; if parts ever arrive minutes apart, wait one more poll before the first total counts.
+ */
+export function billFor(events: BillingEvent[], requestId: string): { costUsd: number; events: BillingEvent[] } {
+  const own = events.filter((e) => e.request_id === requestId && eventCostUsd(e) > 0);
+  return { costUsd: own.reduce((sum, e) => sum + eventCostUsd(e), 0), events: own };
 }
 
 /** Media job with no positive billing event this long after settle → final at the hold.

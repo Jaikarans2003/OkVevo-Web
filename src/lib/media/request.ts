@@ -34,6 +34,10 @@ export const MEDIA_REQUEST_SCHEMA = {
     video_refs: urls,
     audio_refs: urls,
     extra: { type: 'object' },
+    // What to do with the files given, when the model can do more than one thing with them.
+    job: { enum: ['text', 'picture', 'reference', 'edit', 'extend'] },
+    // Our job id of a draft video this user made earlier.
+    finish_draft: { type: 'string', minLength: 1 },
     run_id: { type: 'string' },
     client_ref: {},
     approved_credits: { type: 'integer', minimum: 0 },
@@ -41,7 +45,7 @@ export const MEDIA_REQUEST_SCHEMA = {
 } as const
 
 export const MEDIA_SETTING_KEYS = Object.keys(MEDIA_REQUEST_SCHEMA.properties).filter(
-  (k) => !['run_id', 'client_ref', 'approved_credits'].includes(k)
+  (k) => !['run_id', 'client_ref', 'approved_credits', 'job', 'finish_draft'].includes(k)
 )
 
 const ASK: Record<string, string> = {
@@ -57,6 +61,7 @@ const ASK: Record<string, string> = {
   image_refs: 'Which photos should I use?',
   video_refs: 'Which videos should I use?',
   audio_refs: 'Which audio should I use?',
+  job: 'Should I edit it, continue it, or use it as a reference?',
 }
 export const askFor = (field: string) => ASK[field] ?? `What should ${field.replaceAll('_', ' ')} be?`
 
