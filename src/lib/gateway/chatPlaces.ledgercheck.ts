@@ -158,6 +158,22 @@ const goes = async (uid: string) => assert.equal((await chat(uid)).status, 200, 
 const cases: [string, () => Promise<void>][] = []
 const test = (name: string, run: () => Promise<void>) => void cases.push([name, run])
 
+// === Timing ==================================================================================
+test('one timing line per reply, with every step and no word of the user', async () => {
+  const uid = await user()
+  const { log } = console
+  for (const [how, extra, started] of [['done', {}, true], ['done', { stream: false }, true], ['refused', {}, false]] as const) {
+    const lines: string[] = []
+    console.log = (l: unknown) => void (String(l).includes('chat timing') && lines.push(String(l)))
+    try { await chat(uid, how, extra) } finally { console.log = log }
+    assert.equal(lines.length, 1, how)
+    const line = JSON.parse(lines[0]!)
+    for (const step of ['sign_in_ms', 'read_ms', 'prices_ms', 'db_ms', 'supplier_ms']) assert.ok(Number.isInteger(line[step]), step)
+    assert.equal(Number.isInteger(line.first_word_ms), started, how)
+    assert.ok(!lines[0]!.includes(uid) && !lines[0]!.includes('hello'))
+  }
+})
+
 // === Replies that ended ======================================================================
 test('stopped by the user, 4 times on Starter: the next message goes', async () => {
   const uid = await user()

@@ -9,6 +9,8 @@ export type UsageScan = {
   id?: string;
   model?: string;
   usage?: OpenRouterUsage;
+  /** The first word (also of the model's thinking) or tool call is there. */
+  started?: boolean;
 };
 
 function absorbDataPayload(scan: UsageScan, payload: string): void {
@@ -18,12 +20,15 @@ function absorbDataPayload(scan: UsageScan, payload: string): void {
       id?: unknown;
       model?: unknown;
       usage?: unknown;
+      choices?: { delta?: Record<string, unknown> }[];
     };
     if (typeof obj.id === 'string' && obj.id) scan.id = obj.id;
     if (typeof obj.model === 'string' && obj.model) scan.model = obj.model;
     if (obj.usage && typeof obj.usage === 'object') {
       scan.usage = obj.usage as OpenRouterUsage;
     }
+    const delta = scan.started ? undefined : obj.choices?.[0]?.delta;
+    if (delta?.content || delta?.reasoning || delta?.tool_calls) scan.started = true;
   } catch {
     // keep-alive, truncated JSON, or mid-stream error line — ignore
   }

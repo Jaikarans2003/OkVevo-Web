@@ -55,6 +55,32 @@ const MAX_TOKENS_CLAMP = 8192;
 const RELEASED_POLL_MS = 2_000;
 const MIN_REPLY_TOKENS = 256;
 
+let firstOnThisServer = true;
+
+/**
+ * One log line per reply: where the time until the first word went, in milliseconds. No text, no user.
+ * db_ms is holding the credits and freeing a resent reply; supplier_ms runs until the supplier answers;
+ * first_word_ms counts from the arrival of the message.
+ */
+function chatTimer() {
+  const start = performance.now();
+  let last = start;
+  const line: Record<string, unknown> = { cold: firstOnThisServer };
+  firstOnThisServer = false;
+  return {
+    /** The time since the last mark. */
+    mark(name: 'sign_in_ms' | 'read_ms' | 'prices_ms' | 'db_ms' | 'supplier_ms') {
+      const now = performance.now();
+      line[name] = Math.round(now - last);
+      last = now;
+    },
+    done(facts: { request_id: string; model: string; stream: boolean; started: boolean }) {
+      const first_word_ms = facts.started ? Math.round(performance.now() - start) : null;
+      console.log(JSON.stringify({ message: 'chat timing', ...facts, ...line, first_word_ms }));
+    },
+  };
+}
+
 function openaiError(status: number, message: string, type: string, code: string) {
   return NextResponse.json({ error: { message, type, code } }, { status });
 }
@@ -141,6 +167,7 @@ function affordableMaxTokens(rates: { promptPerToken: number; completionPerToken
 }
 
 export async function POST(request: NextRequest) {
+  const timer = chatTimer();
   const idToken = gatewayIdToken(request);
   if (!idToken) return invalidTokenResponse();
 
@@ -155,6 +182,7 @@ export async function POST(request: NextRequest) {
   } catch {
     return invalidTokenResponse();
   }
+  timer.mark('sign_in_ms');
   const orgPublicId = orgPublicIdFromRequest(request);
   const endCustomerRef = endCustomerRefFromRequest(request);
 
@@ -184,10 +212,12 @@ export async function POST(request: NextRequest) {
   }
   const stream = wantsStream(parsed);
   const routerAlias = isRouterAliasModel(model);
+  timer.mark('read_ms');
   const rates = await resolveChatReserveRates({
     model,
     allowedModels: allowedModelsFromBody(parsed),
   });
+  timer.mark('prices_ms');
 
   // Missing catalog row is not a balance failure (402 would bench the key
   // for an hour). Free catalog 0/0 still passes. Router aliases always get a
@@ -264,6 +294,8 @@ export async function POST(request: NextRequest) {
     if (requestHash) await releaseResentReplies(uid, requestId, requestHash);
   }
 
+  timer.mark('db_ms');
+
   let upstream: Response;
   let text = '';
   try {
@@ -278,6 +310,7 @@ export async function POST(request: NextRequest) {
       body: rawBody,
       signal: request.signal,
     });
+    timer.mark('supplier_ms');
     // Read here: a reply that breaks before it is complete must release its hold too.
     if (!stream || !upstream.body || !upstream.ok) text = await upstream.text();
   } catch (err) {
@@ -287,6 +320,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (!stream || !upstream.body || !upstream.ok) {
+    timer.done({ request_id: requestId, model, stream, started: upstream.ok });
     if (!upstream.ok) text = withoutSupplier(text);
     const scan: UsageScan = {};
     absorbJsonBody(scan, text);
@@ -332,7 +366,9 @@ export async function POST(request: NextRequest) {
           if (done) break;
           if (value) {
             controller.enqueue(value);
+            const waiting = !scan.started;
             feedSseBytes(scan, carry, value, decoder);
+            if (waiting && scan.started) timer.done({ request_id: requestId, model, stream, started: true });
             if (mustMeter && scan.id && !savedGenerationId) {
               savedGenerationId = true;
               // Only needed if the reply stops; a failed write must not cut the reply.
@@ -351,6 +387,7 @@ export async function POST(request: NextRequest) {
         }
       } finally {
         clearInterval(released);
+        if (!scan.started) timer.done({ request_id: requestId, model, stream, started: false });
         try {
           controller.close();
         } catch {
