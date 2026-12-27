@@ -320,6 +320,15 @@ const boss = { userId: `boss-${d.stamp}`, email: 'boss@okvevo.test', emailVerifi
   assert.equal((await approve('boss')).status, 409, 'a second time is refused')
   assert.equal(one(await all('users'), d.uid('gopal')).account_type, 'Parent company')
   assert.equal((await all('messages', { state: 'waiting' })).length, 0)
+
+  // The parent company's Credits page asks for its transfers: its owner and an admin see them, nobody else.
+  const transfers = await import('@/app/api/orgs/[publicId]/transfers/route')
+  const { publicId } = d.companies.group
+  const seen = async (t: string) => {
+    const r = await transfers.GET(new NextRequest(`http://localhost/api/orgs/${publicId}/transfers`, { headers: { authorization: `Bearer ${t}` } }), { params: Promise.resolve({ publicId }) })
+    return [r.status, (await r.json()).items?.length > 0]
+  }
+  assert.deepEqual([await seen('owner'), await seen('boss'), await seen('applicant')], [[200, true], [200, true], [403, false]])
 }
 
 await sql.end({ timeout: 1 })
