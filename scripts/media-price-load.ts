@@ -6,6 +6,7 @@
  *   npx tsx scripts/media-price-load.ts <models.json> --model <path>       # one vendor model only
  *   npx tsx scripts/media-price-load.ts <models.json> --ask-vendor         # also compare with the vendor's free estimate
  *   npx tsx scripts/media-price-load.ts <models.json> --apply              # write, local database only
+ *                                                                          # models that left the file are closed; a cost typed in /admin stays
  *   npx tsx scripts/media-price-load.ts <models.json> --apply --not-local  # write to DATABASE_URL (needs Karan's yes)
  *
  * The data file holds private vendor prices and stays outside git. So does this output.
@@ -70,10 +71,12 @@ async function vendorNow(l: Loaded): Promise<number | null> {
   return cost?.listUsd ?? null
 }
 
-async function write(file: LoadFile, all: Loaded[]) {
+/** `full`: the whole data file, so a vendor model that is no longer in it is not sold any more. */
+async function write(file: LoadFile, all: Loaded[], full: boolean) {
   if (!isLocalDatabaseUrl(process.env.DATABASE_URL) && !flag('--not-local')) throw new Error('DATABASE_URL is not a local database. Staging and production need Karan’s yes and --not-local.')
   let added = 0
   let closed = 0
+  const notes: string[] = []
   await withTx(async (tx) => {
     for (const id of new Set(all.map((l) => l.e.product))) {
       const p = file.products[id]!
@@ -98,14 +101,19 @@ async function write(file: LoadFile, all: Loaded[]) {
       const keep: string[] = []
       for (const l of model.lines) {
         // The same line stays open; a changed one closes the old line and keeps Karan's campaign on it.
-        const [same] = await tx<{ id: string; same: boolean; campaign_credits: string | null; campaign_ends_at: Date | null }[]>`
-          select id, campaign_credits, campaign_ends_at,
+        // A cost that was typed in /admin (it differs from the last loaded one) is never overwritten.
+        const [same] = await tx<{ id: string; same: boolean; cost: string; by: string; loaded: string | null; campaign_credits: string | null; campaign_ends_at: Date | null }[]>`
+          select id, campaign_credits, campaign_ends_at, cost_usd::text as cost, changed_by as by,
+                 (select b.cost_usd::text from public.media_prices b where b.vendor = p.vendor and b.vendor_model_id = p.vendor_model_id and b.meter = p.meter
+                     and b.when_settings = p.when_settings and b.changed_by = 'price load' order by b.valid_from desc limit 1) as loaded,
                  cost_usd = ${l.usd} and per = ${l.per} and round_up = ${l.roundUp!} and included = ${l.included!} and min_units = ${l.min!} as same
-            from public.media_prices
+            from public.media_prices p
            where valid_to is null and vendor = ${e.vendor} and vendor_model_id = ${e.path} and meter = ${l.meter} and when_settings = ${tx.json(l.when)}
         `
-        if (same?.same) {
+        const typed = same && same.by !== 'price load' && Number(same.cost) !== Number(same.loaded)
+        if (same && (same.same || typed)) {
           keep.push(same.id)
+          if (!same.same) notes.push(`kept ${usd(Number(same.cost))}, typed in /admin by ${same.by}; the file says ${usd(l.usd)}: ${e.path} ${l.meter} ${JSON.stringify(l.when)}`)
           continue
         }
         const [row] = await tx<{ id: string }[]>`
@@ -125,7 +133,17 @@ async function write(file: LoadFile, all: Loaded[]) {
       `
       closed += gone.length
     }
+    if (full) {
+      const left = await tx<{ path: string }[]>`
+        update public.media_prices set valid_to = now()
+         where valid_to is null and not (vendor || ' ' || vendor_model_id = any(${all.map((l) => `${l.e.vendor} ${l.e.path}`)}))
+        returning vendor_model_id as path
+      `
+      closed += left.length
+      for (const path of new Set(left.map((r) => r.path))) notes.push(`no longer in the file, not sold any more: ${path}`)
+    }
   })
+  for (const n of notes) console.log(n)
   console.log(`written: ${all.length} vendor models, ${added} new price lines, ${closed} lines closed`)
 }
 
@@ -182,7 +200,7 @@ async function main() {
     process.exitCode = 1
   } else if (!flag('--apply')) console.log('checked, nothing written (add --apply)')
   else {
-    await write(file, all)
+    await write(file, all, !only)
     await sql.end({ timeout: 5 })
   }
 }

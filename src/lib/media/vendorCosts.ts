@@ -9,14 +9,13 @@ import { alertStore } from '@/lib/ops/alertStore'
 
 import { fieldValues } from './canonical'
 import { SAMPLE_FACTS, SAMPLE_MEDIA } from './higgsfieldMap'
-import type { PriceLine } from './priceJob'
+import type { PriceLine, Settings } from './priceJob'
 import { exampleOf } from './priceLoad'
 import { listProducts, pricingSettings, type Product, type VendorModel } from './products'
 import { vendorBody } from './rowPrice'
 import { vendors } from './vendors'
 
 type Args = Record<string, unknown>
-type Settings = Awaited<ReturnType<typeof pricingSettings>>
 
 /** The same cost: half a percent, or the vendor's rounding to a tenth of a cent. */
 const isHigher = (now: number, saved: number) => now > saved * 1.005 && now - saved > 0.0011

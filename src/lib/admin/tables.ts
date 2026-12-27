@@ -38,7 +38,7 @@ const used = (hint?: string) => [
   col('used_1y', 'Used 1 y', 'number', { hint }),
 ]
 
-const net = () => sql`case t.type when 'debit' then t.amount when 'refund' then -t.amount else 0 end`
+export const net = () => sql`case t.type when 'debit' then t.amount when 'refund' then -t.amount else 0 end`
 /** Charges minus refunds in the four periods, for the rows of `t` in scope. */
 export const usedPeriods = () => sql`
   coalesce(sum(${net()}) filter (where t.created_at >= now() - interval '24 hours'), 0)::float8 as used_24h,
@@ -77,7 +77,7 @@ export const jobLedger = () => sql`
   select sum(${net()})::float8 as charged, max(t.price_usd) filter (where t.type = 'debit') as price_usd, max(t.model) as model
     from public.credit_transactions t where t.request_id = g.id and t.type in ('debit', 'refund')`
 
-const jobs = () => sql`
+export const jobs = () => sql`
   select g.id, g.created_at, g.user_id, coalesce(nullif(u.email, ''), nullif(u.display_name, ''), g.user_id) as user_label,
          o.name as company, o.id::text as org_id,
          case when m.id is not null then initcap(mm.type)

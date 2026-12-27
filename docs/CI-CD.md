@@ -82,6 +82,7 @@ The script owns every timer. `Authorization: Bearer CRON_SECRET` on all HTTP tim
 | `okvevo-media-dispatch` | `* * * * *` | `/api/cron/fal-dispatch` |
 | `okvevo-media-catalog-sync` | `0 * * * *` | `/api/cron/media-catalog-sync` (320s) |
 | `okvevo-media-price-sync` | `*/10 * * * *` | `/api/cron/media-price-sync` (320s) |
+| `okvevo-media-vendor-costs` | `40 */6 * * *` | `/api/cron/media-vendor-costs` (320s) |
 | `okvevo-media-sweeper` | `*/10 * * * *` | `/api/cron/media-sweeper` (320s) |
 | `okvevo-media-reconcile` | `30 1 * * *` | `/api/cron/media-reconcile` (320s) |
 | `okvevo-media-capture` | `*/10 * * * *` | Cloud Run job `nia-fal-capture` (OAuth, via `drama-infra.sh`) |

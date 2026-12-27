@@ -25,10 +25,13 @@ const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { installRazorpayApiMock, postWebhook, razorpayCalls } = await import('@/lib/billing/layer1Harness')
 const { authorizeOrg } = await import('@/lib/orgs/authorize')
 const { makeSampleData } = await import('./sampleData')
+const { creditsPerDay, overview } = await import('./overview')
+const { readPastPayments, recordPayment } = await import('@/lib/billing/payments')
 const { CSV_ROWS, listTable, PAGE, tableCsv } = await import('./tables')
 type Row = Record<string, unknown>
 type Person = import('./sampleData').Person
 
+const before = await overview()
 const d = await makeSampleData({ stamp: Date.now().toString(16), days: 45 })
 auth.getUsers = (async (ids: { uid: string }[]) => ({
   users: ids.map(({ uid }) => ({ uid, metadata: { lastSignInTime: '2026-12-20T10:00:00Z' }, providerData: [{ providerId: 'google.com' }] })), notFound: [],
@@ -163,6 +166,51 @@ assert.deepEqual((await findLedgerMismatches(sql)).length, 0, 'the sample itself
   assert.equal((await all('alerts', { q: d.stamp, severity: 'HIGH' })).length, 1)
 }
 
+// --- The overview: what the sample added to it ---
+{
+  const now = await overview()
+  const added = <T extends object>(a: T, b: T) => Object.fromEntries(Object.entries(a).map(([k, v]) => [k, Number((Number(v) - Number(b[k as keyof T])).toFixed(9))]))
+  assert.deepEqual(added(now.counts, before.counts), { users: 8, individuals: 3, companies: 2, parents: 1, new_7d: 2 })
+  assert.deepEqual(added(now.credits, before.credits), Object.fromEntries(Object.entries(PERIODS).map(([k, h]) => [k, usedBy(() => true, h)])))
+  const in7 = d.events.filter((e) => e.hoursAgo < 7 * 24)
+  assert.deepEqual(added(now.jobs, before.jobs), { running: 1, failed_24h: 2, failed_7d: 2, done_7d: in7.filter((e) => e.state === 'completed').length })
+  const month = d.events.filter((e) => e.hoursAgo < 30 * 24)
+  const credits = month.reduce((n, e) => n + e.charged - e.refunded, 0)
+  assert.deepEqual(added(now.margin, before.margin), { credits, usd: Number((credits / 1000).toFixed(9)), cost_usd: Number(month.reduce((n, e) => n + e.costUsd, 0).toFixed(9)) })
+  const plan = (o: typeof now, p: string) => o.plans.find((x) => x.plan === p) ?? { people: 0, companies: 0 }
+  assert.deepEqual(['Max', 'Pro', 'Starter'].map((p) => [plan(now, p).people - plan(before, p).people, plan(now, p).companies - plan(before, p).companies]), [[0, 1], [1, 0], [1, 0]])
+  const hema = (await getBillingByUserId(sql, d.uid('hema')))!.id
+  await updateBillingById(sql, hema, { planName: 'Pro', plan: 'pro', planStatus: 'active', currentPeriodEnd: new Date(Date.now() - 864e5) })
+  assert.deepEqual((await overview()).plans, now.plans, 'a plan that ended is not counted')
+  await updateBillingById(sql, hema, { planName: null, plan: null, planStatus: null, currentPeriodEnd: null })
+
+  assert.equal(now.models.length <= 10, true)
+  const ranked = new Map<string, number>()
+  for (const r of await sql<{ model: string; n: number }[]>`
+    select coalesce((select display_name from public.media_models where id = (select model_id from public.media_jobs where id = request_id)), requested_model, model) as model, sum(case type when 'debit' then amount else -amount end)::int as n
+      from public.credit_transactions where type in ('debit', 'refund') and created_at > now() - interval '30 days' group by 1`) ranked.set(r.model, r.n)
+  assert.deepEqual(now.models.map((m) => m.credits), [...ranked.values()].sort((a, b) => b - a).slice(0, 10))
+  for (const m of now.models) assert.equal(m.credits, ranked.get(m.model))
+
+  // Per day in India, the graph is the same ledger.
+  const day = (hours: number) => new Date(Date.now() - hours * 3600e3 + 5.5 * 3600e3).toISOString().slice(0, 10)
+  const perDay = (of: Of) => {
+    const by = new Map<string, number>()
+    for (const e of d.events.filter(of)) for (const [h, n] of [[e.hoursAgo, e.charged], [e.refundHoursAgo, -e.refunded]] as const) by.set(day(h), (by.get(day(h)) ?? 0) + n)
+    return by
+  }
+  const check = (days: { day: string; credits: number }[], of: Of, what: string) => {
+    assert.deepEqual([days.length, days.at(-1)!.day], [30, day(0)], what)
+    const want = perDay(of)
+    for (const x of days) assert.equal(x.credits, want.get(x.day) ?? 0, `${what} ${x.day}`)
+  }
+  check(await creditsPerDay({ userId: d.uid('gopal') }), (e) => e.who === 'gopal', 'one person')
+  check(await creditsPerDay({ orgId: d.companies.films.id }), (e) => e.company === 'films', 'one company')
+  check(await creditsPerDay({ orgId: d.companies.group.id }), (e) => e.company !== null, 'a parent company with its companies')
+  const total = new Map(before.days.map((x) => [x.day, x.credits]))
+  for (const x of now.days) assert.equal(x.credits - (total.get(x.day) ?? 0), perDay(() => true).get(x.day) ?? 0, `all ${x.day}`)
+}
+
 // --- Pages, dates in India, search, CSV ---
 {
   const q = new URLSearchParams({ q: d.stamp })
@@ -204,6 +252,21 @@ assert.deepEqual((await findLedgerMismatches(sql)).length, 0, 'the sample itself
   assert.deepEqual(await hook('payment.captured', { status: 'captured' }), ['part_refunded', 500, ...who], 'an old event that comes late changes nothing')
   assert.deepEqual(await hook('refund.processed', { status: 'refunded', amount_refunded: 1900 }), ['refunded', 1900, ...who])
   assert.deepEqual(one(await all('users'), d.uid('hema')).total_paid, [{ currency: 'USD', minor: 0 }])
+}
+
+// --- Payments of the past, read once from Razorpay ---
+{
+  const past = Array.from({ length: 130 }, (_, i) => ({ id: `pay_past_${d.stamp}_${i}`, amount: 1900, currency: 'USD', status: i === 7 ? 'failed' : 'captured', amount_refunded: i === 3 ? 1900 : 0, created_at: 1_760_000_000 + i, notes: [] }))
+  const invoices = [{ payment_id: past[0]!.id, subscription_id: `sub_${d.stamp}_farah` }, { payment_id: null, subscription_id: 'sub_x' }]
+  const page = <T>(all: T[]) => ({ all: async ({ count, skip }: { count: number; skip: number }) => ({ items: all.slice(skip, skip + count) }) })
+  const rzp = { payments: page(past), invoices: page(invoices) }
+  assert.equal((await readPastPayments(rzp)).length, 130)
+  assert.equal((await all('payments', { q: `pay_past_${d.stamp}` })).length, 0, 'without --apply nothing is written')
+  for (let twice = 0; twice < 2; twice++) await readPastPayments(rzp, recordPayment)
+  const rows = await all('payments', { q: `pay_past_${d.stamp}` })
+  assert.deepEqual([rows.length, rows.filter((r) => r.status === 'failed').length, rows.filter((r) => r.status === 'refunded').length], [130, 1, 1])
+  const first = one(rows, past[0]!.id)
+  assert.deepEqual([first.kind, first.user_label], ['subscription', d.mail('farah')], 'the invoice says whose plan it was')
 }
 
 // --- A site admin looks into a company, and changes nothing there ---

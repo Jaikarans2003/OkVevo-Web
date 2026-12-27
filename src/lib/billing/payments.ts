@@ -72,3 +72,31 @@ export async function recordPaymentEvent(payload: {
     notes: s?.notes && !Array.isArray(s.notes) ? s.notes : {},
   })
 }
+
+/** The two lists of Razorpay's API that a one-time read of the past needs. */
+export type PaymentLists = {
+  payments: { all(q: { count: number; skip: number }): Promise<{ items: RazorpayPayment[] }> }
+  invoices: { all(q: { count: number; skip: number }): Promise<{ items: { payment_id?: string | null; subscription_id?: string | null }[] }> }
+}
+/** Every payment Razorpay knows, with its subscription. `save` is called for each; without it nothing is written. */
+export async function readPastPayments(rzp: PaymentLists, save?: typeof recordPayment): Promise<{ payment: RazorpayPayment; subscriptionId: string | null; status: string }[]> {
+  const COUNT = 100
+  const pages = async <T>(list: (q: { count: number; skip: number }) => Promise<{ items: T[] }>) => {
+    const out: T[] = []
+    for (;;) {
+      const { items } = await list({ count: COUNT, skip: out.length })
+      out.push(...items)
+      if (items.length < COUNT) return out
+    }
+  }
+  // A payment does not name its subscription; the invoice between them does.
+  const invoices = await pages((q) => rzp.invoices.all(q))
+  const subscription = new Map(invoices.flatMap((i) => (i.payment_id && i.subscription_id ? [[i.payment_id, i.subscription_id] as const] : [])))
+  const out = []
+  for (const payment of await pages((q) => rzp.payments.all(q))) {
+    const subscriptionId = subscription.get(payment.id) ?? null
+    await save?.(payment, { subscriptionId })
+    out.push({ payment, subscriptionId, status: statusOf(payment) })
+  }
+  return out
+}

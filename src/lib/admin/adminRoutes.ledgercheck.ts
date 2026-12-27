@@ -84,8 +84,10 @@ assert.ok(askedRevoked > 0)
 for (const r of routes) {
   for (const who of ['boss', 'second']) {
     const res = await r.call({ ...bearer(who), origin: 'http://localhost', 'sec-fetch-site': 'same-origin' })
-    if (r.write) assert.notEqual(await res.clone().text(), 'Not Found', `${r.name}: ${who}`)
-    else assert.equal(res.status, 200, `${r.name}: ${who} ${await res.clone().text()}`)
+    const text = await res.clone().text()
+    // Without an edit, a model or an application these two answer with a sentence.
+    if (r.write || /^GET price/.test(r.name)) assert.notEqual(text, 'Not Found', `${r.name}: ${who}`)
+    else assert.equal(res.status, 200, `${r.name}: ${who} ${text}`)
   }
 }
 
@@ -93,7 +95,7 @@ for (const r of routes) {
 build('development')
 for (const r of routes) {
   if (r.write) await closed(r, {}, 'development build')
-  else assert.equal((await r.call({})).status, 200, `${r.name}: development build`)
+  else assert.notEqual((await r.call({})).status, 404, `${r.name}: development build`)
 }
 assert.equal(await adminCookie(undefined), true)
 
