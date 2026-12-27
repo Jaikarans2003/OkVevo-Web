@@ -4,7 +4,7 @@
  * shape both return. Errors carry our code only, never a vendor name.
  */
 import { sql } from '@/lib/db/client'
-import { isMediaErrorCode, mediaErrorBody } from './errors'
+import { failedJobError } from './errors'
 import type { MediaOutput } from './finish'
 import { signMediaOutput } from './outputStorage'
 import { checkJob, readTimerJob } from './timer'
@@ -44,7 +44,6 @@ async function readJob(uid: string, id: string): Promise<JobRow | null> {
 export async function jobView(r: JobRow) {
   const done = r.state === 'completed'
   const failed = r.state === 'failed'
-  const code = r.error?.code
   return {
     id: r.id,
     model: r.model_id,
@@ -58,7 +57,7 @@ export async function jobView(r: JobRow) {
         }))
       : [],
     available_until: done && r.settled_at ? new Date(r.settled_at.getTime() + KEEP_DAYS * 864e5).toISOString() : null,
-    error: failed ? mediaErrorBody(isMediaErrorCode(code) ? code : 'generation_failed').error : null,
+    error: failed ? failedJobError(r.error?.code) : null,
     created_at: r.created_at.toISOString(),
     updated_at: r.updated_at.toISOString(),
   }

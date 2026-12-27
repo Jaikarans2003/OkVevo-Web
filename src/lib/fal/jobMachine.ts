@@ -46,7 +46,7 @@ export const SUBMIT_BACKOFF_BASE_MS = 1000;
 export const SUBMIT_BACKOFF_CAP_MS = 60_000;
 
 export const FAL_NOT_ACCEPTED_MESSAGE =
-  'Fal did not accept this job. Your credits were returned.';
+  'This generation could not be started. Your credits were returned. Please try again.';
 
 export const PLAN_INACTIVE_MESSAGE = 'plan inactive';
 
@@ -128,14 +128,14 @@ export function classifySubmitResult(input: {
 }
 
 export function falRejectedMessage(status: number): string {
-  return `Fal rejected this job (HTTP ${status}). Your credits were returned.`;
+  return `This request was not accepted (HTTP ${status}). Your credits were returned. Check the settings and try again.`;
 }
 
 /** Clients classify on `error.code` + HTTP status only, never `message`. */
 export type VendorErrorCode = 'vendor_rejected' | 'vendor_unavailable';
 
 export const VENDOR_UNAVAILABLE_MESSAGE =
-  'The image service is temporarily unavailable. Your credits were returned.';
+  'The image service is temporarily unavailable. Your credits were returned. Please try again later.';
 
 /**
  * Fal sends no error code for a locked account (exhausted balance). Its 403

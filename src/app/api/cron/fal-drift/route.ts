@@ -12,8 +12,10 @@ import { sql } from '@/lib/db/client';
 import { gatewayJobRowToData } from '@/lib/db/wallet';
 import { auth } from '@/lib/firebase-admin';
 import { buildRollup, type RollupJobRow } from '@/lib/admin/rollup';
-import { estimateHistoricalCost, falQueueGet } from '@/lib/fal/client';
-import { sweepStuckDispatching, sweepSubmittedJob } from '@/lib/fal/handleQueue';
+import { estimateHistoricalCost } from '@/lib/fal/client';
+import { sweepStuckDispatching } from '@/lib/fal/handleQueue';
+import { readGatewayJob } from '@/lib/gateway/debit';
+import { checkHold } from '@/lib/media/timer';
 import { falSchemaUrl, PINNED_SCHEMAS, schemaDrift } from '@/lib/fal/falSchema';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
 import { findLedgerMismatches } from '@/lib/billing/ledgerInvariant';
@@ -90,42 +92,21 @@ export async function POST(request: NextRequest) {
       continue;
     }
     submittedOld += 1;
-    const url = vendor.falQueue && typeof data?.falStatusUrl === 'string' ? data.falStatusUrl : '';
-    if (!url) {
+    if (!vendor.falQueue) {
       sweep.alerted += 1;
-      await alertOnce(
-        'HIGH',
-        'hold-unknown',
-        id,
-        !vendor.falQueue
-          ? `submitted ${vendor.name} hold ${id} has no media job row; no sweeper polls it`
-          : `submitted hold ${id} has no Fal status url; not resubmitted`,
-        nowMs
-      );
+      await alertOnce('HIGH', 'hold-unknown', id, `submitted ${vendor.name} hold ${id} has no media job row; not polled here`, nowMs);
       continue;
     }
-    let statusJson: unknown;
-    try {
-      const got = await falQueueGet(url);
-      if (got.status >= 200 && got.status < 300) statusJson = got.json;
-    } catch {
-      statusJson = undefined;
+    // The minute timer finishes or returns every job within its time limit; this is the backstop.
+    await checkHold(id).catch((err) => console.error('12-hour check failed', id, err));
+    const status = (await readGatewayJob(id))?.status;
+    if (status === 'settled') sweep.settled += 1;
+    else if (status === 'released') sweep.released += 1;
+    else {
+      sweep.left += 1;
+      sweep.alerted += 1;
+      await alertOnce('HIGH', 'hold-unknown', id, `submitted hold ${id} is still open after 6 h; credits held`, nowMs);
     }
-    if (statusJson !== undefined) {
-      const outcome = await sweepSubmittedJob(id, statusJson);
-      if (outcome === 'success') sweep.settled += 1;
-      else if (outcome === 'failed') sweep.released += 1;
-      else sweep.left += 1;
-      continue;
-    }
-    sweep.alerted += 1;
-    await alertOnce(
-      'HIGH',
-      'hold-unknown',
-      id,
-      `submitted hold ${id} Fal status unknown; not resubmitted`,
-      nowMs
-    );
   }
 
   // A `reserved` hold (never submitted to Fal, no request id) past the

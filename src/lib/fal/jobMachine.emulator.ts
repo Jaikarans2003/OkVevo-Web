@@ -30,8 +30,8 @@ const {
   handleCancel,
   handleResponse,
   sweepStuckDispatching,
-  sweepSubmittedJob,
 } = await import('@/lib/fal/handleQueue');
+const { checkHold } = await import('@/lib/media/timer');
 const { RESERVED_ABANDONED_AFTER_MS } = await import('@/lib/fal/holdSweep');
 const {
   applyAmbiguous,
@@ -531,7 +531,14 @@ async function sweepNeverChargesCancelled() {
       ).ok,
       true
     );
-    assert.equal(await sweepSubmittedJob(h.holdId, body), 'failed');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) =>
+      String(input) === 'https://queue.fal.run/status' ? Response.json(body) : new Response('', { status: 404 })) as typeof fetch;
+    try {
+      assert.equal(await checkHold(h.holdId), 'finished');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
     assert.equal((await readGatewayJob(h.holdId))?.status, 'released');
     assert.equal(await creditTransactionExists(sql, h.holdId), false);
     assert.equal(await balance(uid), 1000);

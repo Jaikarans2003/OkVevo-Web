@@ -55,9 +55,34 @@ assert.deepEqual(await vendors.fal.getResult(FAL_STATUS), {
   state: 'success',
   payload: { images: [{ url: 'https://v3.fal.media/a.png' }] },
 })
-// fal: response_url 503 is not a result.
-replies[FAL_RESPONSE] = { status: 503, json: { detail: 'busy' } }
-await assert.rejects(vendors.fal.getResult(FAL_STATUS), /fal response 503/)
+// fal: a finished job's result address decides (checkJob in timer.ts applies the times).
+for (const [status, state, trouble] of [
+  [503, 'pending', 'result_error'],
+  [401, 'pending', 'key_refused'],
+  [403, 'pending', 'key_refused'],
+  [408, 'pending', undefined],
+  [429, 'pending', undefined],
+  [400, 'failed', undefined],
+  [404, 'failed', undefined],
+  [410, 'failed', undefined],
+  [422, 'failed', undefined],
+] as const) {
+  replies[FAL_RESPONSE] = { status, json: { detail: [{ type: 'x', msg: 'why', input: 'the user words' }] } }
+  const r = await vendors.fal.getResult(FAL_STATUS)
+  assert.deepEqual([r.state, r.trouble], [state, trouble], `result ${status}`)
+  if (state === 'failed') assert.deepEqual(r.payload, { detail: [{ type: 'x', msg: 'why' }] }, 'the echoed input is dropped')
+}
+// Trouble on the status address decides nothing.
+for (const v of [vendors.fal, vendors.higgsfield]) {
+  const at = v === vendors.fal ? FAL_STATUS : HF_STATUS
+  for (const [status, trouble] of [[401, 'key_refused'], [403, 'key_refused'], [408, undefined], [429, undefined], [500, undefined]] as const) {
+    replies = { [at]: { status, json: { detail: 'no' } } }
+    const r = await v.getResult(at)
+    assert.deepEqual([r.state, r.trouble], ['pending', trouble], `${v.name} status ${status}`)
+  }
+}
+replies = { [HF_STATUS]: { status: 404, json: { detail: 'Request not found' } } }
+assert.equal((await vendors.higgsfield.getResult(HF_STATUS)).state, 'failed', 'Higgsfield no longer knows the job')
 replies = { [FAL_STATUS]: { json: { status: 'ERROR', error: 'boom' } } }
 assert.deepEqual(await vendors.fal.getResult(FAL_STATUS), { state: 'failed', payload: { status: 'ERROR', error: 'boom' } })
 replies = { [FAL_STATUS]: { json: { status: 'IN_PROGRESS' } } }

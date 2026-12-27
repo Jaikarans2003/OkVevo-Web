@@ -19,7 +19,8 @@ const { ensureUserAndBilling, getBillingByUserId, updateJob } = await import('@/
 const { grantCredits, readGatewayJob, reconcileCredits, reserveCredits, reserveFalRun } = await import('@/lib/gateway/debit')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { creditsFromUsd } = await import('@/lib/gateway/pricing')
-const { handleResponse, handleStatus, reserveMediaRun, settleFalJob, submitReservedHold, sweepSubmittedJob } = await import('@/lib/fal/handleQueue')
+const { handleResponse, handleStatus, reserveMediaRun, settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
+const { checkHold } = await import('./timer')
 const { finishDeps } = await import('./finish')
 const { insertMediaJobRunning } = await import('./jobs')
 const { quoteMediaModel } = await import('./quote')
@@ -259,20 +260,38 @@ for (const [prefix, vendor, captured] of [['0bd9b832', 'higgsfield', true], ['94
   const falId = `fal-drift-${stamp}`
   await planMediaAttempts(holdId, runId, q)
   await submitReservedHold(uid, runId, holdId, false, false, fakes({ fal: [accepted(falId, 'https://queue.fal.run/m')] }))
-  // One failed fetch never ends the sweep; a result fal no longer has alerts admin. Credits stay held meanwhile.
-  routes = { [`https://queue.fal.run/m/requests/${falId}`]: new TypeError('fetch failed') }
-  assert.equal(await sweepSubmittedJob(holdId, { status: 'COMPLETED' }), 'pending', 'a throwing fetch leaves the job for the next sweep')
-  routes = {}
-  assert.equal(await sweepSubmittedJob(holdId, { status: 'COMPLETED' }), 'pending', 'an expired result stays held')
-  assert.ok((await sql`select 1 from public.ops_alerts where id like ${`falDrift-fal-result-missing-${holdId}-%`}`).length > 0, 'expired result alerts admin')
+  const job = `https://queue.fal.run/m/requests/${falId}`
+  const done = { [`${job}/status`]: { status: 'COMPLETED', response_url: job } }
+  // One failed fetch never ends the job: credits stay held for the next check.
+  routes = { ...done, [job]: new TypeError('fetch failed') }
+  assert.equal(await checkHold(holdId), 'pending', 'a throwing fetch leaves the job for the next check')
+  assert.equal((await readGatewayJob(holdId))?.status, 'submitted')
   assert.equal(await debits(holdId), 0)
-  routes = { [`https://queue.fal.run/m/requests/${falId}`]: payload }
-  assert.equal(await sweepSubmittedJob(holdId, { status: 'COMPLETED' }), 'success')
+  routes = { ...done, [job]: payload }
+  assert.equal(await checkHold(holdId), 'finished')
   assert.equal(await debits(holdId), 1000, 'charged once, not refunded as "no file"')
   const row = await mediaRow(holdId)
   assert.equal(row?.state, 'completed')
   assert.equal(row?.outputs?.length, 1, 'the vendor file is saved')
   await ledgerClean('fal-drift sweep')
+}
+
+// --- A finished job whose result the vendor no longer has: failed at once, every credit back. ---
+{
+  const { uid } = await newUser()
+  const runId = `run-expired-${stamp}`
+  const { reserved, quote: q } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: await quote(falModel, runId), extra: { runId, endpoint: falModel, falBody: { prompt: 'x' } } })
+  const holdId = reserved.holdId
+  const falId = `fal-expired-${stamp}`
+  await planMediaAttempts(holdId, runId, q)
+  await submitReservedHold(uid, runId, holdId, false, false, fakes({ fal: [accepted(falId, 'https://queue.fal.run/m')] }))
+  const job = `https://queue.fal.run/m/requests/${falId}`
+  routes = { [`${job}/status`]: { status: 'COMPLETED', response_url: job } }
+  assert.equal(await checkHold(holdId), 'finished')
+  assert.equal((await readGatewayJob(holdId))?.status, 'released')
+  assert.equal(await debits(holdId), 0)
+  assert.equal((await mediaRow(holdId))?.state, 'failed')
+  await ledgerClean('expired result')
 }
 
 // --- v1.0.1: one full generation (submit, status, response, one charge) and one failure (0 credits). ---

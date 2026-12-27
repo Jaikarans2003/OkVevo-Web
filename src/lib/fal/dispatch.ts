@@ -193,25 +193,28 @@ async function commitPromotion(
  * A waiter whose retry time has not arrived stays at the head and blocks later jobs.
  */
 export async function handoffSlot(uid: string, holdId: string): Promise<Promoted | null> {
-  return withTx(async (tx) => {
-    const queue = await lockQueue(tx, uid);
-    // W2g: the promoted head's own paying wallet decides whether a slot frees for it.
-    const head = await headSlotDecision(tx, uid, parseQueue(queue), holdId);
-    const next = releaseAndDispatch(parseQueue(queue), holdId, head.slots);
-    const promotedRow = next.dispatch ? head.headRow : undefined;
-    const promotedRunId = typeof promotedRow?.runId === 'string' ? promotedRow.runId : '';
-    const promotedIdem = promotedRunId
-      ? await lockIdemRow(tx, falRunDocId(uid, promotedRunId))
-      : undefined;
-    const promoted = await commitPromotion(tx, uid, next, promotedRow, promotedIdem);
-    await writeQueue(
-      tx,
-      uid,
-      promoted.state,
-      promoted.state.queued.length > 0 || promoted.promoted !== null
-    );
-    return promoted.promoted;
-  });
+  return withTx((tx) => handoffSlotOn(tx, uid, holdId));
+}
+
+/** The same inside a caller's transaction, so returning credits and freeing the place commit together. */
+export async function handoffSlotOn(tx: TxSql, uid: string, holdId: string): Promise<Promoted | null> {
+  const queue = await lockQueue(tx, uid);
+  // W2g: the promoted head's own paying wallet decides whether a slot frees for it.
+  const head = await headSlotDecision(tx, uid, parseQueue(queue), holdId);
+  const next = releaseAndDispatch(parseQueue(queue), holdId, head.slots);
+  const promotedRow = next.dispatch ? head.headRow : undefined;
+  const promotedRunId = typeof promotedRow?.runId === 'string' ? promotedRow.runId : '';
+  const promotedIdem = promotedRunId
+    ? await lockIdemRow(tx, falRunDocId(uid, promotedRunId))
+    : undefined;
+  const promoted = await commitPromotion(tx, uid, next, promotedRow, promotedIdem);
+  await writeQueue(
+    tx,
+    uid,
+    promoted.state,
+    promoted.state.queued.length > 0 || promoted.promoted !== null
+  );
+  return promoted.promoted;
 }
 
 /**

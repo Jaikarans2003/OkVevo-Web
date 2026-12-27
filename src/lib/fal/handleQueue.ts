@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { env } from '@/config/env';
 import { sql } from '@/lib/db/client';
+import type { TxSql } from '@/lib/db/tx';
 import {
   getBillingById,
   getBillingByOrgId,
@@ -20,6 +21,7 @@ import {
 } from '@/lib/media/jobs';
 import { mediaQuoteSnapshot, quoteWithin, type MediaQuoteResult } from '@/lib/media/quote';
 import { finishJob } from '@/lib/media/finish';
+import { checkHold } from '@/lib/media/timer';
 import {
   abandonSubmittedAttempt,
   defaultSubmitters,
@@ -33,7 +35,6 @@ import {
   classifyFalSubmitError,
   estimateUnitPriceCost,
   falQueueCancel,
-  falQueueGet,
   falServerKey,
   getEndpointPricing,
   submitFalQueue,
@@ -44,6 +45,7 @@ import {
   cancelFalJob,
   claimQueuedToDispatching,
   handoffSlot,
+  handoffSlotOn,
   recoverStaleRunningSlots,
   releaseInactiveQueued,
   takeNextQueued,
@@ -67,7 +69,7 @@ import {
   resolveUploadRefs,
 } from '@/lib/fal/mediaResolve';
 import { persistSoulCharacter, soulCharacterDenied } from '@/lib/media/soulCharacters';
-import { isMediaErrorCode, mediaErrorBody, mediaErrorMessage, mediaErrorResponse, type MediaErrorCode } from '@/lib/media/errors';
+import { failedJobError, isMediaErrorCode, mediaErrorBody, mediaErrorResponse, type MediaErrorCode } from '@/lib/media/errors';
 import { vendorOfSnapshot, vendors, type Vendor } from '@/lib/media/vendors';
 import { holdCountsAsAbandoned } from '@/lib/fal/holdSweep';
 import { parseFalQueuePath } from '@/lib/fal/queuePath';
@@ -82,7 +84,6 @@ import { pickMediaArgs } from '@/lib/fal/mediaInputs';
 import { clientRequestHash, pickSubmitArgs } from '@/lib/fal/idempotency';
 import {
   falNotAcceptedAlert,
-  falOutcome,
   falRejectedMessage,
   falVendorCode,
   FAL_NOT_ACCEPTED_MESSAGE,
@@ -140,7 +141,6 @@ import { falBodyErrors, fieldErrorText, PINNED_SCHEMAS } from '@/lib/fal/falSche
  * arrays or named slots). Rejected before any hold with the right shape named.
  */
 const SINGULAR_MEDIA_KEYS = ['video_url'] as const;
-const CONTENT_BLOCKED_MESSAGE = 'Every route refused this prompt (content moderation). Credits returned.';
 
 function jsonError(status: number, message: string) {
   return NextResponse.json({ error: { message } }, { status });
@@ -219,13 +219,15 @@ export async function settleFalJob(opts: {
   /** Vendor error text/payload; used to spot content moderation. */
   failureDetail?: unknown;
   userCancel?: boolean;
+  /** Why it failed, for the user's sentence (failedJobError); default: the vendor's own reason. */
+  reason?: string;
   /** Vendor cost OkVevo keeps paying for (a stop the vendor did not confirm). */
   absorbed?: Parameters<typeof finishJob>[0]['absorbed'];
 }): Promise<'ignored' | 'failed_over' | 'busy' | 'retry' | void> {
   const job = await readGatewayJob(opts.requestId);
   if (!job || job.status !== 'submitted') return;
   const requestId = job.id;
-  let contentBlocked = false;
+  let reason = opts.reason ?? (opts.userCancel ? 'canceled' : 'vendor_failed');
   if (await hasMediaAttempts(requestId)) {
     const liveRequestId = job.falRequestId ?? '';
     if (opts.requestId !== requestId && opts.requestId !== liveRequestId) return 'ignored';
@@ -243,7 +245,7 @@ export async function settleFalJob(opts: {
         failureDetail: opts.failureDetail,
       });
       if (r.action !== 'settle') return r.action === 'ignore' ? 'ignored' : 'failed_over';
-      contentBlocked = r.contentBlocked;
+      reason = r.contentBlocked ? 'content_blocked' : (r.code ?? reason);
     }
   }
   if (!opts.ok) {
@@ -251,19 +253,8 @@ export async function settleFalJob(opts: {
       holdId: requestId,
       ok: false,
       kind: opts.userCancel ? 'cancel' : 'vendor_failed',
-      error: { code: contentBlocked ? 'content_blocked' : opts.userCancel ? 'canceled' : 'vendor_failed' },
+      reason,
       absorbed: opts.absorbed,
-      ...(contentBlocked
-        ? {
-            release: {
-              patch: {
-                releaseReason: 'fal_not_accepted',
-                clientCode: 'content_blocked',
-                clientMessage: CONTENT_BLOCKED_MESSAGE,
-              },
-            },
-          }
-        : {}),
     });
     if (done !== 'finished') return done;
     await finishSlot(job.uid, job.holdId || requestId);
@@ -419,11 +410,6 @@ async function persistVoiceOwnership(
   }
 }
 
-function falStatusOf(json: unknown): string {
-  const rec = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
-  return String(rec.status ?? '').toUpperCase();
-}
-
 async function slotView(uid: string, holdId: string) {
   const [billing, queue] = await Promise.all([
     getBillingByUserId(sql, uid),
@@ -470,6 +456,11 @@ async function finishSlot(uid: string, holdId: string) {
   await submitPromoted(uid, promoted);
   await dispatchQueued(uid);
 }
+
+/** For releaseCredits: the place goes to the next waiting job in the same transaction. */
+const freesPlace = (uid: string, holdId: string) => async (tx: TxSql) => {
+  await handoffSlotOn(tx, uid, holdId);
+};
 
 type SubmitOutcome =
   | { ok: true; requestId: string; queued?: boolean }
@@ -530,12 +521,13 @@ async function submitMediaRun(
   if (outcome.kind !== 'submitted') {
     const contentBlocked = outcome.kind === 'exhausted' && outcome.contentBlocked;
     const clientMessage = contentBlocked
-      ? CONTENT_BLOCKED_MESSAGE
+      ? failedJobError('content_blocked').message
       : outcome.kind === 'rejected'
-        ? mediaErrorMessage(outcome.code)
+        ? failedJobError(outcome.code).message
         : FAL_NOT_ACCEPTED_MESSAGE;
     await releaseCredits(holdId, {
       from: ['dispatching'],
+      inTx: freesPlace(uid, holdId),
       patch: {
         releaseReason: 'fal_not_accepted',
         clientMessage,
@@ -626,12 +618,12 @@ export async function submitReservedHold(
   if (claimed === 'cancelled') {
     const released = await releaseCredits(holdId, {
       from: ['dispatching'],
+      inTx: freesPlace(uid, holdId),
       patch: { releaseReason: 'cancelled' },
     });
     if (released) {
       await markFalRun(uid, runId, { phase: 'released' });
       if (follow) await finishSlot(uid, holdId);
-      else await handoffSlot(uid, holdId);
     }
     return { ok: false, status: 499, message: 'cancelled' };
   }
@@ -643,11 +635,12 @@ export async function submitReservedHold(
     if (job?.status === 'dispatching') {
       await releaseCredits(holdId, {
         from: ['dispatching'],
-        patch: { releaseReason: 'fal_not_accepted', clientMessage: 'Fal submit failed' },
+        inTx: freesPlace(uid, holdId),
+        patch: { releaseReason: 'fal_not_accepted', clientMessage: FAL_NOT_ACCEPTED_MESSAGE },
       });
       await markFalRun(uid, runId, { phase: 'released' });
       if (follow) await finishSlot(uid, holdId);
-      return { ok: false, status: 502, message: 'Fal submit failed' };
+      return { ok: false, status: 502, message: FAL_NOT_ACCEPTED_MESSAGE };
     }
     return { ok: false, status: 202, message: 'Fal submit already in progress for this run' };
   }
@@ -829,38 +822,6 @@ export async function resumeStuckMediaSubmit(
   if (reset.length === 0) return false;
   await submitMediaRun(job.uid, job.runId, holdId, job.estimatedCredits, false, submitters);
   return true;
-}
-
-/** Sweep: Fal's status body decides. Success settles; failed or cancelled releases in full. */
-export async function sweepSubmittedJob(
-  holdId: string,
-  statusJson: unknown
-): Promise<'success' | 'failed' | 'pending'> {
-  const outcome = falOutcome(statusJson);
-  if (outcome === 'pending') return outcome;
-  if (outcome === 'failed') {
-    await settleFalJob({ requestId: holdId, ok: false });
-    return outcome;
-  }
-  // The status reply has no file; the result lives at response_url. No file yet: try again next sweep.
-  const url = (await readGatewayJob(holdId))?.falResponseUrl || asRecord(statusJson)?.response_url;
-  if (typeof url !== 'string' || !url) return 'pending';
-  let got: Awaited<ReturnType<typeof falQueueGet>>;
-  try {
-    got = await falQueueGet(url);
-  } catch (err) {
-    console.error('fal result fetch failed; next sweep retries', holdId, err);
-    return 'pending';
-  }
-  if (got.status < 200 || got.status >= 300) {
-    await sendOpsAlert(
-      { severity: 'HIGH', condition: 'fal-result-missing', id: holdId, text: `fal says the job finished but its result returns HTTP ${got.status}; credits still held` },
-      { nowMs: Date.now(), store: alertStore(sql) }
-    );
-    return 'pending';
-  }
-  const settled = await settleFalJob({ requestId: holdId, ok: true, payload: got.json });
-  return settled === 'busy' || settled === 'retry' ? 'pending' : outcome;
 }
 
 /** Start queued holds up to the live plan limit. Idempotent: takeNextQueued returns each id once. */
@@ -1170,9 +1131,6 @@ async function handleSubmit(
       );
     }
     const outcome = await submitReservedHold(uid, runId, holdId, false, true);
-    if (!outcome.ok && outcome.message === 'Fal submit failed') {
-      return jsonError(502, 'Fal submit failed');
-    }
     if (!outcome.ok && outcome.vendorCode) {
       return NextResponse.json(
         vendorErrorBody(outcome.vendorCode, outcome.vendorStatus ?? 0, outcome.message),
@@ -1297,8 +1255,13 @@ export async function payingWalletEligible(uid: string, requestId: string): Prom
 }
 
 export async function handleStatus(uid: string, requestId: string): Promise<Response> {
-  const job = await readGatewayJob(requestId);
+  let job = await readGatewayJob(requestId);
   if (!job || job.uid !== uid) return jsonError(404, 'unknown Fal job');
+  // Vendors off fal's queue are asked by the minute timer: old apps poll here several times a second.
+  if (job.status === 'submitted' && jobVendor(job).falQueue) {
+    await checkHold(job.id);
+    job = (await readGatewayJob(job.id)) ?? job;
+  }
 
   if (job.status === 'released') {
     if (job.releaseReason === 'plan_inactive') return jsonError(403, PLAN_INACTIVE_MESSAGE);
@@ -1313,6 +1276,9 @@ export async function handleStatus(uid: string, requestId: string): Promise<Resp
         return NextResponse.json(mediaErrorBody(job.clientCode, { message }), { status: 502 });
       }
       return jsonError(502, message);
+    }
+    if (job.releaseReason === 'failed') {
+      return NextResponse.json({ error: failedJobError(job.clientCode) }, { status: FAILED_STATUS_HTTP });
     }
     // See statusContract.ts: cancelled is HTTP 499, never a status JSON.
     return jsonError(RELEASED_STATUS.http, RELEASED_STATUS.message);
@@ -1341,109 +1307,40 @@ export async function handleStatus(uid: string, requestId: string): Promise<Resp
     );
   }
 
-  if (job.status === 'settled' && job.payload !== undefined) {
-    const slot = await slotView(uid, job.holdId || job.id);
-    return NextResponse.json(withSlot({ ...SETTLED_STATUS_BODY }, { ...slot, state: 'done', queuePosition: 0 }));
-  }
-
-  const vendor = jobVendor(job);
-  if (!vendor.falQueue) {
-    const slot = await slotView(uid, job.holdId || job.id);
-    // Charged but no result saved: ask the vendor's own status address.
-    if (job.status === 'settled' && job.falStatusUrl) {
-      if ((await vendor.getResult(job.falStatusUrl)).state === 'success') {
-        return NextResponse.json(withSlot({ ...SETTLED_STATUS_BODY }, { ...slot, state: 'done', queuePosition: 0 }));
-      }
-    }
-    return NextResponse.json(
-      withSlot({ status: 'IN_PROGRESS', logs: [] }, { ...slot, state: 'running', queuePosition: 0 })
-    );
-  }
-  const url = job.falStatusUrl;
-  if (!url) return jsonError(502, 'missing Fal status url');
-  const { status, json } = await falQueueGet(url);
-  if (status >= 500) {
-    console.error('fal status upstream', status, falStatusOf(json));
-    return jsonError(502, 'Fal status unavailable');
-  }
-  const falStatus = falStatusOf(json);
-  const outcome = falOutcome(json);
-  if (outcome === 'success' && job.status === 'submitted') {
-    let payload: unknown = job.payload;
-    if (job.falResponseUrl) {
-      const got = await falQueueGet(job.falResponseUrl);
-      payload = got.json;
-    }
-    const settled = await settleFalJob({
-      requestId,
-      ok: true,
-      payload,
-      metrics: asRecord(json)?.metrics,
-    });
-    // Not saved and charged yet: keep the client polling.
-    if (settled === 'busy' || settled === 'retry') {
-      const slot = await slotView(uid, job.holdId || job.id);
-      return NextResponse.json(
-        withSlot({ status: 'IN_PROGRESS', logs: [] }, { ...slot, state: 'running', queuePosition: 0 })
-      );
-    }
-  }
-  if (outcome === 'failed') {
-    const settled = await settleFalJob({ requestId, ok: false, failureDetail: json });
-    if (settled === 'failed_over' || settled === 'ignored' || settled === 'busy' || settled === 'retry') {
-      const slot = await slotView(uid, job.holdId || job.id);
-      return NextResponse.json(
-        withSlot({ status: 'IN_PROGRESS', logs: [] }, { ...slot, state: 'running', queuePosition: 0 })
-      );
-    }
-    if (status >= 200 && status < 300) {
-      // FAILED/ERROR is not a status fal_client._parse_status accepts — never
-      // proxy it with a 2xx or the SDK poller dies on ValueError. Surface it
-      // as an HTTP error so the tool gets a clean raise (statusContract.ts).
-      return jsonError(FAILED_STATUS_HTTP, `Fal job ${falStatus.toLowerCase()}`);
-    }
-  }
   const slot = await slotView(uid, job.holdId || job.id);
-  const body =
-    json && typeof json === 'object' && !Array.isArray(json)
-      ? (json as Record<string, unknown>)
-      : { status: falStatus };
+  // Charged but no result saved: ask the vendor. A result that is gone is reported by handleResponse.
+  const done =
+    job.status === 'settled' &&
+    (job.payload !== undefined || (!!job.falStatusUrl && (await jobVendor(job).getResult(job.falStatusUrl)).state !== 'pending'));
+  // Never the vendor's own body: fal_client only needs a status it knows (statusContract.ts).
   return NextResponse.json(
-    withSlot(body, { ...slot, state: 'running', queuePosition: 0 }),
-    { status }
+    withSlot(done ? { ...SETTLED_STATUS_BODY } : { status: 'IN_PROGRESS', logs: [] }, {
+      ...slot,
+      state: done ? 'done' : 'running',
+      queuePosition: 0,
+    })
   );
 }
 
-function asRecord(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : undefined;
-}
-
 export async function handleResponse(uid: string, requestId: string): Promise<Response> {
-  const job = await readGatewayJob(requestId);
+  let job = await readGatewayJob(requestId);
   if (!job || job.uid !== uid) return jsonError(404, 'unknown Fal job');
+  if (job.status === 'submitted' && job.payload === undefined) {
+    await checkHold(job.id);
+    job = (await readGatewayJob(job.id)) ?? job;
+  }
   if (job.status === 'released') {
-    return jsonError(410, job.clientMessage || 'job released; credits returned');
+    return jsonError(410, job.clientMessage || failedJobError(job.releaseReason).message);
   }
   if (job.payload !== undefined) {
     return NextResponse.json(job.payload);
   }
-  const vendor = jobVendor(job);
-  if (!vendor.falQueue) {
-    const url = job.falResponseUrl || job.falStatusUrl;
-    if (!url) return jsonError(502, 'missing status url');
-    const r = await vendor.getResult(url);
-    if (r.state !== 'success') return jsonError(400, 'still in progress');
-    return NextResponse.json(r.payload);
-  }
-  if (!job.falResponseUrl) return jsonError(502, 'missing Fal response url');
-  const { status, json } = await falQueueGet(job.falResponseUrl);
-  if (status >= 200 && status < 300 && job.status === 'submitted') {
-    const settled = await settleFalJob({ requestId, ok: true, payload: json });
-    if (settled === 'busy' || settled === 'retry') return jsonError(400, 'still in progress');
-  }
-  return NextResponse.json(json, { status });
+  if (job.status !== 'settled') return jsonError(400, 'still in progress');
+  // Charged but no result saved: ask the vendor's own address.
+  if (!job.falStatusUrl) return jsonError(502, 'missing status url');
+  const r = await jobVendor(job).getResult(job.falStatusUrl);
+  if (r.state === 'success') return NextResponse.json(r.payload);
+  return r.state === 'failed' ? jsonError(410, 'This file is no longer available.') : jsonError(400, 'still in progress');
 }
 
 export async function handleCancel(uid: string, requestId: string): Promise<Response> {

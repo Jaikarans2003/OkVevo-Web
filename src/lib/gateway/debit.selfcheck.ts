@@ -31,9 +31,9 @@ const fal = src('lib/fal/handleQueue.ts');
 assert.match(fal, /PlanNotActiveError/);
 assert.match(fal, /jsonError\(403, 'plan not active'\)/);
 assert.match(fal, /jsonError\(402, 'insufficient credits'\)/);
-assert.match(fal, /jsonError\(502, 'Fal submit failed'\)/);
+assert.match(fal, /status: 502, message: FAL_NOT_ACCEPTED_MESSAGE/);
 assert.doesNotMatch(fal, /jsonError\(402, 'plan not active'\)/);
-assert.doesNotMatch(fal, /jsonError\(402, 'Fal submit failed'\)/);
+assert.doesNotMatch(fal, /(jsonError\(|status: )402, (message: )?FAL_NOT_ACCEPTED_MESSAGE/);
 
 const chat = src('app/api/gateway/chat/completions/route.ts');
 assert.match(chat, /PlanNotActiveError/);

@@ -31,7 +31,14 @@ export type VendorSubmitFail = {
 /** `upTo`: priced from the live unit price, not an exact estimate; the real bill is charged, never above it. */
 export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number; upTo?: true }
 
-export type VendorResult = { state: 'success' | 'failed' | 'pending'; payload: unknown }
+export type VendorResult = {
+  state: 'success' | 'failed' | 'pending'
+  /** The file on success; on failure the vendor's reason, for `readError(null, payload)`. */
+  payload: unknown
+  metrics?: unknown
+  /** Why it is still pending: our key was refused (alert), or it finished but the result answers HTTP 5xx (2 minutes). */
+  trouble?: 'key_refused' | 'result_error'
+}
 
 export type VendorWebhook =
   | { ok: false; status: number; error: string }
@@ -68,6 +75,11 @@ export type MediaVendor<Listing = unknown> = {
   prepareArgs(model: string, args: Record<string, unknown>): Record<string, unknown>
   /** `attemptKey` (run_id:attempt_n) rides on the webhook URL and is the vendor idempotency key where supported. */
   submit(model: string, args: Record<string, unknown>, attemptKey?: string): Promise<VendorSubmitOk | VendorSubmitFail>
+  /**
+   * The one place that decides what a vendor's answer means for a job:
+   * finished with a file = success; failed, refused or gone = failed; our key refused, busy or
+   * down = pending. Throws only on network trouble, which callers treat as pending.
+   */
   getResult(statusUrl: string): Promise<VendorResult>
   cancel(cancelUrl: string): Promise<void>
   /** Cancel, then true only once the vendor reports the job failed or cancelled. */

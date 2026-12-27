@@ -220,15 +220,13 @@ export async function cancelHiggsfield(cancelUrl: string): Promise<void> {
   })
 }
 
-export async function higgsfieldStatus(statusUrl: string): Promise<{
-  status: string
-  json: unknown
-} | null> {
+export async function higgsfieldStatus(statusUrl: string): Promise<{ http: number; status: string; json: unknown }> {
   let auth: string
   try {
     auth = higgsfieldAuthHeader()
   } catch {
-    return null
+    // No key set reads as a refused key.
+    return { http: 401, status: '', json: null }
   }
   const res = await fetch(statusUrl, {
     headers: { Authorization: auth },
@@ -236,6 +234,6 @@ export async function higgsfieldStatus(statusUrl: string): Promise<{
     cache: 'no-store',
   })
   const json = await res.json().catch(() => ({}))
-  const status = String((json as { status?: string }).status ?? '')
-  return { status, json }
+  const status = String((json as { status?: string } | null)?.status ?? '')
+  return { http: res.status, status, json }
 }

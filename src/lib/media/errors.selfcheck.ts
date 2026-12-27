@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 
 process.env.FAL_KEY ??= 'selfcheck-key'
 
-const { MEDIA_ERROR_CODES, mediaErrorBody, mediaErrorStatus } = await import('./errors')
+const { failedJobError, MEDIA_ERROR_CODES, mediaErrorBody, mediaErrorStatus } = await import('./errors')
 const { vendors } = await import('./vendors')
 
 const fal = vendors.fal.readError
@@ -53,6 +53,13 @@ const cases: Array<[string, ReturnType<typeof fal>, Partial<ReturnType<typeof fa
 ]
 for (const [name, got, want] of cases) {
   for (const [k, v] of Object.entries(want)) assert.equal(got[k as keyof typeof got], v, `${name}: ${k}`)
+}
+
+// Every failed job: the credits are back, and no vendor is named. Unknown reasons too.
+for (const reason of [...MEDIA_ERROR_CODES, 'content_blocked', 'canceled', 'cancelled', 'timed_out', 'file_not_saved', 'unknown_output', 'no_output', 'vendor_failed', 'toString', undefined]) {
+  const { message } = failedJobError(reason)
+  assert.match(message, /Your credits were returned\./, String(reason))
+  assert.doesNotMatch(message, /\bfal\b|higgsfield|vendor/i, String(reason))
 }
 
 for (const code of MEDIA_ERROR_CODES) {

@@ -343,7 +343,7 @@ export async function falQueueGet(url: string): Promise<{ status: number; json: 
   assertFalHost(url);
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
-  const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store' });
+  const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store', signal: AbortSignal.timeout(20_000) });
   const json = await res.json().catch(() => ({}));
   return { status: res.status, json };
 }
@@ -352,6 +352,6 @@ export async function falQueueCancel(url: string): Promise<number> {
   assertFalHost(url);
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
-  const res = await fetch(url, { method: 'PUT', headers: falHeaders(key) });
+  const res = await fetch(url, { method: 'PUT', headers: falHeaders(key), signal: AbortSignal.timeout(20_000) });
   return res.status;
 }

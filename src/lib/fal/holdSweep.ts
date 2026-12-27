@@ -33,7 +33,7 @@ export function reservedHoldAbandoned(
 
 /**
  * Queue wait behind live Fal work is not abandonment. The clock starts at
- * dispatchedAt (when the hold left the queue), falling back to createdAt for
+ * dispatchedAt (when the hold left the queue, then when the vendor accepted it), falling back to createdAt for
  * jobs that never queued.
  */
 export function holdCountsAsAbandoned(opts: {

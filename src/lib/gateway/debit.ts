@@ -867,6 +867,8 @@ export async function commitFalSubmitted(opts: {
       falStatusUrl: opts.falStatusUrl,
       falResponseUrl: opts.falResponseUrl,
       falCancelUrl: opts.falCancelUrl,
+      // The vendor accepted it now: the time limit counts from here.
+      dispatchedAt: new Date(),
     });
     await updateIdemRow(tx, idemId, { phase: 'submitted', falRequestId: opts.falRequestId, submitStarted: true });
     return { ok: true, cancelRequested };
@@ -934,6 +936,9 @@ export async function readGatewayJob(
   clientCode?: string;
   vendorStatus?: number;
   cancelRequested?: boolean;
+  /** When the vendor accepted a submitted job; before that, when it left the queue. */
+  dispatchedAt?: Date;
+  createdAt?: Date;
   submitAttempts?: number;
   firstRejectAtMs?: number | null;
   nextAttemptAtMs?: number | null;
@@ -966,6 +971,8 @@ export async function readGatewayJob(
     clientCode: typeof data.clientCode === 'string' ? data.clientCode : undefined,
     vendorStatus: typeof data.vendorStatus === 'number' ? data.vendorStatus : undefined,
     cancelRequested: data.cancelRequested === true,
+    dispatchedAt: data.dispatchedAt instanceof Date ? data.dispatchedAt : undefined,
+    createdAt: data.createdAt instanceof Date ? data.createdAt : undefined,
     submitAttempts: typeof data.submitAttempts === 'number' ? data.submitAttempts : 0,
     firstRejectAtMs: typeof data.firstRejectAtMs === 'number' ? data.firstRejectAtMs : null,
     nextAttemptAtMs: typeof data.nextAttemptAtMs === 'number' ? data.nextAttemptAtMs : null,

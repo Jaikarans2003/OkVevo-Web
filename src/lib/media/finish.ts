@@ -7,10 +7,12 @@ import { sql } from '@/lib/db/client'
 import { withTx, type TxSql } from '@/lib/db/tx'
 import { updateJob } from '@/lib/db/wallet'
 import { eventCostUsd, mediaCaptureOutcome, pickEvent, type BillingEvent } from '@/lib/fal/capture'
+import { handoffSlotOn } from '@/lib/fal/dispatch'
 import { captureCreditsOn } from '@/lib/gateway/captureCredits'
 import { reconcileCredits, releaseCredits } from '@/lib/gateway/debit'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
+import { failedJobError } from './errors'
 import { finalizeMediaCapture, mediaCaptureInputs } from './jobs'
 import { copyVendorOutputToStorage, extractOutputUrls, unknownOutputUrls } from './outputStorage'
 
@@ -88,16 +90,32 @@ async function closeJob(
   }
 }
 
-/** The user gets nothing: return the whole hold in one transaction with the job row, record any vendor cost as absorbed, alert admin. */
+/**
+ * A failed job, in one transaction: every credit back, the job row closed with its reason, the
+ * place free and the next waiting job promoted (the caller's dispatchQueued sends it).
+ * `reason` is what the user is told (failedJobError); 'canceled' is the user's own stop.
+ */
+async function failJob(
+  holdId: string,
+  o: { reason: string; kind: string; from?: NonNullable<Parameters<typeof releaseCredits>[1]>['from']; absorbed?: Absorbed }
+): Promise<boolean> {
+  return releaseCredits(holdId, {
+    from: o.from ?? ['submitted'],
+    patch: o.reason === 'canceled' ? { releaseReason: 'cancelled' } : { releaseReason: 'failed', clientCode: o.reason, clientMessage: failedJobError(o.reason).message },
+    inTx: async (tx) => {
+      await closeJob(tx, { holdId, ok: false, credits: 0, final: true, kind: o.kind, error: { code: o.reason }, absorbed: o.absorbed })
+      const [g] = await tx<{ user_id: string; slot: string }[]>`select user_id, coalesce(hold_id, id) as slot from public.gateway_jobs where id = ${holdId}`
+      await handoffSlotOn(tx, g!.user_id, g!.slot)
+    },
+  })
+}
+
+/** The user gets nothing: fail the job, record any vendor cost as absorbed, alert admin. */
 export async function returnHold(
   holdId: string,
-  o: { reason: string; why: string; from?: NonNullable<Parameters<typeof releaseCredits>[1]>['from']; absorbed?: Absorbed; patch?: Record<string, unknown> }
+  o: { reason: string; why: string; from?: NonNullable<Parameters<typeof releaseCredits>[1]>['from']; absorbed?: Absorbed }
 ): Promise<boolean> {
-  const released = await releaseCredits(holdId, {
-    from: o.from ?? ['submitted'],
-    patch: o.patch,
-    inTx: (tx) => closeJob(tx, { holdId, ok: false, credits: 0, final: true, kind: o.reason, error: { code: o.reason }, absorbed: o.absorbed }),
-  })
+  const released = await failJob(holdId, { ...o, kind: o.reason })
   if (released) await sendOpsAlert(
     { severity: 'HIGH', condition: `media-${o.reason.replaceAll('_', '-')}`, id: holdId, text: `${o.why}; hold returned${o.absorbed ? `, ${o.absorbed.credits} credits absorbed` : ''}` },
     { nowMs: Date.now(), store: alertStore(sql) }
@@ -109,7 +127,7 @@ export async function returnHold(
  * Finish a submitted run. Success: save every output (lease renewed per file),
  * then one transaction charges the producing attempt, releases the rest of the
  * hold, closes the job row and stores the reply. A failed save charges nothing
- * and leaves the job open ('retry'). Failure: release in the same transaction.
+ * and leaves the job open ('retry'). Failure: `reason` says why (failJob).
  */
 export async function finishJob(o: {
   holdId: string
@@ -118,8 +136,7 @@ export async function finishJob(o: {
   payload?: unknown
   charge?: Omit<Parameters<typeof reconcileCredits>[0], 'requestId' | 'inTx'> & { final: boolean; gateway?: Record<string, unknown> }
   absorbed?: Absorbed
-  release?: { patch?: Record<string, unknown> }
-  error?: Record<string, unknown>
+  reason?: string
   /** Media runs must deliver a file: success with none releases the hold and absorbs the vendor cost. */
   requireFile?: boolean
 }): Promise<FinishResult> {
@@ -128,11 +145,7 @@ export async function finishJob(o: {
   await finishDeps.step('claimed')
 
   if (!o.ok) {
-    await releaseCredits(o.holdId, {
-      from: ['submitted'],
-      patch: o.release?.patch,
-      inTx: (tx) => closeJob(tx, { holdId: o.holdId, ok: false, credits: 0, final: true, kind: o.kind, error: o.error, absorbed: o.absorbed }),
-    })
+    await failJob(o.holdId, { reason: o.reason ?? 'vendor_failed', kind: o.kind, absorbed: o.absorbed })
     return 'finished'
   }
 
@@ -150,7 +163,7 @@ export async function finishJob(o: {
   }
   if (o.requireFile && urls.length === 0) {
     const absorbed = { credits: o.charge?.actualCredits ?? 0, usd: o.charge?.priceUsd ?? 0, reason: 'no_output' }
-    await returnHold(o.holdId, { reason: 'no_output', why: 'vendor reported success with no file', absorbed, patch: o.release?.patch })
+    await returnHold(o.holdId, { reason: 'no_output', why: 'vendor reported success with no file', absorbed })
     return 'finished'
   }
   try {
@@ -199,8 +212,8 @@ export async function finishJob(o: {
  * crash after the charge) closes its job row with no ledger write.
  */
 export async function closeSettledMediaJob(holdId: string): Promise<boolean> {
-  const [g] = await sql<{ status: string; credits: number; captured: boolean | null; outputs: MediaOutput[] | null }[]>`
-    select status, coalesce(settled_credits, actual_credits, estimated_credits) as credits, captured,
+  const [g] = await sql<{ status: string; code: string | null; credits: number; captured: boolean | null; outputs: MediaOutput[] | null }[]>`
+    select status, coalesce(client_code, release_reason) as code, coalesce(settled_credits, actual_credits, estimated_credits) as credits, captured,
            payload->'okvevo_media_outputs' as outputs
       from public.gateway_jobs where id = ${holdId}
   `
@@ -215,6 +228,7 @@ export async function closeSettledMediaJob(holdId: string): Promise<boolean> {
       final: !ok || g.captured === true,
       kind: 'changeover',
       outputs,
+      error: !ok && g.code ? { code: g.code } : undefined,
     })
   )
   return true
