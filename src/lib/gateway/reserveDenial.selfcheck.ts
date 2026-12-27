@@ -16,7 +16,7 @@ assert.deepEqual(creditShortfall({ needed: 1000, available: 400, held: 800, refu
   available: 400,
   held: 800,
   refund: 0,
-  message: '800 credits are reserved for generations still running. Please try again shortly.',
+  message: '800 credits are held for chats and generations that are still running or were just stopped. Please try again shortly.',
 })
 
 // A refund on its way covers it.
@@ -27,7 +27,7 @@ assert.equal(refund.message, refundLine('1,200', 'job-1'))
 // Refund and hold both apply: refund first, both amounts.
 const both = creditShortfall({ needed: 2000, available: 100, held: 900, refund: 1200, reference: 'job-2' })
 assert.equal(both.kind, 'refund_pending')
-assert.equal(both.message, `${refundLine('1,200', 'job-2')} 900 credits are reserved for generations still running. Please try again shortly.`)
+assert.equal(both.message, `${refundLine('1,200', 'job-2')} 900 credits are held for chats and generations that are still running or were just stopped. Please try again shortly.`)
 
 // Held money would not cover it: say what's really available.
 const short = creditShortfall({ needed: 5000, available: 300, held: 800, refund: 0 })

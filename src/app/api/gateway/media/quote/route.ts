@@ -18,7 +18,7 @@ function jsonError(status: number, message: string) {
 
 /**
  * Read-only credit quote for canonical model ids (B8).
- * NEVER reserves or debits. `credits` = the hold (v1.0.1 reads it); `credits_min`..`credits_max`
+ * NEVER reserves or debits. `credits` = the hold; `credits_min`..`credits_max`
  * = the prices of the vendors that can make it; `settings` = what is priced, defaults included.
  * `upTo` = the hold is a ceiling, not a fixed price (the finished file or the bill decides).
  * `needs_ok` = the user confirms this price first (above a tenth of the plan's month, or a trained character).
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
   let body: Record<string, unknown>
   try {
     const text = await request.text()
-    body = text ? JSON.parse(text) : {}
+    body = (text ? JSON.parse(text) : null) ?? {}
   } catch {
     return jsonError(400, 'invalid json')
   }

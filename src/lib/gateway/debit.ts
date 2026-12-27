@@ -341,16 +341,6 @@ export type GatewayJobFields = {
   falCancelUrl?: string;
   holdId?: string;
   payload?: unknown;
-  character?: string;
-  project?: string;
-  consentAt?: string;
-  sampleSha256?: string;
-  /** Server-measured reference media recorded at submit (drama rate-card jobs). */
-  media?: {
-    videos: { seconds: number }[];
-    audios: { seconds: number }[];
-    images: { width: number; height: number }[];
-  };
   priceSnapshot?: {
     endpoint: string;
     unit: string;
@@ -931,13 +921,11 @@ export async function readGatewayJob(
 ): Promise<(GatewayJobFields & {
   id: string;
   runId?: string;
-  falBody?: Record<string, unknown>;
   falRequestId?: string;
   queuePosition?: number;
   releaseReason?: string;
   clientMessage?: string;
   clientCode?: string;
-  vendorStatus?: number;
   cancelRequested?: boolean;
   /** When the vendor accepted a submitted job; before that, when it left the queue. */
   dispatchedAt?: Date;
@@ -963,16 +951,11 @@ export async function readGatewayJob(
       data.submitArgs && typeof data.submitArgs === 'object'
         ? (data.submitArgs as Record<string, unknown>)
         : undefined,
-    falBody:
-      data.falBody && typeof data.falBody === 'object'
-        ? (data.falBody as Record<string, unknown>)
-        : undefined,
     runId: typeof data.runId === 'string' ? data.runId : undefined,
     falRequestId: typeof data.falRequestId === 'string' ? data.falRequestId : undefined,
     releaseReason: typeof data.releaseReason === 'string' ? data.releaseReason : undefined,
     clientMessage: typeof data.clientMessage === 'string' ? data.clientMessage : undefined,
     clientCode: typeof data.clientCode === 'string' ? data.clientCode : undefined,
-    vendorStatus: typeof data.vendorStatus === 'number' ? data.vendorStatus : undefined,
     cancelRequested: data.cancelRequested === true,
     dispatchedAt: data.dispatchedAt instanceof Date ? data.dispatchedAt : undefined,
     createdAt: data.createdAt instanceof Date ? data.createdAt : undefined,
@@ -986,15 +969,7 @@ export async function readGatewayJob(
     holdId: typeof data.holdId === 'string' ? data.holdId : undefined,
     // SQL NULL = no result saved yet; callers then ask the vendor.
     payload: data.payload ?? undefined,
-    character: typeof data.character === 'string' ? data.character : undefined,
-    project: typeof data.project === 'string' ? data.project : undefined,
-    consentAt: typeof data.consentAt === 'string' ? data.consentAt : undefined,
-    sampleSha256: typeof data.sampleSha256 === 'string' ? data.sampleSha256 : undefined,
     priceSnapshot: isPriceSnapshot(data.priceSnapshot) ? data.priceSnapshot : undefined,
-    media:
-      data.media && typeof data.media === 'object'
-        ? (data.media as GatewayJobFields['media'])
-        : undefined,
     reservedFalUsd: typeof data.reservedFalUsd === 'number' ? data.reservedFalUsd : undefined,
     spendDay: typeof data.spendDay === 'string' ? data.spendDay : undefined,
   };

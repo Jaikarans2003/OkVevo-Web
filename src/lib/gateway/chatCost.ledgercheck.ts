@@ -320,7 +320,7 @@ const held = await chat(f)
 assert.equal(held.status, 429, 'a temporary shortage is never 402')
 assert.equal(held.json!.error.code, 'in_flight_budget_exhausted')
 assert.ok(Number(held.json!.error.reset_at) > Date.now() / 1000)
-assert.equal(held.json!.error.message, '26 credits are reserved for generations still running. Please try again shortly.')
+assert.equal(held.json!.error.message, '26 credits are held for chats and generations that are still running or were just stopped. Please try again shortly.')
 await releaseCredits(`run-f-${stamp}`)
 upstream = { chunks: reply(`gen-f-${stamp}`, { prompt_tokens: 10, completion_tokens: 10, cost: 0.001 }) }
 const after = await chat(f)

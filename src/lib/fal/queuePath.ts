@@ -9,15 +9,15 @@ export function parseFalQueuePath(path: string[]): FalQueuePath {
   const requestsAt = parts.indexOf('requests');
   if (requestsAt <= 0) {
     const endpoint = parts.join('/');
-    if (!endpoint) throw new Error('missing Fal endpoint');
+    if (!endpoint) throw new Error('missing model');
     return { kind: 'submit', endpoint };
   }
   const endpoint = parts.slice(0, requestsAt).join('/');
   const requestId = parts[requestsAt + 1];
   const tail = parts[requestsAt + 2];
-  if (!endpoint || !requestId) throw new Error('missing Fal request id');
+  if (!endpoint || !requestId) throw new Error('missing request id');
   if (tail === 'status') return { kind: 'status', endpoint, requestId };
   if (tail === 'cancel') return { kind: 'cancel', endpoint, requestId };
   if (!tail) return { kind: 'response', endpoint, requestId };
-  throw new Error(`unknown Fal queue path: ${parts.join('/')}`);
+  throw new Error('unknown path');
 }

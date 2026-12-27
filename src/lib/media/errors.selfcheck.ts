@@ -76,7 +76,7 @@ const withFields = mediaErrorBody('invalid_setting', {
   fields: [{ field: 'duration', reason: 'not_allowed', got: 5, allowed: [4, 6, 8], suggested: 4 }],
 })
 assert.equal(withFields.error.fields?.[0]?.field, 'duration')
-assert.equal(mediaErrorStatus('invalid_setting'), 400, 'v1.0.1 keeps reading quote errors as 400')
+assert.equal(mediaErrorStatus('invalid_setting'), 400, 'the app reads quote errors as 400')
 assert.equal(mediaErrorStatus('model_not_found'), 400)
 
 console.log('errors.selfcheck: ok')

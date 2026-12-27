@@ -24,21 +24,6 @@ export type MediaJobRow = {
   vendor_request_id: string | null
 }
 
-/** Resolve canonical model_id from a Fal vendor endpoint id (null if not in registry). */
-export async function resolveModelIdForVendor(
-  vendor: Vendor,
-  vendorModelId: string
-): Promise<string | null> {
-  const rows = await sql<{ model_id: string }[]>`
-    select model_id
-    from public.media_model_routes
-    where vendor = ${vendor}
-      and vendor_model_id = ${vendorModelId}
-    limit 1
-  `
-  return rows[0]?.model_id ?? null
-}
-
 /**
  * The job row, written inside the reserve transaction before any vendor call.
  * A run id another job already holds keeps that job's row (no row for this one).
@@ -243,7 +228,7 @@ export async function finishMediaJob(
   await markMediaJobTerminal(job.id, ok ? 'completed' : 'failed', credits, final ? 'final' : 'provisional')
 }
 
-/** v1.0.1 path (no quote): ceil(cost × markup × credits_per_usd) from the settings row in force now. */
+/** Price of an old job charged without a quote (fal-capture-job): ceil(cost × markup × credits_per_usd) from the settings row in force now. */
 export async function legacyMediaCredits(costUsd: number): Promise<{ credits: number; priceUsd: number }> {
   if (!Number.isFinite(costUsd) || costUsd <= 0) return { credits: 0, priceUsd: 0 }
   const [r] = await sql<{ credits: number; price: string }[]>`

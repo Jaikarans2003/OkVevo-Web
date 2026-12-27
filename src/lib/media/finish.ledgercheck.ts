@@ -206,7 +206,7 @@ for (const file of ['src/lib/media/finish.ts', 'src/lib/media/jobs.ts', 'src/lib
   assert.equal(row?.state, 'completed')
   assert.equal(row?.outputs?.length, 1, 'saved file recorded on the job')
   const g = await readGatewayJob(holdId)
-  assert.equal((g?.payload as { okvevo_media_outputs?: unknown[] })?.okvevo_media_outputs?.length, 1, 'v1.0.1 reply carries the saved file')
+  assert.equal((g?.payload as { okvevo_media_outputs?: unknown[] })?.okvevo_media_outputs?.length, 1, 'the saved file is kept with the result')
 
   await settleFalJob({ requestId: holdId, ok: true, payload })
   await settleFalJob({ requestId: holdId, ok: true, payload })

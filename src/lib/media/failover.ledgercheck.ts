@@ -302,7 +302,7 @@ async function finishMedia(holdId: string) {
     ['higgsfield', 'fal']
   )
   globalThis.fetch = realFetch
-  assert.deepEqual(outcome, { ok: false, status: 499, message: 'cancelled' })
+  assert.deepEqual(outcome, { ok: false, status: 499, message: 'This generation was stopped. Your credits were returned.' })
   assert.deepEqual(hit, [`POST ${base}/cancel`, `GET ${base}/status`])
   assert.equal((await readGatewayJob(holdId))?.status, 'released')
   assert.equal(await balance(uid), 1000, 'cancelled job is not charged')

@@ -155,14 +155,6 @@ export function releaseAndDispatch(
   );
 }
 
-/** Definite Fal rejection: drop the slot and stand at the head. Hold stays. */
-export function requeueAtHead(state: QueueDoc, holdId: string): QueueDoc {
-  return {
-    running: state.running.filter((id) => id !== holdId),
-    queued: [holdId, ...state.queued.filter((id) => id !== holdId)],
-  };
-}
-
 /** Fill newly available slots (upgrade, or a missed finish). FIFO. Does not cancel running jobs. */
 /** Claimed for dispatch, Fal not yet called. A queued hold is not sent. */
 export function canRetrySubmit(status: string, submitStarted: boolean): boolean {

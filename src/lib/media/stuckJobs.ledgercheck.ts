@@ -1,7 +1,7 @@
 /**
  * v1.0.2: no job stays stuck. Every vendor answer of the stuck-job rule, on every path that
- * reads one: the minute timer, the wait route, the old app's status, result and cancel calls,
- * and the 12-hour sweep, also for old-app jobs without a job row. After each one the credits,
+ * reads one: the minute timer, the wait route, the queue's status, result and cancel calls,
+ * and the 12-hour sweep, also for open holds an old app (1.0.1) left without a job row. After each one the credits,
  * the wallet, the ledger and the user's places are checked.
  * Vendor replies: vendors/replies.fixture.ts. Local Supabase, faked vendors and storage.
  * Every case runs and is reported by name, so it can be shown failing on older code.
@@ -21,9 +21,10 @@ process.env.CRON_SECRET = 'cron-ledgercheck'
 const { NextRequest } = await import('next/server')
 const { sql } = await import('@/lib/db/client')
 const { ensureUserAndBilling, getBillingByUserId, updateJob } = await import('@/lib/db/wallet')
-const { getQueue, grantCredits, readGatewayJob, reserveFalRun } = await import('@/lib/gateway/debit')
+const { claimFalSubmit, commitFalSubmitted, getQueue, grantCredits, readGatewayJob, reserveFalRun } = await import('@/lib/gateway/debit')
+const { claimQueuedToDispatching } = await import('@/lib/fal/dispatch')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
-const { handleCancel, handleResponse, handleStatus, reserveMediaRun, submitReservedHold } = await import('@/lib/fal/handleQueue')
+const { dispatchQueuedUsers, handleCancel, handleResponse, handleStatus, reserveMediaRun, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
 const { quoteMediaModel } = await import('./quote')
 const { vendors } = await import('./vendors')
@@ -121,8 +122,8 @@ async function start(modelId: string, user?: string): Promise<Job> {
   }
   return { uid, holdId: reserved.holdId, vendorId, base, held: before - (await wallet(uid)) }
 }
-/** The same from app 1.0.1 for an endpoint outside our model list: a hold only, no job row and no attempts. */
-async function startOldApp(): Promise<Job> {
+/** An open hold as app 1.0.1 left it: no job row, no attempts, no quote from us. Its submit code is gone, so the state is written here. */
+async function startOldApp(until: 'queued' | 'dispatching' | 'submitted' = 'submitted'): Promise<Job> {
   const uid = await newUser()
   const n = seq++
   const runId = `run-stuck-old-${n}-${stamp}`
@@ -134,10 +135,19 @@ async function startOldApp(): Promise<Job> {
       priceSnapshot: { endpoint, unit: 'request', unitPrice: 0.05, source: 'fal_pricing', fetchedAt: new Date().toISOString(), rawUsd: 0.05 },
     },
   })
-  assert.deepEqual(await submitReservedHold(uid, runId, reserved.holdId, false, false), { ok: true, requestId: reserved.holdId })
-  const hold = (await readGatewayJob(reserved.holdId))!
-  assert.equal((await sql`select 1 from public.media_jobs where id = ${reserved.holdId}`).length, 0, 'an old-app job has no job row')
-  return { uid, holdId: reserved.holdId, vendorId: hold.falRequestId!, base: hold.falResponseUrl!, held: 5000 - (await wallet(uid)) }
+  const { holdId } = reserved
+  const vendorId = `old-${n}-${stamp}`
+  const base = `${FAL}/${endpoint}/requests/${vendorId}`
+  if (until !== 'queued') {
+    assert.ok(await claimQueuedToDispatching(uid, runId, holdId))
+    assert.equal(await claimFalSubmit(uid, runId, holdId), 'claimed')
+  }
+  if (until === 'submitted') {
+    const sent = await commitFalSubmitted({ holdId, uid, runId, falRequestId: vendorId, falStatusUrl: `${base}/status`, falResponseUrl: base, falCancelUrl: `${base}/cancel` })
+    assert.ok(sent.ok)
+  }
+  assert.equal((await sql`select 1 from public.media_jobs where id = ${holdId}`).length, 0, 'an old-app job has no job row')
+  return { uid, holdId, vendorId, base, held: 5000 - (await wallet(uid)) }
 }
 
 const wallet = async (uid: string) => {
@@ -177,13 +187,13 @@ async function isFailed(j: Job, sentence: RegExp = TOLD) {
     assert.match(view.error!.message, TOLD)
     assert.doesNotMatch(JSON.stringify(view), VENDOR_NAME, 'no vendor name in the reply')
   }
-  // What app 1.0.1 sees: an HTTP error with the same sentence.
+  // The queue's status call: an HTTP error with the same sentence.
   const old = await handleStatus(j.uid, j.holdId)
   const body = (await old.json()) as { error?: { message?: string } }
-  assert.ok(old.status >= 400 && ![408, 409, 429].includes(old.status), `app 1.0.1 stops asking, got ${old.status}`)
+  assert.ok(old.status >= 400 && ![408, 409, 429].includes(old.status), `the caller stops asking, got ${old.status}`)
   assert.match(String(body.error?.message), sentence)
   assert.match(String(body.error?.message), TOLD)
-  assert.doesNotMatch(JSON.stringify(body), VENDOR_NAME, 'no vendor name for app 1.0.1')
+  assert.doesNotMatch(JSON.stringify(body), VENDOR_NAME, 'no vendor name in the status reply')
   await ledgerClean(j.uid)
 }
 async function isHeld(j: Job, why: string) {
@@ -234,13 +244,13 @@ test('refused job: the wait call', async () => {
   assert.equal(view?.state, 'failed')
   await isFailed(j, CONTENT)
 })
-test('refused job: the old app asks for its status', async () => {
+test('refused job: the status call', async () => {
   const j = await start(picture)
   await refused(j)
   assert.ok((await handleStatus(j.uid, j.holdId)).status >= 400)
   await isFailed(j, CONTENT)
 })
-test('refused job: the old app asks for its result', async () => {
+test('refused job: the result call', async () => {
   const j = await start(picture)
   await refused(j)
   const res = await handleResponse(j.uid, j.holdId)
@@ -265,13 +275,13 @@ test('refused job: the 12-hour sweep', async () => {
   await twelveHourSweep()
   await isFailed(j)
 })
-test('refused job from app 1.0.1 without a job row: the minute timer', async () => {
+test('refused, open hold from an old app: the minute timer', async () => {
   const j = await startOldApp()
   await refused(j)
   await minuteTimer()
   await isFailed(j)
 })
-test('refused job from app 1.0.1 without a job row: status', async () => {
+test('refused, open hold from an old app: the status call', async () => {
   const j = await startOldApp()
   await refused(j)
   await handleStatus(j.uid, j.holdId)
@@ -398,7 +408,7 @@ test('408, 429, 5xx and network trouble on status: kept until the limit, then re
     }
   }
 })
-test('trouble on status is not an error for the old app: it keeps waiting', async () => {
+test('trouble on status is not an error for the caller: it keeps waiting', async () => {
   for (const reply of [{ http: 429 }, { http: 500 }, new Error('ECONNRESET')] as Reply[]) {
     const j = await start(picture)
     says(j, reply)
@@ -429,7 +439,7 @@ test('limit: counted from the acceptance, not from the time spent waiting for a 
   await check(j)
   await isHeld(j, 'accepted just now')
 })
-test('limit on the other paths: wait, status, result, sweep, and the old app without a job row', async () => {
+test('limit on the other paths: wait, status, result, sweep, and an open hold from an old app', async () => {
   const paths: [() => Promise<Job>, (j: Job) => Promise<unknown>][] = [
     [() => start(picture), (j) => waitJob(j.uid, j.holdId, 1)],
     [() => start(picture), (j) => handleStatus(j.uid, j.holdId)],
@@ -471,18 +481,33 @@ test('a file that arrives after the limit is delivered free', async () => {
   assert.equal(await debits(j.holdId), 0)
   await ledgerClean(j.uid)
 })
-test('app 1.0.1: a file that can never be saved is not retried for ever', async () => {
-  const j = await startOldApp()
-  finished(j, { json: R.FAL_IMAGE })
-  storageDown = true
-  try {
-    await check(j)
-    await isHeld(j, 'storage down')
-    await check(j, 61 * MIN)
-  } finally {
-    storageDown = false
+
+// === Open holds from an old app: nobody can collect the file any more, so every credit comes back ===
+test('open hold from an old app, the job finishes well: every credit back, nothing charged', async () => {
+  const paths: ((j: Job) => Promise<unknown>)[] = [minuteTimer, (j) => handleStatus(j.uid, j.holdId), (j) => handleResponse(j.uid, j.holdId)]
+  for (const go of paths) {
+    const j = await startOldApp()
+    assert.equal(await wallet(j.uid), 4900, 'credits were held')
+    finished(j, { json: R.FAL_IMAGE })
+    await go(j)
+    await isFailed(j)
   }
-  await isFailed(j, /could not be saved/i)
+})
+test('open hold from an old app, still waiting for a place: every credit back, nothing sent', async () => {
+  const j = await startOldApp('queued')
+  await dispatchQueuedUsers()
+  assert.ok(!asked.some((a) => a.startsWith('POST')), 'nothing sent to the vendor')
+  await isFailed(j)
+})
+test('open hold from an old app, the server stopped while sending: every credit back after 30 minutes', async () => {
+  const j = await startOldApp('dispatching')
+  await accepted(j, 2 * 60 * MIN)
+  await sql`update public.gateway_jobs set created_at = now() - interval '2 hours' where id = ${j.holdId}`
+  await dispatchQueuedUsers()
+  assert.equal((await readGatewayJob(j.holdId))?.status, 'unknown', 'never sent a second time')
+  await check(j, 31 * MIN)
+  assert.ok(!asked.some((a) => a.startsWith('POST')), 'nothing sent to the vendor')
+  await isFailed(j)
 })
 
 // === Places, one transaction, and never sending twice =========================================

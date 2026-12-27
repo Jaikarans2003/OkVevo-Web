@@ -1,7 +1,7 @@
 /**
  * Daily spend row math. The alert threshold and the per-plan queue live in
  * falQueue.ts. Nothing here refuses a submit.
- * MAX_JOB_CREDITS (per job) lives in priceGate.ts; meter gate is media/meterable.
+ * MAX_JOB_CREDITS (per job) lives in priceGate.ts.
  */
 
 export type SpendDaily = {

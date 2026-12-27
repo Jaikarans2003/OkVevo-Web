@@ -14,7 +14,6 @@ import {
   PLAN_SLOTS,
   QUEUE_CAP,
   releaseAndDispatch,
-  requeueAtHead,
   slotWaitMessage,
   slotsForPlan,
   spendAlertCrossed,
@@ -72,9 +71,6 @@ if (!jumping.ok) throw new Error('jump');
 assert.equal(jumping.placement, 'queued');
 assert.deepEqual(jumping.state.queued, ['c', 'd']);
 assert.deepEqual(jumping.state.running, ['a']);
-const headed = requeueAtHead({ running: ['a', 'b'], queued: ['c'] }, 'b');
-assert.deepEqual(headed.running, ['a']);
-assert.deepEqual(headed.queued, ['b', 'c']);
 
 const freed = releaseAndDispatch(state, 'a', PLAN_SLOTS.starter);
 assert.equal(freed.dispatch, 'c');

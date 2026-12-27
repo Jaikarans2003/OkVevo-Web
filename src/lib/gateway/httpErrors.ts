@@ -69,7 +69,7 @@ export function retryLaterResponse(
 export function inFlightBudgetResponse(nowMs?: number, message?: string): NextResponse {
   return retryLaterResponse(
     'in_flight_budget_exhausted',
-    message ?? 'Too many requests are in flight. Retry after the given reset time.',
+    message ?? 'Your credits are held by replies and generations that are still running. Please try again shortly.',
     nowMs
   );
 }
@@ -77,7 +77,12 @@ export function inFlightBudgetResponse(nowMs?: number, message?: string): NextRe
 export function planConcurrencyResponse(nowMs?: number): NextResponse {
   return retryLaterResponse(
     'plan_concurrency_limit',
-    'Too many requests are running for this plan. Retry after the given reset time.',
+    'You already have the most replies your plan can run at once. Wait for one to finish or stop one, then send again.',
     nowMs
   );
+}
+
+/** A supplier's own error text without its name, address or links. Shape and reason stay: the app reads them. */
+export function withoutSupplier(text: string): string {
+  return text.replace(/(?:[\w.-]{1,64}@|https?:\/\/)?(?:[\w-]{1,63}\.){0,4}(?:openrouter|tavily)(?:\.(?:ai|com)[^\s"'\\]*)?/gi, 'OkVevo');
 }

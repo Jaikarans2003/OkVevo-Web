@@ -3,7 +3,7 @@
  * No vendor fields, except `inputs` on workflows: their own input schema
  * (HF JSON schema), so the agent can ask for the clip / photos they need.
  * Prices = each route's live price at its own default settings, stored by catalog sync
- * (`route.pricing`), lowest to highest; `credits` = the highest (v1.0.1 reads it).
+ * (`route.pricing`), lowest to highest; `credits` = the highest.
  * The quote re-prices the exact request. `sale`: media_price_sale's earlier low on the top route against the list price shown.
  */
 import { createHash } from 'node:crypto'

@@ -3,8 +3,8 @@
  * Static scan only — no DB. A route is billable when its transitive import
  * graph reaches a CALL of reserveCredits / reserveFalRun / applyReserve via a
  * named import of the symbol. Import-graph alone is not enough: webhooks/fal,
- * cron/fal-dispatch, cron/fal-drift and fal/quote all import handleQueue.ts,
- * but they import its settle/dispatch/quote exports — never the one export
+ * cron/fal-dispatch and cron/fal-drift all import handleQueue.ts,
+ * but they import its settle/dispatch exports — never the one export
  * (handleFalQueue) whose call chain reaches reserveFalRun — so per-consumer
  * the scan tracks which exported functions actually reach the reserve call.
  *
@@ -22,7 +22,6 @@ const CHECK_FILE = /\.(ledgercheck|selfcheck|emulator|test|spec)\.tsx?$/
 
 const EXPECTED_BILLABLE = [
   'src/app/api/gateway/chat/completions/route.ts',
-  'src/app/api/gateway/fal/queue/[...path]/route.ts',
   'src/app/api/gateway/media/queue/[...path]/route.ts',
   'src/app/api/gateway/tavily/[action]/route.ts',
 ]
@@ -280,7 +279,7 @@ billable.sort()
 assert.deepEqual(
   billable,
   EXPECTED_BILLABLE,
-  `billable route set drifted; expected exactly chat/completions, fal/queue/[...path], media/queue/[...path], tavily/[action]; got: ${billable.join(', ')}`
+  `billable route set drifted; expected exactly chat/completions, media/queue/[...path], tavily/[action]; got: ${billable.join(', ')}`
 )
 
 // --- 3. applyReserve is internal to the gateway reserve module --------------

@@ -1,7 +1,7 @@
 /**
  * Media error codes and the sentences users see (addendum 1 D; content row per addendum 2).
  * Vendors map their own replies with `readError`; raw vendor text goes to logs only.
- * Shape stays `{ error: { code, message } }` because v1.0.1 reads it.
+ * Shape: `{ error: { code, message } }`.
  */
 export const MEDIA_ERROR_CODES = [
   'invalid_setting',
@@ -69,7 +69,7 @@ const RULES: Record<MediaErrorCode, { status: number; retryable: boolean; messag
   credits_held: {
     status: 429,
     retryable: true,
-    message: 'Credits are reserved for generations still running. Please try again shortly.',
+    message: 'Credits are held for chats and generations that are still running or were just stopped. Please try again shortly.',
   },
   refund_pending: {
     status: 429,
@@ -78,10 +78,6 @@ const RULES: Record<MediaErrorCode, { status: number; retryable: boolean; messag
   },
   plan_inactive: { status: 403, retryable: false, message: 'Your plan is not active.' },
   internal_error: { status: 500, retryable: true, message: 'Something went wrong on our side. You were not charged.' },
-}
-
-export function isMediaErrorCode(v: unknown): v is MediaErrorCode {
-  return typeof v === 'string' && Object.hasOwn(RULES, v)
 }
 
 export function mediaErrorStatus(code: MediaErrorCode): number {

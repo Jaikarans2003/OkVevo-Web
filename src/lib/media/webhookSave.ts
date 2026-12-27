@@ -46,7 +46,7 @@ export async function saveWebhookResult(o: {
   return a.status === 'submitting' || a.status === 'submitted' || a.status === 'succeeded' ? 'saved' : 'late'
 }
 
-/** Jobs from before attempt keys (v1.0.1, legacy holds): the timer, fal-drift or the app's poll finishes them. */
+/** Jobs from before attempt keys (holds an old app left open): the timer or fal-drift finishes them. */
 async function knownJob(vendor: Vendor, requestId: string): Promise<boolean> {
   const rows = await sql`
     select 1 from public.gateway_jobs where id = ${requestId} or fal_request_id = ${requestId}

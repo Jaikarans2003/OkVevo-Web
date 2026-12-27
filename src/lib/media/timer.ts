@@ -2,7 +2,7 @@
  * W3b: every-minute timer. Picks open jobs by last_checked_at (never-checked
  * first), claims each one, works a few at a time and stops before the scheduler
  * deadline. Checking never touches updated_at. `checkJob` is the only reader of a
- * running job's vendor answer: the wait route, the old app's status and result
+ * running job's vendor answer: the wait route, the queue's status and result
  * calls and the 12-hour sweep all run it, so no path can leave a job stuck.
  */
 import { sql } from '@/lib/db/client'
@@ -65,7 +65,7 @@ export async function readTimerJob(id: string): Promise<TimerJob | null> {
       from public.media_jobs m left join public.media_models t on t.id = m.model_id where m.id = ${id}
   `
   if (r) return r
-  // App 1.0.1 on an endpoint outside our model list: only the hold exists.
+  // A hold an old app (1.0.1) left open, outside our model list: only the hold exists.
   const hold = await readGatewayJob(id)
   if (!hold || (hold.status !== 'submitted' && hold.status !== 'unknown')) return null
   return {
@@ -189,7 +189,6 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
     requestId: settleId,
     ok,
     payload: ok ? result.payload : undefined,
-    metrics: result.metrics,
     failureDetail: ok ? undefined : result.payload,
     // The user stopped it: never try another vendor.
     userCancel: !ok && hold.cancelRequested,
@@ -254,7 +253,7 @@ export async function deliverLateFiles(limit = 10, deadlineMs = Infinity): Promi
 
 /**
  * Old-app jobs that have a hold but no job row, oldest first.
- * ponytail: 20 a minute and no claim (finishing twice is safe); the 60-minute limit empties the list. Goes away with app 1.0.1.
+ * ponytail: 20 a minute and no claim (finishing twice is safe); the 60-minute limit empties the list. Can go once no such hold is open.
  */
 async function jobsWithoutRow(): Promise<TimerJob[]> {
   const rows = await sql<{ id: string }[]>`

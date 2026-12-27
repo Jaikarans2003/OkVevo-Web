@@ -2,6 +2,7 @@
  * v1.0.2 chat places: a reply that is stopped, cut off or can't be settled gives its place
  * back at once. Its credits stay held until the bill is read, and it is charged once.
  * Places are per person: Starter 3, Pro 6, Max 12, also inside a company.
+ * And what the user reads when chat is busy or the supplier refuses: never the supplier's name.
  * Mocked OpenRouter and sign-in; local Supabase. Every case runs and is reported by name.
  * Run: npx tsx src/lib/gateway/chatPlaces.ledgercheck.ts
  */
@@ -11,6 +12,7 @@ process.env.OKVEVO_ENV ??= 'local'
 process.env.DATABASE_URL ??= 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 process.env.FIRESTORE_EMULATOR_HOST ??= 'localhost:0'
 process.env.OPENROUTER_API_KEY = 'ledgercheck-key'
+process.env.TAVILY_API_KEY = 'ledgercheck-key'
 
 const { NextRequest } = await import('next/server')
 const { sql } = await import('@/lib/db/client')
@@ -24,7 +26,9 @@ const { createChildOrg } = await import('@/lib/orgs/createChildOrg')
 const { joinOrgAsMember } = await import('@/lib/orgs/joinCodes')
 const { transferCredits } = await import('@/lib/orgs/transferCredits')
 const { upgradeIndividualToOrg } = await import('@/lib/orgs/upgrade')
+const { supplierNamesIn } = await import('@/lib/media/supplierNames')
 const chatRoute = await import('@/app/api/gateway/chat/completions/route')
+const searchRoute = await import('@/app/api/gateway/tavily/[action]/route')
 
 const stamp = Date.now().toString(16)
 const MODEL = `ledger/places-${stamp}`
@@ -32,8 +36,15 @@ const pricing = { prompt: '0.000001', completion: '0.000002' }
 const periodEnd = new Date(Date.now() + 30 * 864e5)
 
 // --- Fakes -----------------------------------------------------------------------------------
-/** done: a full reply. open: first words, then silence. cut: first words, then the line breaks. plainCut: a non-streaming reply that breaks. bad: a full reply whose usage can't be booked. */
-type Mode = 'done' | 'open' | 'cut' | 'plainCut' | 'bad'
+/** done: a full reply. open: first words, then silence. cut: first words, then the line breaks. plainCut: a non-streaming reply that breaks. bad: a full reply whose usage can't be booked. refused: the supplier's own error. */
+type Mode = 'done' | 'open' | 'cut' | 'plainCut' | 'bad' | 'refused'
+const REFUSAL = {
+  error: {
+    message: 'Provider returned error',
+    code: 429,
+    metadata: { raw: 'model-x is rate-limited. Add your own key: https://openrouter.ai/settings/integrations or ask support@openrouter.ai', provider_name: 'OpenRouter' },
+  },
+}
 let mode: Mode = 'done'
 let seq = 0
 const bills: Record<string, number> = {}
@@ -47,8 +58,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const id = decodeURIComponent(url.split('id=')[1]!)
     return id in bills ? Response.json({ data: { id, total_cost: bills[id] } }) : new Response('not found', { status: 404 })
   }
+  if (url.startsWith('https://api.tavily.com/')) {
+    if (mode === 'cut') throw new Error('line broke')
+    return Response.json({ detail: { error: 'Unauthorized: get a key at https://app.tavily.com or mail support@tavily.com' } }, { status: 432 })
+  }
   if (url !== 'https://openrouter.ai/api/v1/chat/completions') return new Response('not found', { status: 404 })
   const now = mode
+  if (now === 'refused') return Response.json(REFUSAL, { status: 429 })
   const id = `gen-${stamp}-${seq++}`
   const usage = { prompt_tokens: now === 'bad' ? 1e12 : 100, completion_tokens: 50, cost: 0.004 }
   if (now === 'bad' && JSON.parse(String(init?.body)).stream === false) return Response.json({ id, model: MODEL, choices: [], usage })
@@ -100,7 +116,7 @@ function send(uid: string, extra: Record<string, unknown> = {}) {
 async function chat(uid: string, how: Mode = 'done', extra?: Record<string, unknown>) {
   mode = how
   const res = await send(uid, extra)
-  return { status: res.status, text: await res.text().catch(() => '') }
+  return { status: res.status, text: await res.text().catch(() => ''), headers: res.headers }
 }
 /** The user presses Stop after the first words. */
 async function stop(uid: string) {
@@ -130,7 +146,12 @@ async function running(uid: string, n: number, orgPublicId?: string) {
 async function full(uid: string) {
   const res = await chat(uid)
   assert.equal(res.status, 429, `expected "busy", got ${res.status}`)
-  assert.equal(JSON.parse(res.text).error.code, 'plan_concurrency_limit')
+  const { error } = JSON.parse(res.text)
+  assert.equal(error.code, 'plan_concurrency_limit')
+  assert.equal(error.message, 'You already have the most replies your plan can run at once. Wait for one to finish or stop one, then send again.')
+  assert.ok(error.reset_at > Date.now() / 1000, 'the app shows when it tries again')
+  assert.equal(res.headers.get('retry-after'), '30')
+  assert.deepEqual(supplierNamesIn(res.text), [])
 }
 const goes = async (uid: string) => assert.equal((await chat(uid)).status, 200, 'the next message was refused')
 
@@ -192,6 +213,53 @@ test('the server died during replies and the timer has not run: places are free 
   await full(uid)
   await sql`update gateway_jobs set hold_expires_at = now() - interval '1 second' where user_id = ${uid} and status = 'reserved'`
   await goes(uid)
+})
+
+// === What the user reads when a supplier refuses =============================================
+for (const stream of [true, false]) {
+  test(`chat refused by the supplier (${stream ? 'streaming' : 'in one piece'}): same shape, no supplier name, nothing charged`, async () => {
+    const uid = await user()
+    const res = await chat(uid, 'refused', { stream })
+    assert.equal(res.status, 429)
+    const { error } = JSON.parse(res.text)
+    assert.deepEqual([error.message, error.code], ['Provider returned error', 429], 'the app reads these')
+    assert.equal(error.metadata.raw, 'model-x is rate-limited. Add your own key: OkVevo or ask OkVevo')
+    assert.deepEqual(supplierNamesIn(res.text), [])
+    assert.equal(await credits(uid), 10_000)
+    assert.deepEqual((await jobs(uid)).map((j) => j.status), ['released'])
+  })
+}
+test('web search refused or unreachable: no supplier name, nothing charged', async () => {
+  const uid = await user()
+  for (const [how, status] of [['refused', 432], ['cut', 502]] as const) {
+    mode = how
+    const res = await searchRoute.POST(
+      new NextRequest('http://localhost/api/gateway/tavily/search', { method: 'POST', headers: { authorization: `Bearer ${uid}` }, body: JSON.stringify({ query: 'x' }) }),
+      { params: Promise.resolve({ action: 'search' }) }
+    )
+    const text = await res.text()
+    assert.equal(res.status, status, text)
+    assert.ok(JSON.parse(text), 'still JSON')
+    assert.deepEqual(supplierNamesIn(text), [])
+  }
+  assert.equal(await credits(uid), 10_000)
+})
+test('a missing key on our side: a plain sentence', async () => {
+  const uid = await user()
+  const saved = [process.env.OPENROUTER_API_KEY, process.env.TAVILY_API_KEY]
+  process.env.OPENROUTER_API_KEY = process.env.TAVILY_API_KEY = ''
+  try {
+    const search = await searchRoute.POST(
+      new NextRequest('http://localhost/api/gateway/tavily/search', { method: 'POST', headers: { authorization: `Bearer ${uid}` }, body: JSON.stringify({ query: 'x' }) }),
+      { params: Promise.resolve({ action: 'search' }) }
+    )
+    for (const [status, text] of [[search.status, await search.text()], [(await send(uid)).status, await (await send(uid)).text()]] as const) {
+      assert.equal(status, 500)
+      assert.equal(JSON.parse(text).error.message, 'Something went wrong on our side. You were not charged.')
+    }
+  } finally {
+    ;[process.env.OPENROUTER_API_KEY, process.env.TAVILY_API_KEY] = saved
+  }
 })
 
 // === How many ================================================================================

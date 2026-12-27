@@ -1,10 +1,8 @@
 /**
- * Spend-guard ordering selfcheck. The unmetered-endpoint 400 in handleSubmit
- * must precede reserveCredits (no reserve row, no debit for an endpoint the
- * gateway cannot meter), and the read-only quote route must never reserve or
- * debit. No test harness here can exercise the handlers end-to-end (firebase
- * auth + firestore), so this pins the source ordering that carries the
- * invariant. Run: npx tsx src/lib/fal/spendGuard.selfcheck.ts
+ * Spend-guard ordering selfcheck: handleSubmit refuses a job without a price, over the
+ * per-job cap or above the approved price before it holds any credits, and the quote route
+ * never reserves or debits. The behaviour is in src/lib/media/replies.ledgercheck.ts; this
+ * pins the order. Run: npx tsx src/lib/fal/spendGuard.selfcheck.ts
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,66 +10,45 @@ import path from 'node:path';
 
 const queueSrc = readFileSync(path.join(import.meta.dirname, 'handleQueue.ts'), 'utf8');
 
-// handleSubmit body: the meterable 400 return must come before reserveCredits.
 const submitStart = queueSrc.indexOf('async function handleSubmit');
-const submitEnd = queueSrc.indexOf('async function handleStatus');
+const submitEnd = queueSrc.indexOf('export async function reserveMediaRun');
 assert.ok(submitStart >= 0 && submitEnd > submitStart, 'handleSubmit not found');
 const submitBody = queueSrc.slice(submitStart, submitEnd);
+const at = (text: string) => {
+  const i = submitBody.indexOf(text);
+  assert.ok(i >= 0, `handleSubmit lost: ${text}`);
+  return i;
+};
 
-const meterableIdx = submitBody.indexOf('isMeterableEndpoint(endpoint)');
-const reserveIdx = submitBody.indexOf('reserveFalRun(');
-const unpricedIdx = submitBody.indexOf('unpriced Fal request');
-const capIdx = submitBody.indexOf('MAX_JOB_CREDITS');
-assert.ok(meterableIdx >= 0, 'handleSubmit lost its meterable-endpoint guard');
-assert.ok(reserveIdx >= 0, 'handleSubmit no longer reserves — selfcheck is stale');
-assert.ok(
-  meterableIdx < reserveIdx,
-  'unmetered-endpoint 400 must precede reserveFalRun — ' +
-    'a reserve created before the meter check would debit an unmetered endpoint'
-);
-assert.ok(unpricedIdx >= 0 && unpricedIdx < reserveIdx, 'zero/unpriced estimate must refuse before reserve');
+const reserveIdx = at('reserveMediaRun({');
+const hashIdx = at('clientRequestHash(modelId, args)');
+const peekIdx = at('peekFalRun(');
+assert.ok(hashIdx < at('resolveUploadRefs('), 'signed URLs are minted only after the client request hash');
+assert.ok(hashIdx < peekIdx && peekIdx < at('MAX_JOB_CREDITS'), 'an idempotency replay is answered before any new check');
+assert.ok(at('no positive price') < reserveIdx, 'a job without a price must refuse before the hold');
+assert.ok(at('quote.holdCredits > MAX_JOB_CREDITS') < reserveIdx, 'the per-job cap must refuse before the hold');
+assert.ok(at('quote.holdCredits > approved') < reserveIdx, 'a price above the approved one must refuse before the hold');
+at("placement === 'queued'");
+at('await alertDailySpend(');
+assert.ok(queueSrc.includes("condition: 'daily-spend'"), 'daily spend alert condition missing');
 assert.equal(submitBody.includes('dramaKillSwitchDisabled'), false, 'kill switch must be gone');
 assert.equal(submitBody.includes('breakerDecision'), false, 'daily spend breaker must be gone');
 assert.equal(submitBody.includes('DailySpendLimitError'), false, 'daily spend breaker must be gone');
-assert.ok(!submitBody.includes('reserveCredits('), 'metered Fal submit must require a run_id hold');
-assert.ok(
-  !submitBody.includes('applyFalSafetyOff(endpoint, falBody)'),
-  'Fal POST must be pickSubmitArgs + media URLs, not the raw client body'
-);
-const hashIdx = submitBody.search(/clientRequestHash\(endpoint,\s*args\)/);
-const resolveIdx = submitBody.indexOf('resolveMediaArgs(');
-assert.ok(hashIdx >= 0, 'handleSubmit must hash the client request');
-assert.ok(
-  resolveIdx > hashIdx,
-  'signed URLs are minted only after the client request hash, including audio_url'
-);
-const peekIdx = submitBody.indexOf('peekFalRun');
-assert.ok(
-  peekIdx >= 0 && peekIdx < capIdx && peekIdx < reserveIdx,
-  'idempotency replay must run before MAX_JOB_CREDITS and reserve'
-);
-assert.ok(submitBody.includes('await alertDailySpend('), 'daily spend is an alert, not a refusal');
-assert.ok(queueSrc.includes("condition: 'daily-spend'"), 'daily spend alert condition missing');
-assert.ok(submitBody.includes("placement === 'queued'"), 'a submit over the slot limit is accepted as queued');
-assert.ok(
-  submitBody.includes('submitPriceGate(estimated, approved, runId, approved != null)'),
-  'approved_credits gate when the client sent a quote (live pricing cutover)'
-);
+assert.ok(!submitBody.includes('reserveCredits('), 'a metered submit must require a run_id hold');
 assert.ok(!submitBody.includes('rateCardEntry'), 'handleSubmit must not use rateCardEntry');
 
 // The quote route is read-only: no reserve/debit/reconcile imports at all.
 const quoteSrc = readFileSync(
-  path.join(import.meta.dirname, '..', '..', 'app', 'api', 'fal', 'quote', 'route.ts'),
+  path.join(import.meta.dirname, '..', '..', 'app', 'api', 'gateway', 'media', 'quote', 'route.ts'),
   'utf8'
 );
-for (const forbidden of ['reserveCredits', 'reconcileCredits', 'releaseCredits', 'patchGatewayJob']) {
-  assert.ok(
-    !quoteSrc.includes(forbidden),
-    `quote route must stay read-only — found ${forbidden}`
-  );
+for (const forbidden of ['reserveCredits', 'reserveFalRun', 'reserveMediaRun', 'reconcileCredits', 'releaseCredits', 'patchGatewayJob']) {
+  assert.ok(!quoteSrc.includes(forbidden), `quote route must stay read-only — found ${forbidden}`);
 }
-assert.ok(quoteSrc.includes('legacyMediaCredits(rawUsd)'), 'quote route must use the billing formula');
-assert.ok(submitBody.includes('legacyMediaCredits(rawUsd)'), 'submit must use the same billing formula');
-assert.ok(quoteSrc.includes('meterRawUsd'), 'quote route must meter like submit');
+const queueRoute = readFileSync(
+  path.join(import.meta.dirname, '..', '..', 'app', 'api', 'gateway', 'media', 'queue', '[...path]', 'route.ts'),
+  'utf8'
+);
+for (const src of [quoteSrc, queueRoute]) assert.ok(src.includes('quoteProduct('), 'quote and submit use the same calculator');
 
 console.log('spendGuard.selfcheck: ok');

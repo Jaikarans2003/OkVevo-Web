@@ -24,6 +24,7 @@ import {
   insufficientCreditsResponse,
   invalidTokenResponse,
   planConcurrencyResponse,
+  withoutSupplier,
 } from '@/lib/gateway/httpErrors';
 import {
   endCustomerRefFromRequest,
@@ -160,7 +161,7 @@ export async function POST(request: NextRequest) {
   const key = process.env.OPENROUTER_API_KEY?.trim();
   if (!key) {
     console.error('gateway: OPENROUTER_API_KEY missing');
-    return openaiError(500, 'OPENROUTER_API_KEY missing', 'server_error', 'internal_error');
+    return openaiError(500, 'Something went wrong on our side. You were not charged.', 'server_error', 'internal_error');
   }
 
   let rawBody: string;
@@ -278,14 +279,15 @@ export async function POST(request: NextRequest) {
       signal: request.signal,
     });
     // Read here: a reply that breaks before it is complete must release its hold too.
-    if (!stream || !upstream.body) text = await upstream.text();
+    if (!stream || !upstream.body || !upstream.ok) text = await upstream.text();
   } catch (err) {
     console.error('gateway: openrouter fetch failed', err);
     if (mustMeter) await releaseCredits(requestId);
     return openaiError(502, 'upstream unavailable', 'server_error', 'internal_error');
   }
 
-  if (!stream || !upstream.body) {
+  if (!stream || !upstream.body || !upstream.ok) {
+    if (!upstream.ok) text = withoutSupplier(text);
     const scan: UsageScan = {};
     absorbJsonBody(scan, text);
     if (mustMeter) {
@@ -310,7 +312,6 @@ export async function POST(request: NextRequest) {
   const carry = { text: '' };
   const decoder = new TextDecoder();
   const reader = upstream.body.getReader();
-  const upstreamOk = upstream.ok;
   let savedGenerationId = false;
 
   const out = new ReadableStream<Uint8Array>({
@@ -341,12 +342,12 @@ export async function POST(request: NextRequest) {
         }
         finishSse(scan, carry);
         if (mustMeter) {
-          await settleCompletedChat({ uid, requestId, model, scan, upstreamOk });
+          await settleCompletedChat({ uid, requestId, model, scan, upstreamOk: true });
         }
       } catch (err) {
         console.error('gateway: stream read failed', err);
         if (mustMeter) {
-          await settleCompletedChat({ uid, requestId, model, scan, upstreamOk });
+          await settleCompletedChat({ uid, requestId, model, scan, upstreamOk: true });
         }
       } finally {
         clearInterval(released);

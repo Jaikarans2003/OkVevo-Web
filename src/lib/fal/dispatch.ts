@@ -22,7 +22,6 @@ import {
   parseQueue,
   promoteHead,
   releaseAndDispatch,
-  requeueAtHead,
   type QueueDoc,
   type SlotDecision,
 } from '@/lib/fal/falQueue';
@@ -31,13 +30,7 @@ import {
   isTerminalQueueStatus,
   shouldAbandonQueuedBehindDeadSlots,
 } from '@/lib/fal/holdSweep';
-import {
-  canTransition,
-  decideDefiniteRejection,
-  FAL_NOT_ACCEPTED_MESSAGE,
-  PLAN_INACTIVE_MESSAGE,
-  type VendorErrorCode,
-} from '@/lib/fal/jobMachine';
+import { canTransition, PLAN_INACTIVE_MESSAGE } from '@/lib/fal/jobMachine';
 import {
   falRunDocId,
   getQueue,
@@ -67,11 +60,6 @@ async function writeQueue(
     queuedCount: state.queued.length,
     needsSubmit,
   });
-}
-
-function headReady(data: Record<string, unknown> | undefined, nowMs: number): boolean {
-  const at = data?.nextAttemptAtMs;
-  return typeof at !== 'number' || at <= nowMs;
 }
 
 /**
@@ -171,7 +159,6 @@ async function commitPromotion(
   const ready =
     promotedRow.status === 'queued' &&
     !!runId &&
-    headReady(promotedRow, Date.now()) &&
     promotedIdem?.submitStarted !== true &&
     canTransition('queued', 'dispatching');
   if (!ready) {
@@ -190,7 +177,6 @@ async function commitPromotion(
 
 /**
  * Drop a finished id and promote the oldest ready waiter in the same transaction.
- * A waiter whose retry time has not arrived stays at the head and blocks later jobs.
  */
 export async function handoffSlot(uid: string, holdId: string): Promise<Promoted | null> {
   return withTx((tx) => handoffSlotOn(tx, uid, holdId));
@@ -286,7 +272,7 @@ export async function recoverStaleRunningSlots(
   });
 }
 
-/** Move the oldest ready waiter into a free slot. Does not pass a job that is waiting to retry. */
+/** Move the oldest ready waiter into a free slot. */
 export async function takeNextQueued(uid: string): Promise<Promoted | null> {
   return withTx(async (tx) => {
     const queue = await lockQueue(tx, uid);
@@ -317,7 +303,6 @@ export async function takeNextQueued(uid: string): Promise<Promoted | null> {
       return null;
     }
     const head = await lockJob(tx, headId);
-    if (!headReady(head, Date.now())) return null;
     const runId = typeof head?.runId === 'string' ? head.runId : '';
     const idemId = runId ? falRunDocId(uid, runId) : null;
     const idem = idemId ? await lockIdemRow(tx, idemId) : undefined;
@@ -407,110 +392,6 @@ export async function cancelFalJob(uid: string, holdId: string): Promise<CancelR
       promoted.state.queued.length > 0 || promoted.promoted !== null
     );
     return { kind: 'released' as const, promoted: promoted.promoted };
-  });
-}
-
-export type RejectionResult = {
-  action: 'requeue' | 'giveUp' | 'released' | 'lost';
-  promoted: Promoted | null;
-  message: string;
-};
-
-/**
- * Fal answered and did not accept. Requeue at the head and keep the hold,
- * or release in full once the attempt or time cap is hit.
- * A cancel requested while dispatching releases instead of retrying.
- * `rejectMessage` (non-retryable 4xx) releases at once with that message.
- */
-export async function applyDefiniteRejection(opts: {
-  uid: string;
-  runId: string;
-  holdId: string;
-  nowMs: number;
-  retryAfterMs: number | null;
-  rand: number;
-  rejectMessage?: string;
-  /** Stored on release so the status poll returns the same `error.code`. */
-  vendorCode?: VendorErrorCode;
-  vendorStatus?: number;
-}): Promise<RejectionResult> {
-  const idemId = falRunDocId(opts.uid, opts.runId);
-  return withTx(async (tx) => {
-    const jobRow = await lockJob(tx, opts.holdId);
-    const job = jobFromSnap(jobRow);
-    if (!job || job.status !== 'dispatching' || !canTransition('dispatching', 'queued')) {
-      return { action: 'lost' as const, promoted: null, message: '' };
-    }
-    const data = jobRow ?? {};
-    // W2g: the refund goes back to the wallet that paid for the job
-    // (job.billing_account_id), never blindly to the caller's personal wallet.
-    const billing = await lockWalletForJob(tx, opts.uid, data);
-    if (!billing) return { action: 'lost' as const, promoted: null, message: '' };
-    const queue = await lockQueue(tx, opts.uid);
-    const spend = await loadSpendRelease(tx, data);
-    const idem = await lockIdemRow(tx, idemId);
-    void idem;
-    const cancelRequested = data.cancelRequested === true;
-    const attemptsSoFar = Number(data.submitAttempts ?? 0);
-    const decision = cancelRequested
-      ? { action: 'giveUp' as const, attempts: attemptsSoFar, message: 'cancelled' }
-      : opts.rejectMessage
-        ? { action: 'giveUp' as const, attempts: attemptsSoFar + 1, message: opts.rejectMessage }
-        : decideDefiniteRejection({
-          attempts: typeof data.submitAttempts === 'number' ? data.submitAttempts : 0,
-          firstRejectAtMs: typeof data.firstRejectAtMs === 'number' ? data.firstRejectAtMs : null,
-          nowMs: opts.nowMs,
-          retryAfterMs: opts.retryAfterMs,
-          rand: opts.rand,
-        });
-    if (decision.action === 'requeue') {
-      const state = requeueAtHead(parseQueue(queue), opts.holdId);
-      await updateJob(tx, opts.holdId, {
-        status: 'queued',
-        submitAttempts: decision.attempts,
-        firstRejectAtMs: typeof data.firstRejectAtMs === 'number' ? data.firstRejectAtMs : opts.nowMs,
-        nextAttemptAtMs: decision.nextAttemptAtMs,
-      });
-      await updateIdemRow(tx, idemId, { phase: 'queued', submitStarted: false });
-      await writeQueue(tx, opts.uid, state, true);
-      return { action: 'requeue' as const, promoted: null, message: '' };
-    }
-    const head = await headSlotDecision(tx, opts.uid, parseQueue(queue), opts.holdId);
-    const next = releaseAndDispatch(parseQueue(queue), opts.holdId, head.slots);
-    const promotedRow = next.dispatch ? head.headRow : undefined;
-    const promotedRunId = typeof promotedRow?.runId === 'string' ? promotedRow.runId : '';
-    const promotedIdem = promotedRunId
-      ? await lockIdemRow(tx, falRunDocId(opts.uid, promotedRunId))
-      : undefined;
-    const released = applyRelease(readBalances(billing), job);
-    if (released.skipped || !canTransition('dispatching', 'released')) {
-      return { action: 'lost' as const, promoted: null, message: '' };
-    }
-    writeSpendRelease(tx, spend);
-    await updateBillingById(tx, billing.id, billingBalancePatch(released.balances));
-    const message = cancelRequested ? 'cancelled' : decision.message || FAL_NOT_ACCEPTED_MESSAGE;
-    await updateJob(tx, opts.holdId, {
-      status: 'released',
-      releaseReason: cancelRequested ? 'cancelled' : 'fal_not_accepted',
-      clientMessage: message,
-      submitAttempts: decision.attempts,
-      ...(!cancelRequested && opts.vendorCode
-        ? { clientCode: opts.vendorCode, vendorStatus: opts.vendorStatus ?? 0 }
-        : {}),
-    });
-    await updateIdemRow(tx, idemId, { phase: 'released', submitStarted: true });
-    const promoted = await commitPromotion(tx, opts.uid, next, promotedRow, promotedIdem);
-    await writeQueue(
-      tx,
-      opts.uid,
-      promoted.state,
-      promoted.state.queued.length > 0 || promoted.promoted !== null
-    );
-    return {
-      action: cancelRequested ? ('released' as const) : ('giveUp' as const),
-      promoted: promoted.promoted,
-      message,
-    };
   });
 }
 

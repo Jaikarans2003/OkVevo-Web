@@ -289,7 +289,7 @@ const quote = (id: string, args: Record<string, unknown>) =>
   const { models } = await listMediaModels({ q: m.id })
   const row = models.find((x) => x.id === m.id)
   assert.ok(row, 'listed from stored default-settings prices')
-  assert.equal(row.credits, credits(0.45), 'credits = the highest (v1.0.1 reads it)')
+  assert.equal(row.credits, credits(0.45), 'credits = the highest')
   assert.equal(row.credits_min, credits(0.3))
   assert.equal(row.credits_max, credits(0.45))
   assert.deepEqual(row.prices, [
