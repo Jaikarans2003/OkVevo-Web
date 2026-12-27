@@ -37,7 +37,7 @@ export function Box({ title, right, children }: { title: string; right?: ReactNo
 export function Figures({ title, items }: { title: string; items: { label: string; value: ReactNode; note?: string }[] }) {
   return (
     <Box title={title}>
-      <dl className="grid grid-cols-[repeat(auto-fit,minmax(110px,1fr))] gap-x-4 gap-y-3">
+      <dl className="grid grid-cols-[repeat(auto-fit,minmax(90px,1fr))] gap-x-4 gap-y-3">
         {items.map((i) => (
           <div key={i.label} className="flex flex-col-reverse justify-end">
             <dt className="text-xs text-muted-foreground">{i.label}{i.note ? <span className="block">{i.note}</span> : null}</dt>

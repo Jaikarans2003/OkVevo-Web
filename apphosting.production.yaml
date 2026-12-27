@@ -175,8 +175,9 @@ env:
       - BUILD
       - RUNTIME
 
+  # Who may open /admin, comma separated. A secret, because this repo is public.
   - variable: ADMIN_EMAILS
-    value: prod.okvevo@gmail.com
+    secret: ADMIN_EMAILS
     availability:
       - RUNTIME
 

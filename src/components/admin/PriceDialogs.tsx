@@ -20,8 +20,8 @@ export type Edit = { what: 'cost' | 'campaign'; title: string; lines: AdminLine[
 const KINDS = { percentOff: 'Percent off', credits: 'Credits', usd: 'Dollars', end: 'End the campaign' }
 type Kind = keyof typeof KINDS
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="grid gap-1.5 text-sm"><span className="text-muted-foreground">{label}</span>{children}</label>
+function Field({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return <label className={cn('grid gap-1.5 text-sm', className)}><span className="text-muted-foreground">{label}</span>{children}</label>
 }
 
 function Choose({ label, value, set, options }: { label: string; value: string; set: (v: string) => void; options: [string, string][] }) {
@@ -79,7 +79,7 @@ export function EditPrice({ edit, close }: { edit: Edit; close: () => void }) {
           <DialogDescription>{edit.title}</DialogDescription>
         </DialogHeader>
         <form id="price" className="grid gap-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); if (changes) save.mutate() }}>
-          {edit.what === 'cost' ? <Field label="Vendor cost in dollars, before its sale"><Input autoFocus inputMode="decimal" value={typed} onChange={(e) => setTyped(e.target.value)} /></Field> : (
+          {edit.what === 'cost' ? <Field label="Vendor cost in dollars, before its sale" className="sm:col-span-2"><Input autoFocus inputMode="decimal" value={typed} onChange={(e) => setTyped(e.target.value)} /></Field> : (
             <>
               <Choose label="Type it as" value={kind} set={(v) => setKind(v as Kind)} options={kinds} />
               {kind === 'end' ? null : (

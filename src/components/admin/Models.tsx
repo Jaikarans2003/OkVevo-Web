@@ -123,7 +123,7 @@ function VendorModel({ m, name, edit, test }: { m: AdminVendorModel; name: strin
     <section className="grid min-w-0 gap-2" aria-label={`${words(m.vendor)} ${m.path}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <strong className="font-medium">{words(m.vendor)}</strong>
-        <CopyText text={m.path} />
+        <CopyText text={m.path} className="max-w-md" />
         <span className="text-muted-foreground">{words(m.job)}</span>
         <State value={m.status} />
         <span className="ml-auto flex gap-2">

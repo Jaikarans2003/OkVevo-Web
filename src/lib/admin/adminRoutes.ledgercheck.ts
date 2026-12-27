@@ -2,10 +2,11 @@
  * Every route under src/app/api/admin, found by reading the folder, so a new one is tested by
  * itself: all of them answer a plain 404 to everyone who is not a signed-in site admin, and a
  * change is also refused with the cookie alone, from another website, and in the development build.
+ * The page itself is not found either without an admin's cookie.
  * Mocked sign-in; local Supabase. Run: npx tsx src/lib/admin/adminRoutes.ledgercheck.ts
  */
 import assert from 'node:assert/strict'
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 
 process.env.OKVEVO_ENV ??= 'local'
@@ -99,8 +100,21 @@ for (const r of routes) {
 }
 assert.equal(await adminCookie(undefined), true)
 
-// The cookie of the page.
+// The page: without an admin's cookie the address leads to a name no route has, which is a real 404.
 build('production')
+const { proxy, config } = await import('@/proxy')
+const page = async (cookie?: string) => {
+  const res = await proxy(new NextRequest('http://localhost/admin/users', { headers: { host: 'localhost', ...(cookie ? { cookie: `${ADMIN_COOKIE}=${cookie}` } : {}) } }))
+  return res.headers.get('x-middleware-next') === '1' ? 'open' : new URL(res.headers.get('x-middleware-rewrite')!).pathname
+}
+for (const who of [undefined, 'rubbish', 'user', 'unverified', 'lookalike', 'none']) assert.equal(await page(who), '/no-such-page', `the page: ${who}`)
+assert.ok(!existsSync('src/app/no-such-page') && config.matcher.includes('/admin') && config.matcher.includes('/admin/:path*'))
+assert.equal(await page('boss'), 'open')
+revoked.add('boss')
+assert.equal(await page('boss'), '/no-such-page', 'the page: a sign-in that was ended')
+revoked.clear()
+
+// The cookie of the page.
 assert.deepEqual(await Promise.all([undefined, '', 'rubbish', 'user', 'unverified', 'boss'].map((c) => adminCookie(c))), [false, false, false, false, false, true])
 revoked.add('boss')
 assert.deepEqual([await adminCookie('boss', true), await adminCookie('boss')], [false, true], 'asked whether the sign-in still stands')

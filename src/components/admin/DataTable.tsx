@@ -51,6 +51,8 @@ export function DataTable({ name, fixed = {}, hide = [], onRow, expand, action, 
   const cols = data?.columns.filter((c) => !hide.includes(c.key)) ?? []
   const label = (k: string) => data?.columns.find((c) => c.key === k)?.label ?? words(k)
   const span = cols.length + (expand ? 1 : 0) + (action ? 1 : 0)
+  // The name stays in view when a wide table is moved sideways.
+  const first = small ? '' : 'sticky left-0 bg-card'
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE))
 
   return (
@@ -90,11 +92,11 @@ export function DataTable({ name, fixed = {}, hide = [], onRow, expand, action, 
           <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
             <TableRow className="hover:bg-transparent">
               {expand ? <TableHead className="w-8 px-2"><span className="sr-only">Open</span></TableHead> : null}
-              {cols.map((c) => {
+              {cols.map((c, i) => {
                 const on = sort?.key === c.key
                 const text = <>{c.label}{on ? (sort.dir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" aria-hidden /> : <ArrowDown className="h-3.5 w-3.5" aria-hidden />) : null}</>
                 return (
-                  <TableHead key={c.key} aria-sort={on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined} className={cn('h-10 whitespace-nowrap px-3', isNumber(c.type) && 'text-right')}>
+                  <TableHead key={c.key} aria-sort={on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined} className={cn('h-10 whitespace-nowrap px-3', isNumber(c.type) && 'text-right', i === 0 && first)}>
                     <span className="inline-flex items-center gap-1">
                       {c.sort === false ? text : (
                         <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => { setPage(1); setSort({ key: c.key, dir: on ? (sort.dir === 'desc' ? 'asc' : 'desc') : isNumber(c.type) || c.type === 'date' || c.type === 'day' ? 'desc' : 'asc' }) }}>{text}</button>
@@ -104,7 +106,7 @@ export function DataTable({ name, fixed = {}, hide = [], onRow, expand, action, 
                   </TableHead>
                 )
               })}
-              {action ? <TableHead className="px-3"><span className="sr-only">Action</span></TableHead> : null}
+              {action ? <TableHead className="sticky right-0 bg-card px-3"><span className="sr-only">Action</span></TableHead> : null}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -125,11 +127,11 @@ export function DataTable({ name, fixed = {}, hide = [], onRow, expand, action, 
                     </TableCell>
                   ) : null}
                   {cols.map((c, i) => (
-                    <TableCell key={c.key} className={cn('px-3 py-2 align-middle', isNumber(c.type) && 'text-right tabular-nums', i === 0 && 'font-medium')} style={i === 0 && row.depth ? { paddingLeft: 32 } : undefined}>
+                    <TableCell key={c.key} className={cn('px-3 py-2 align-middle', isNumber(c.type) && 'text-right tabular-nums', i === 0 && 'font-medium', i === 0 && first)} style={i === 0 && row.depth ? { paddingLeft: 32 } : undefined}>
                       <Cell type={c.type} name={c.key} value={row[c.key]} />
                     </TableCell>
                   ))}
-                  {action ? <TableCell className="px-3 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>{action(row)}</TableCell> : null}
+                  {action ? <TableCell className="sticky right-0 bg-card px-3 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>{action(row)}</TableCell> : null}
                 </TableRow>
                 {expand && open.has(row.id) ? <TableRow className="hover:bg-transparent"><TableCell colSpan={span} className="bg-muted/40 p-3 pl-12">{expand(row)}</TableCell></TableRow> : null}
               </Fragment>

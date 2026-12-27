@@ -22,7 +22,7 @@ export const usd = (v: unknown) => (v == null ? '–' : `$${Number(Number(v).toP
 export const money = (v: unknown) =>
   Array.isArray(v) && v.length ? (v as { currency: string; minor: number }[]).map((m) => (m.minor / 100).toLocaleString('en-US', { style: 'currency', currency: m.currency })).join(' + ') : '–'
 export const words = (v: unknown) => {
-  const s = String(v ?? '').replaceAll(/[_-]/g, ' ')
+  const s = String(v ?? '').replaceAll(/([a-z])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`).replaceAll(/[_-]/g, ' ')
   return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
@@ -50,10 +50,10 @@ export function ExampleText({ x }: { x: Example }) {
 }
 export const lineName = (l: Pick<AdminLine, 'meter' | 'when'>, per?: number) => [unit(l.meter, per), settingsText(l.when)].filter(Boolean).join(' · ')
 
-export function CopyText({ text }: { text: string }) {
+export function CopyText({ text, className }: { text: string; className?: string }) {
   const [done, setDone] = useState(false)
   return (
-    <span className="inline-flex max-w-[260px] items-center gap-1">
+    <span className={cn('inline-flex max-w-[260px] items-center gap-1', className)}>
       <span className="truncate" title={text}>{text}</span>
       <button
         type="button" aria-label={`Copy ${text}`} className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -92,7 +92,7 @@ export function Cell({ type, name, value }: { type: ColType; name: string; value
   switch (type) {
     case 'number': return int(value)
     case 'usd': return usd(value)
-    case 'money': return money(value)
+    case 'money': return <span className="whitespace-nowrap">{money(value)}</span>
     case 'date': return <span className="whitespace-nowrap">{time(value)}</span>
     case 'day': return <span className="whitespace-nowrap">{day(value)}</span>
     case 'copy': return <CopyText text={String(value)} />
