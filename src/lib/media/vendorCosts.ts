@@ -107,10 +107,9 @@ export async function checkVendorCosts(o: { path?: string; budgetMs?: number } =
           if (vendor.estimates.pauseMs) await new Promise((r) => setTimeout(r, pauses.ms ?? vendor.estimates.pauseMs))
         }
         for (const { model, asks } of batch) {
-          // `upTo` is worked out from the base price and a page we read once: not an answer for these settings.
           const answers = asks.flatMap((a) => {
             const c = costs[flat.indexOf(a)]
-            return c && !c.upTo ? [{ ...a, cost: c }] : []
+            return c ? [{ ...a, cost: c }] : []
           })
           for (const a of answers) await saveLine(a, out)
           await saveModel(model, answers.length ? null : ((await vendor.basePrice?.(model.vendorModelId)) ?? null), base.get(key(model)) ?? null, answers.length > 0)

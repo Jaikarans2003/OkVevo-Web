@@ -6,8 +6,6 @@
  */
 import Ajv from 'ajv'
 
-import { sql } from '@/lib/db/client'
-
 import type { FieldProblem } from './errors'
 
 const urls = { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1 }
@@ -149,28 +147,4 @@ export function nearestModels(query: string, models: Array<{ id: string; display
     .sort((a, b) => a.d - b.d || a.id.localeCompare(b.id))
     .slice(0, n)
     .map((m) => m.id)
-}
-
-/** Active model by id, a route's vendor id, or display name; else the nearest 5. */
-export async function findModel(query: string): Promise<{ id: string } | { nearest: string[] }> {
-  const q = query.trim()
-  const [hit] = await sql<{ id: string }[]>`
-    select m.id from public.media_models m
-     where m.status = 'active' and m.type in ('image', 'video')
-       and (
-         m.id = ${q}
-         or lower(m.display_name) = lower(${q})
-         or exists (
-           select 1 from public.media_model_routes r
-            where r.model_id = m.id and r.available and r.vendor_model_id = ${q}
-         )
-       )
-     order by (m.id = ${q}) desc, m.id
-     limit 1
-  `
-  if (hit) return { id: hit.id }
-  const models = await sql<{ id: string; display_name: string }[]>`
-    select id, display_name from public.media_models where status = 'active' and type in ('image', 'video')
-  `
-  return { nearest: nearestModels(q, models) }
 }

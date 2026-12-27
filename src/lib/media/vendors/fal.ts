@@ -7,45 +7,18 @@ import {
   submitFalQueue,
 } from '@/lib/fal/client'
 import { falOutcome } from '@/lib/fal/jobMachine'
-import { adjustedUsd, FAL_PAGES, pageRatio, quantity, QuantityError } from '@/lib/fal/quantity'
 import { applyFalSafetyOff } from '@/lib/fal/safety'
 import { verifyFalWebhook } from '@/lib/fal/verifyWebhook'
 
 import { errorJson, vendorError } from '../errors'
-import { TOKEN_SPECS, tokenHoldUsd } from '../tokenHold'
 
-import type { MediaVendor, VendorCost } from './index'
+import type { MediaVendor } from './index'
 
 const FAL_FILE_ERRORS = /^(image_load_error|file_download_error|file_too_large|unsupported_\w+_format)$/
 /** pydantic `ctx` keys that carry a limit: `expected`, `ge`, `le`, `max_duration`, `max_width`, ... */
 const FAL_LIMIT_KEYS = /^(expected|ge|gt|le|lt|min_\w+|max_\w+)$/
-/** The quote's whole unit-price wait; the app gives up on a quote after 20 s. */
+/** The whole wait for a unit price. */
 const UNIT_PRICE_BUDGET_MS = 4_000
-
-/**
- * For endpoints fal can't estimate yet: live unit price × billed quantity × the page rate for
- * these settings. Null unless the page was checked, every quantity is in the request and no
- * video is attached (no page says how attached seconds are billed).
- */
-async function unitPriced(model: string, args: Record<string, unknown>): Promise<VendorCost | null> {
-  const page = FAL_PAGES[model]
-  if (!page || pageRatio(page, args) == null) return null
-  if (Object.entries(args).some(([k, v]) => /video_urls?$/i.test(k) && v != null && v !== '' && !(Array.isArray(v) && v.length === 0))) {
-    return null
-  }
-  const pricing = await getEndpointPricing(model, { budgetMs: UNIT_PRICE_BUDGET_MS })
-  if (!pricing) return null
-  const priced = page.oneImage && !('num_images' in args) ? { ...args, num_images: 1 } : args
-  let qty: number
-  try {
-    qty = quantity({ unit: pricing.unit, endpoint: model, args: priced, strict: true })
-  } catch (err) {
-    if (err instanceof QuantityError) return null
-    throw err
-  }
-  const usd = adjustedUsd({ endpoint: model, args: priced, unitPrice: pricing.unitPrice, qty })
-  return usd > 0 ? { costUsd: usd, listUsd: usd, percentDiscount: 0, upTo: true } : null
-}
 
 /** Why fal failed a job, without the echoed `input`: the user's own words must not read as a refusal reason. */
 function failureReason(body: unknown, error?: string): Record<string, unknown> {
@@ -67,20 +40,10 @@ export const fal: MediaVendor = {
   },
   resendSafe: false,
   quoteIsFinal: false,
-  billsSourceClip: false,
   falQueue: true,
   settleKey: 'vendorRequest',
 
-  async estimateCost(items) {
-    const exact = await estimateFalItems(items.map((i) => ({ endpoint: i.model, input: i.args })))
-    return Promise.all(exact.map((e, i) => (e === 'not_supported' ? unitPriced(items[i]!.model, items[i]!.args) : e)))
-  },
-
-  holdUsd: tokenHoldUsd,
-
-  chargesUpTo(model) {
-    return model in TOKEN_SPECS
-  },
+  estimateCost: (items) => estimateFalItems(items.map((i) => ({ endpoint: i.model, input: i.args }))),
 
   prepareArgs: applyFalSafetyOff,
 

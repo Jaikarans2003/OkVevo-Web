@@ -499,6 +499,7 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
     ['a space in front', ' https://example.com/clip.mp4'],
     ['no protocol', '//example.com/clip.mp4'],
     ['no address', 'https://'],
+    ['a file inside the request', 'data:video/mp4;base64,AAAA'],
     ['a vendor link without https', 'http://v3b.fal.media/clip.mp4'],
     ['a vendor link we never recorded', 'https://v3b.fal.media/clip.mp4'],
     ['another bucket', 'https://storage.googleapis.com/other-bucket/media-outputs/r/0.mp4'],

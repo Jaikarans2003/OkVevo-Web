@@ -6,6 +6,9 @@ import assert from 'node:assert/strict'
 
 import { parseFalItemEstimate } from './client'
 import { parseFalQueuePath } from './queuePath'
+import { vendors } from '@/lib/media/vendors'
+
+process.env.FAL_KEY ??= 'selfcheck-key'
 
 assert.deepEqual(
   parseFalItemEstimate({
@@ -54,5 +57,19 @@ assert.equal(status.endpoint, 'fal-ai/flux-2/klein/9b')
 assert.equal(parseFalQueuePath(['a', 'b', 'requests', 'r']).kind, 'response')
 assert.equal(parseFalQueuePath(['a', 'b', 'requests', 'r', 'cancel']).kind, 'cancel')
 for (const bad of [[], ['a', 'requests'], ['a', 'requests', 'r', 'other']]) assert.throws(() => parseFalQueuePath(bad))
+
+// fal cannot estimate this one, or its estimate fails: no answer, never a guess.
+const ask = () => vendors.fal.estimateCost([{ model: 'x/y', args: { prompt: 'p' } }])
+globalThis.fetch = async () => Response.json({ items: [{ index: 0, status: 'unavailable', error: { type: 'not_supported' }, cost_total: null }] })
+assert.deepEqual(await ask(), [null])
+globalThis.fetch = async () => new Response('down', { status: 503 })
+assert.deepEqual(await ask(), [null])
+// A unit price that never comes stops after its few seconds.
+globalThis.fetch = ((_: unknown, init?: RequestInit) => new Promise((_ok, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)))) as typeof fetch
+const keepAlive = setInterval(() => {}, 1_000) // the timeout alone does not keep the process up
+const t0 = Date.now()
+assert.equal(await vendors.fal.basePrice!('x/y'), null)
+assert.ok(Date.now() - t0 < 6_000, 'bounded')
+clearInterval(keepAlive)
 
 console.log('vendorReplies.selfcheck: ok')

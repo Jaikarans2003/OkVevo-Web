@@ -160,7 +160,7 @@ export async function quoteProduct(opts: {
   if (!candidates.length) return refuse(misfits.sort((a, b) => a.fields.length - b.fields.length)[0])
 
   const ordered = orderRoutes(
-    candidates.map((c) => ({ vendor: c.vendor, vendorModelId: c.vendorModelId, priceCredits: c.priceCredits, certainty: 'live' })),
+    candidates.map((c) => ({ vendor: c.vendor, vendorModelId: c.vendorModelId, priceCredits: c.priceCredits })),
     { runId: opts.runId, modelId: product.id }
   ).map((o) => candidates.find((c) => c.vendor === o.vendor && c.vendorModelId === o.vendorModelId)!)
   const chosen = ordered[0]

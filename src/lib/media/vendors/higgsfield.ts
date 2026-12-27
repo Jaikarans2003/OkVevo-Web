@@ -16,7 +16,6 @@ export const higgsfield: MediaVendor = {
   estimates: { perCall: 1, pauseMs: 0 },
   resendSafe: true,
   quoteIsFinal: true,
-  billsSourceClip: true,
   falQueue: false,
   settleKey: 'hold',
 
@@ -29,8 +28,6 @@ export const higgsfield: MediaVendor = {
     return out
   },
 
-  holdUsd: () => null,
-  chargesUpTo: () => false,
   prepareArgs: (_model, args) => args,
   submit: submitHiggsfield,
 

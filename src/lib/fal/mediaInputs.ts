@@ -1,35 +1,4 @@
-/**
- * Media references and finished files. Pure; database and storage IO lives in mediaResolve.ts.
- * Two reference forms are ours: drama-upload://<uuid> (a measured upload) and a prior output's
- * https://*.fal.media/... link recorded in fal_media_index.
- */
-
-export type MediaRef = { kind: 'upload'; id: string } | { kind: 'fal'; url: string };
-
-/** Returns the ref, or an error string. */
-export function classifyMediaValue(value: unknown): MediaRef | string {
-  if (typeof value !== 'string' || !value) return 'media reference must be a string';
-  if (value.startsWith('drama-upload://')) {
-    const id = value.slice('drama-upload://'.length);
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
-      return 'invalid drama-upload reference';
-    }
-    return { kind: 'upload', id };
-  }
-  if (value.startsWith('data:')) {
-    return 'inline media is not accepted — upload the file first (POST /api/fal/uploads)';
-  }
-  if (/^https:\/\//i.test(value)) {
-    try {
-      const host = new URL(value).hostname.toLowerCase();
-      if (host === 'fal.media' || host.endsWith('.fal.media')) return { kind: 'fal', url: value };
-    } catch {
-      /* fall through */
-    }
-    return 'only Fal media URLs (fal.media) or drama-upload:// references are accepted — never a user-supplied URL';
-  }
-  return 'unsupported media reference — use drama-upload:// or a Fal output URL';
-}
+/** Finished files in a vendor's answer. Pure; database and storage IO lives in mediaResolve.ts. */
 
 /** sha256 of a Fal media URL = falMediaIndex doc id (settle writes, submits read). */
 export type FalMediaIndexEntry = {

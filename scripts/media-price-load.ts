@@ -81,8 +81,6 @@ async function write(file: LoadFile, all: Loaded[], full: boolean) {
     for (const id of new Set(all.map((l) => l.e.product))) {
       const p = file.products[id]!
       const modes = [...new Set(all.filter((l) => l.e.product === id).flatMap((l) => modesOf(p.type, l.model)))]
-      const [old] = await tx`select 1 from public.media_model_routes where model_id = ${id}`
-      if (old) throw new Error(`${id} is a model of the old hourly list; choose another product id`)
       await tx`
         insert into public.media_models (id, display_name, description, type, kind, modes, status, hidden_reason)
         values (${id}, ${p.name}, ${p.description}, ${p.type}, 'model', ${modes}, 'hidden', 'price_table')

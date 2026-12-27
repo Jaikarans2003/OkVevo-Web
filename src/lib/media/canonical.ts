@@ -1,6 +1,6 @@
 /**
- * OkVevo request → one route's vendor body, read from the route's stored vendor
- * schema (`vendor_input_schema.json_schema`; addendum 3 B/C). Values are converted to
+ * OkVevo request → one route's vendor body, read from the vendor model's own
+ * schema (addendum 3 B/C). Values are converted to
  * the vendor's own type and spelling; anything that cannot be translated is a field
  * problem in OkVevo names, never dropped. The finished body is checked with ajv
  * (including if/then) before any price or hold.
@@ -402,7 +402,7 @@ export function sampleRequest(schema: RouteSchema, type: 'image' | 'video', path
   return base
 }
 
-/** The request a route's list price is for: its default settings and default length. */
+/** Tests only: a model's request with nothing chosen, its default settings and length. */
 export function listedRequest(schema: RouteSchema, type: 'image' | 'video', path?: string) {
   return mapCanonicalArgs(sampleRequest(schema, type, path), schema, { type })
 }
@@ -435,7 +435,7 @@ function settingValues(json: Json): Array<[string, unknown]> {
 }
 
 /**
- * Hourly catalog check: the bare request and every allowed value of every setting must
+ * Tests only: the bare request and every allowed value of every setting must
  * translate and pass the vendor schema. Linked rules (needs_other) are questions, not failures.
  */
 export function checkEverySetting(schema: RouteSchema, type: 'image' | 'video'): string[] {

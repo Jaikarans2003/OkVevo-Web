@@ -1,40 +1,13 @@
 /**
- * Media references and finished files: only drama-upload:// and fal.media URLs classify.
- * Limits per model live in the price table (priceQuote).
+ * The files of a vendor's answer, as they are kept on record.
  * Run: npx tsx src/lib/fal/mediaInputs.selfcheck.ts
  */
 import assert from 'node:assert/strict';
 
 import {
-  classifyMediaValue,
   falMediaIndexFields,
   payloadMediaEntries,
 } from '@/lib/fal/mediaInputs';
-
-const UUID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-
-// Classification.
-assert.deepEqual(classifyMediaValue(`drama-upload://${UUID}`), { kind: 'upload', id: UUID });
-assert.deepEqual(classifyMediaValue('https://v3b.fal.media/files/x.mp4'), {
-  kind: 'fal',
-  url: 'https://v3b.fal.media/files/x.mp4',
-});
-assert.deepEqual(classifyMediaValue('https://fal.media/files/x.mp4'), {
-  kind: 'fal',
-  url: 'https://fal.media/files/x.mp4',
-});
-for (const bad of [
-  'https://example.com/a.mp4',
-  'http://v3b.fal.media/x.mp4',
-  'data:image/png;base64,AAA',
-  '/tmp/local.png',
-  'drama-upload://not-a-uuid',
-  42,
-  '',
-]) {
-  const r = classifyMediaValue(bad);
-  assert.equal(typeof r, 'string', `expected rejection for ${String(bad)}`);
-}
 
 // Payload → falMediaIndex entries.
 const v = payloadMediaEntries(

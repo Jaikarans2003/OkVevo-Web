@@ -44,12 +44,9 @@ const fake: MediaVendor = {
   estimates: { perCall: 1, pauseMs: 0 },
   resendSafe: true,
   quoteIsFinal: true,
-  billsSourceClip: false,
   falQueue: false,
   settleKey: 'hold',
   estimateCost: async (items) => items.map(() => ({ costUsd: 0.5, listUsd: 0.5, percentDiscount: 0 })),
-  holdUsd: () => null,
-  chargesUpTo: () => false,
   prepareArgs: (_model, args) => args,
   async submit(model, _args, attemptKey) {
     submitted.push(`${model}:${attemptKey}`)

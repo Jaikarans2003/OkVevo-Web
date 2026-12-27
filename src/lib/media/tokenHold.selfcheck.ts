@@ -4,7 +4,27 @@
  */
 import assert from 'node:assert/strict'
 
-import { capTokenArgs, TOKEN_SPECS, tokenHoldUsd } from './tokenHold'
+import { capTokenArgs, TOKEN_SPECS, tokenAmounts } from './tokenHold'
+
+/** Fal's dollars per million tokens, December 2026. Our own prices are in the price table. */
+const nano = [1.764, 1.764, 8.823, 35.294], gptImage = [5, 8, 10, 30]
+const RATES: Record<string, number[]> = {
+  'google/gemini-omni-flash/reference-to-video': [1.875, 1.875, 21.875, 21.875],
+  'openai/gpt-image-2': gptImage,
+  'openai/gpt-image-2.5/sunburst/edit': gptImage,
+  'openai/gpt-image-2.6/sunburst/edit': gptImage,
+  'minimax/h3-image/highspeed/edit': [2.3, 3, 0, 7.6],
+  'google/nano-banana-2.1/edit': nano,
+  'google/nano-banana-3/upsample': nano,
+  'google/nano-banana-lite/edit': [0.3125, 0.3125, 1.875, 37.5],
+  'microsoft/mai-image-2.7/flash/edit': [1.75, 2.5, 0, 10],
+}
+function tokenHoldUsd(endpoint: string, args: Record<string, unknown>): number | null {
+  const t = tokenAmounts(endpoint, args)
+  if (!t) return null
+  const [textIn, imageIn, textOut, imageOut] = RATES[endpoint]!
+  return (t.input_text_token! * textIn! + t.input_image_token! * imageIn! + t.output_text_token! * textOut! + t.output_image_token! * imageOut!) / 1e6
+}
 
 const img = 'https://x/a.png'
 
@@ -39,12 +59,10 @@ assert.ok(h(gpt, { prompt: 'x', quality: 'max' }) > h(gpt, { prompt: 'x', qualit
 assert.ok(h('google/nano-banana-3/upsample', { image_urls: [img], resolution: '8K' }) > h('google/nano-banana-3/upsample', { image_urls: [img] }), 'resolution')
 assert.equal(h(gpt, { prompt: 'x', quality: 'bogus' }), h(gpt, { prompt: 'x', quality: 'max' }), 'unknown enum → worst case')
 
-// Rounded up to $0.0001 like Fal; every spec prices its reference job (catalog sync) above 0.
 for (const endpoint of Object.keys(TOKEN_SPECS)) {
-  const hold = h(endpoint, { prompt: 'a red square', num_images: 1, image_size: 'square_hd', duration: 5 })
-  assert.ok(hold > 0 && Math.abs(hold * 10_000 - Math.round(hold * 10_000)) < 1e-6, `${endpoint} ${hold}`)
+  assert.ok(h(endpoint, { prompt: 'a red square', num_images: 1, image_size: 'square_hd', duration: 5 }) > 0, endpoint)
 }
-assert.equal(tokenHoldUsd('fal-ai/flux/dev', { prompt: 'x' }), null, 'non-token routes keep the live estimate')
+assert.equal(tokenHoldUsd('fal-ai/flux/dev', { prompt: 'x' }), null, 'not billed by the token')
 
 assert.equal(capTokenArgs('google/nano-banana-2.1/edit', { limit_generations: false }).limit_generations, true)
 assert.deepEqual(capTokenArgs('fal-ai/flux/dev', { prompt: 'x' }), { prompt: 'x' })

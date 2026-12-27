@@ -11,9 +11,9 @@ file, one charge, clean ledger) without touching shared code.
 `src/lib/media/vendors/<name>.ts` exports a `MediaVendor` (see `index.ts`):
 
 - `submit`, `getResult`, `cancel`, `cancelAndConfirm`, `readWebhook`, `readError`,
-  `estimateCost`, `holdUsd`, `chargesUpTo`, `prepareArgs`;
+  `estimateCost`, `prepareArgs`;
 - the flags `resendSafe` (a resend can't charge twice at the vendor),
-  `quoteIsFinal`, `billsSourceClip`, `falQueue`, `settleKey`.
+  `quoteIsFinal`, `falQueue`, `settleKey`.
 
 Every vendor URL, header, error text and webhook signature lives in this file
 only. CI (`scripts/check-vendor-names.mjs`) fails on `if (vendor === '<name>')`
@@ -30,18 +30,10 @@ so far; replace `<name>`, and update the lists below when you add one.
 ```sql
 alter table public.media_vendor_models drop constraint media_vendor_models_vendor_check,
   add constraint media_vendor_models_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
-alter table public.media_model_routes drop constraint media_model_routes_vendor_check,
-  add constraint media_model_routes_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
 alter table public.media_jobs drop constraint media_jobs_vendor_check,
   add constraint media_jobs_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
 alter table public.media_job_attempts drop constraint media_job_attempts_vendor_check,
   add constraint media_job_attempts_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
-alter table public.media_vendor_cost_history drop constraint media_vendor_cost_history_vendor_check,
-  add constraint media_vendor_cost_history_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
-alter table public.media_vendor_cost_overrides drop constraint media_vendor_cost_overrides_vendor_check,
-  add constraint media_vendor_cost_overrides_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
-alter table public.media_price_promotions drop constraint media_price_promotions_applies_vendor_check,
-  add constraint media_price_promotions_applies_vendor_check check (applies_vendor in ('fal', 'higgsfield', '<name>'));
 ```
 
 Run `npm run db:types` after it.

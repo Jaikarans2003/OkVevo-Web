@@ -242,7 +242,7 @@ export async function testPrice(o: { id: string; settings: Record<string, unknow
     if (o.live) {
       const same = exampleOf(model, m.type, s, o.settings, SAMPLE_FACTS)
       const [cost] = await vendors[m.vendor as Vendor].estimateCost([{ model: m.vendorModelId, args: sampleBody(model, same.body) }])
-      live = cost && !cost.upTo ? { usd: cost.listUsd, percentOff: cost.percentDiscount, ours: same.costUsd, sampleFiles: JSON.stringify(same.body).includes('https://x/') } : null
+      live = cost ? { usd: cost.listUsd, percentOff: cost.percentDiscount, ours: same.costUsd, sampleFiles: JSON.stringify(same.body).includes('https://x/') } : null
     }
     return { settings: x.settings, usage: x.usage.amounts, costUsd: x.costUsd, credits: x.credits, normal, loss: lossOf(x.costUsd, x.credits, s), live }
   } catch (err) {

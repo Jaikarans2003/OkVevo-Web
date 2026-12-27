@@ -1,16 +1,12 @@
 /**
- * Hold for Fal routes billed per token: vendor rates × the request's worst-case
- * token counts, rounded up to $0.0001 like Fal. Settle stays the normal capture
- * (billed cost × markup, never above the hold). Rates are Fal's public pricing
- * text (sheet column B); caps come from each endpoint's OpenAPI limits and Fal's
- * pricing/estimate quantities (2026-12-21). Unknown vendor maxima are assumptions
- * marked below — a bill above the hold is absorbed and alerted by capture.
+ * The most tokens a request can use on Fal routes billed per token; the price table prices
+ * them. The user pays the real bill, never above the hold. Caps come from each endpoint's
+ * OpenAPI limits and Fal's pricing/estimate quantities (2026-12-21). Unknown vendor maxima are
+ * assumptions marked below — a bill above the hold is absorbed and alerted by capture.
  */
 type Args = Record<string, unknown>
 
 type TokenSpec = {
-  /** USD per 1M tokens. */
-  rates: { textIn: number; imageIn: number; textOut: number; imageOut: number }
   /** Worst-case tokens per input image. */
   imageIn: number
   /** Extra input tokens (template, prompt enhancement, video/pdf, web search), billed at textIn. */
@@ -51,7 +47,6 @@ function inputImages(a: Args): number {
 const GPT_QUALITY_TOKENS: Record<string, number> = { low: 824, medium: 1449, high: 1756, xhigh: 3122, max: 7024, auto: 7024 }
 
 const gptImage: TokenSpec = {
-  rates: { textIn: 5, imageIn: 8, textOut: 10, imageOut: 30 },
   // ponytail: Fal's estimate cannot size input images; 8k ≥ OpenAI high-fidelity input (~6.2k + tiles).
   imageIn: 8_000,
   extraIn: () => TEMPLATE_TOKENS,
@@ -67,14 +62,12 @@ const gptImage: TokenSpec = {
   textOut: () => 4_096,
 }
 
-const NANO_RATES = { textIn: 1.764, imageIn: 1.764, textOut: 8.823, imageOut: 35.294 }
 /** Fal's exact output_image_tokens per resolution; 8K assumed 4× the 4K pixels. */
 const NANO_RES_TOKENS: Record<string, number> = { '1k': 1120, '2k': 1680, '4k': 3780, '8k': 15_120 }
 /** Thinking per output: ~6× Fal's approximate quantity (high ≈ 1280). */
 const NANO_THINKING_TOKENS: Record<string, number> = { none: 1_024, minimal: 1_024, medium: 4_096, high: 8_192 }
 
-const nanoBananaEdit = (rates: TokenSpec['rates'], fixedRes: string | null, defaultThinking: string): TokenSpec => ({
-  rates,
+const nanoBananaEdit = (fixedRes: string | null, defaultThinking: string): TokenSpec => ({
   imageIn: 1120,
   extraIn: (a) =>
     TEMPLATE_TOKENS +
@@ -102,7 +95,6 @@ function maiPixels(a: Args): number {
 
 export const TOKEN_SPECS: Record<string, TokenSpec> = {
   'google/gemini-omni-flash/reference-to-video': {
-    rates: { textIn: 1.875, imageIn: 1.875, textOut: 21.875, imageOut: 21.875 },
     imageIn: 1120,
     extraIn: () => TEMPLATE_TOKENS,
     outputs: () => 1,
@@ -118,7 +110,6 @@ export const TOKEN_SPECS: Record<string, TokenSpec> = {
   'openai/gpt-image-2.5/sunburst/edit': gptImage,
   'openai/gpt-image-2.6/sunburst/edit': gptImage,
   'minimax/h3-image/highspeed/edit': {
-    rates: { textIn: 2.3, imageIn: 3, textOut: 0, imageOut: 7.6 },
     // ponytail: inputs up to 8192² are assumed downscaled to ≤ 4 MP before tokenizing.
     imageIn: Math.ceil((4 * MP) / 256),
     // Prompt enhancement is billed as input text.
@@ -126,22 +117,16 @@ export const TOKEN_SPECS: Record<string, TokenSpec> = {
     imageOut: (a) => Math.ceil(h3Pixels(a) / 256),
     textOut: () => 0,
   },
-  'google/nano-banana-2.1/edit': nanoBananaEdit(NANO_RATES, null, 'medium'),
+  'google/nano-banana-2.1/edit': nanoBananaEdit(null, 'medium'),
   'google/nano-banana-3/upsample': {
-    rates: NANO_RATES,
     imageIn: 1120,
     extraIn: () => TEMPLATE_TOKENS,
     outputs: (a) => Math.max(1, inputImages(a)),
     imageOut: (a) => NANO_RES_TOKENS[str(a.resolution) || '2k'] ?? NANO_RES_TOKENS['8k'],
     textOut: () => 1_024,
   },
-  'google/nano-banana-lite/edit': nanoBananaEdit(
-    { textIn: 0.3125, imageIn: 0.3125, textOut: 1.875, imageOut: 37.5 },
-    '1k',
-    'none'
-  ),
+  'google/nano-banana-lite/edit': nanoBananaEdit('1k', 'none'),
   'microsoft/mai-image-2.7/flash/edit': {
-    rates: { textIn: 1.75, imageIn: 2.5, textOut: 0, imageOut: 10 },
     imageIn: (4 * MP) / 1024,
     extraIn: () => TEMPLATE_TOKENS,
     outputs: () => 1,
@@ -181,14 +166,4 @@ export function tokenAmounts(endpoint: string, args: Args, images = inputImages(
     input_token: input_text_token + input_image_token,
     output_token: output_text_token + output_image_token,
   }
-}
-
-/** Worst-case USD for one request on a per-token Fal route; null when the route is not token-billed. */
-export function tokenHoldUsd(endpoint: string, args: Args): number | null {
-  const t = tokenAmounts(endpoint, args)
-  if (!t) return null
-  const r = TOKEN_SPECS[endpoint]!.rates
-  const micros =
-    t.input_text_token! * r.textIn + t.input_image_token! * r.imageIn + t.output_image_token! * r.imageOut + t.output_text_token! * r.textOut
-  return Math.ceil(micros / 100) / 10_000
 }

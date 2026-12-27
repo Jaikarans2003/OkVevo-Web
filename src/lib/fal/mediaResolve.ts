@@ -45,12 +45,6 @@ async function resolveUpload(id: string, uid: string): Promise<string> {
   return url;
 }
 
-/** True when the URL is a recorded output of this gateway (written at settle). */
-export async function isGatewayOutput(url: string): Promise<boolean> {
-  const rows = await sql`select 1 from fal_media_index where id = ${falIndexId(url)}`;
-  return rows.length > 0;
-}
-
 const UPLOAD_REF = /^drama-upload:\/\/([0-9a-f-]{36})$/;
 
 /** Every drama-upload:// ref in a vendor body → owner-checked signed GET URL. */

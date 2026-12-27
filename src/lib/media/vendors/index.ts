@@ -28,8 +28,7 @@ export type VendorSubmitFail = {
   body?: unknown
 }
 
-/** `upTo`: priced from the live unit price, not an exact estimate; the real bill is charged, never above it. */
-export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number; upTo?: true }
+export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number }
 
 export type VendorResult = {
   state: 'success' | 'failed' | 'pending'
@@ -62,18 +61,12 @@ export type MediaVendor = {
   resendSafe: boolean
   /** The live quote is the final charge. False: the real bill arrives later. */
   quoteIsFinal: boolean
-  /** Output length follows an uploaded source clip on routes without `duration`. */
-  billsSourceClip: boolean
   /** Status/response URLs speak fal's queue protocol: proxied as-is to the desktop and polled by fal-drift. */
   falQueue: boolean
   /** Settlement key: the gateway hold id, or the vendor request id (an alias of the hold). */
   settleKey: 'hold' | 'vendorRequest'
   /** One public-price estimate per item, in order; null = vendor gave no price. */
   estimateCost(items: Array<{ model: string; args: Record<string, unknown> }>): Promise<Array<VendorCost | null>>
-  /** Worst-case hold for routes billed after the run (per token); null = use the estimate. */
-  holdUsd(model: string, args: Record<string, unknown>): number | null
-  /** The charge shown before the run is an upper bound. */
-  chargesUpTo(model: string): boolean
   /** Vendor-specific request fixes applied before planning attempts. */
   prepareArgs(model: string, args: Record<string, unknown>): Record<string, unknown>
   /** `attemptKey` (run_id:attempt_n) rides on the webhook URL and is the vendor idempotency key where supported. */

@@ -7,11 +7,38 @@ import { createHash } from 'node:crypto'
 import { sql } from '@/lib/db/client'
 
 import { modelSettings } from './canonical'
-import type { MediaCatalogModel, MediaSale } from './catalogApi'
 import { priceJob, type PriceLine, type Settings } from './priceJob'
 import { nearestModels } from './request'
 import type { Measure } from './usage'
 import type { Vendor } from './vendors'
+
+export type MediaSale = {
+  /** OkVevo's lowest price in the previous 30 days (never the vendor's). */
+  was_price_credits: number
+  now_price_credits: number
+  /** Fixed end; null = "Limited time, may end without notice". */
+  ends_at: string | null
+  /** Count down to ends_at only for an OkVevo promotion with show_countdown. */
+  countdown: boolean
+}
+
+export type MediaCatalogModel = {
+  id: string
+  display_name: string
+  description: string
+  type: 'image' | 'video'
+  kind: 'model' | 'workflow'
+  modes: string[]
+  credits: number
+  credits_min: number
+  credits_max: number
+  /** One per route, lowest first: the price and the default settings it is for. */
+  prices: Array<{ credits: number; settings: Record<string, unknown> }>
+  sale: MediaSale | null
+  released_at: string | null
+  /** Workflows only: required inputs + JSON schema of the vendor route. */
+  inputs?: unknown
+}
 
 export type Job = 'text' | 'picture' | 'reference' | 'edit' | 'extend' | 'finish'
 
