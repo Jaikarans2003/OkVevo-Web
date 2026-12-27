@@ -12,8 +12,15 @@ export function useSignedIn(): { user: User | null; ready: boolean } {
   return state
 }
 
+/** The development build may name a pretend admin, so price edits can be tried on a local database. */
+async function signInToken(): Promise<string | undefined> {
+  if (process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_LOCAL_ADMIN_TOKEN) return process.env.NEXT_PUBLIC_LOCAL_ADMIN_TOKEN
+  await auth.authStateReady()
+  return auth.currentUser?.getIdToken()
+}
+
 export async function adminFetch(path: string, body?: unknown): Promise<Response> {
-  const token = await auth.currentUser?.getIdToken()
+  const token = await signInToken()
   const res = await fetch(`/api/admin/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },

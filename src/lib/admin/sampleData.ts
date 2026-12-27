@@ -42,7 +42,8 @@ const clip: FileFacts = { kind: 'video', seconds: 5, width: 1280, height: 720, f
 const picture: FileFacts = { kind: 'image', width: 1024, height: 1024 }
 const ago = (hours: number) => new Date(Date.now() - hours * 3600e3)
 
-export async function makeSampleData(o: { stamp: string; days?: number; video?: MediaPick; image?: MediaPick }) {
+/** `films`: credits sent to the company that then uses a little more than it got. */
+export async function makeSampleData(o: { stamp: string; days?: number; films?: number; video?: MediaPick; image?: MediaPick }) {
   assertLocalDatabaseUrl(process.env.DATABASE_URL)
   const { stamp } = o
   const uid = (p: Person) => `${p}-${stamp}`
@@ -121,7 +122,7 @@ export async function makeSampleData(o: { stamp: string; days?: number; video?: 
     withTx((tx) => transferCredits(tx, { fromSuperOrgId: companies.group.id, toOrgId: companies[to].id, credits, idempotencyKey: `${key}-${stamp}`, actorUserId: uid('asha') })).then((r) => {
       if (!r.ok) throw new Error(r.code)
     })
-  await send('films', 40_000, 'a')
+  await send('films', o.films ?? 40_000, 'a')
   await send('kids', 20_000, 'b')
   await send('kids', 5_000, 'c')
 

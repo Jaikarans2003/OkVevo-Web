@@ -5,6 +5,7 @@ import { Check, Copy } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
+import type { AdminLine, Example } from '@/lib/admin/models'
 import type { ColType } from '@/lib/admin/tables'
 import { cn } from '@/lib/utils'
 
@@ -14,6 +15,8 @@ const TIME = new Intl.DateTimeFormat('en-GB', { timeZone: ZONE, day: 'numeric', 
 export const day = (v: unknown) => (v ? DATE.format(new Date(v as string)) : '–')
 export const time = (v: unknown) => (v ? TIME.format(new Date(v as string)) : '–')
 export const int = (v: unknown) => (v == null ? '–' : Math.round(Number(v)).toLocaleString('en-US'))
+/** A number that may have a fraction, for example credits per picture. */
+export const num = (v: unknown, digits = 6) => (v == null ? '–' : Number(Number(v).toPrecision(digits)).toLocaleString('en-US', { maximumFractionDigits: 8 }))
 /** Dollars with as many digits as they need, never fewer than cents. */
 export const usd = (v: unknown) => (v == null ? '–' : `$${Number(Number(v).toPrecision(6)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`)
 export const money = (v: unknown) =>
@@ -34,6 +37,18 @@ export const unit = (meter: string, per = 1): string => {
 }
 export const settingsText = (s: Record<string, unknown>) =>
   Object.entries(s).map(([k, v]) => (v === true || v === 'yes' ? `with ${k.replaceAll('_', ' ')}` : v === false || v === 'no' ? `no ${k.replaceAll('_', ' ')}` : k === 'duration' ? `${v} s` : /resolution|aspect_ratio/.test(k) ? String(v) : `${k.replaceAll('_', ' ')} ${v}`)).join(' · ')
+
+/** "5 · 720p: 600 credits", and the loss in words when a job costs us more than it brings in. */
+export function ExampleText({ x }: { x: Example }) {
+  return (
+    <span className="block min-w-[150px]">
+      <span className="text-muted-foreground">{x.unit ? 'One unit' : settingsText(x.settings) || 'One job'}: </span>{num(x.credits)} credits
+      {x.credits !== x.normal ? <span className="text-muted-foreground"> instead of {num(x.normal)}</span> : null}
+      {x.loss > 0 ? <strong className={cn('block font-medium', RED)}>You lose {int(x.loss)} credits per job</strong> : null}
+    </span>
+  )
+}
+export const lineName = (l: Pick<AdminLine, 'meter' | 'when'>, per?: number) => [unit(l.meter, per), settingsText(l.when)].filter(Boolean).join(' · ')
 
 export function CopyText({ text }: { text: string }) {
   const [done, setDone] = useState(false)
@@ -56,12 +71,14 @@ export function CopyText({ text }: { text: string }) {
   )
 }
 
+/** Bad news in red that can be read on light and dark. */
+export const RED = 'text-destructive [.dark_&]:text-red-400'
 const BAD = new Set(['failed', 'halted', 'HIGH', 'No price', 'Retired'])
 const QUIET = new Set(['stopped', 'cancelled', 'Off', 'INFO', 'refunded', 'paused', 'completed', 'paid', 'active', 'approved'])
 /** Always a word, never only a colour. */
 export function State({ value }: { value: string }) {
   return (
-    <Badge variant="outline" className={cn('whitespace-nowrap font-normal', BAD.has(value) ? 'border-destructive/50 text-destructive' : QUIET.has(value) ? 'text-muted-foreground' : '')}>
+    <Badge variant="outline" className={cn('whitespace-nowrap font-normal', BAD.has(value) ? cn('border-destructive/50', RED) : QUIET.has(value) ? 'text-muted-foreground' : '')}>
       {value === 'HIGH' || value === 'INFO' ? { HIGH: 'High', INFO: 'Info' }[value] : words(value)}
     </Badge>
   )

@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import type { ListResult } from '@/lib/admin/tables'
+import type { Col, ListResult } from '@/lib/admin/tables'
 import { cn } from '@/lib/utils'
 
 import { adminJson, downloadCsv } from './client'
@@ -26,7 +26,7 @@ export function DataTable({ name, fixed = {}, hide = [], onRow, expand, action, 
   /** Filters that are always on, for example the person of a side panel. */
   fixed?: Record<string, string>
   hide?: string[]
-  onRow?: (row: Row) => void
+  onRow?: (row: Row, cols: Col[]) => void
   expand?: (row: Row) => ReactNode
   action?: (row: Row) => ReactNode
   /** Inside a side panel: no search and filters. */
@@ -112,7 +112,7 @@ export function DataTable({ name, fixed = {}, hide = [], onRow, expand, action, 
             {data?.rows.map((row) => (
               <Fragment key={row.id}>
                 <TableRow
-                  className={cn(onRow && 'cursor-pointer')} {...(onRow ? { tabIndex: 0, onClick: () => onRow(row), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' && e.target === e.currentTarget) onRow(row) } } : {})}
+                  className={cn(onRow && 'cursor-pointer')} {...(onRow ? { tabIndex: 0, onClick: () => onRow(row, data.columns), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' && e.target === e.currentTarget) onRow(row, data.columns) } } : {})}
                 >
                   {expand ? (
                     <TableCell className="px-2 py-1.5">
