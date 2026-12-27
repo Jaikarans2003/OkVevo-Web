@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Razorpay from 'razorpay';
 import { sql } from '@/lib/db/client';
 import { withTx } from '@/lib/db/tx';
 import {
@@ -41,6 +40,7 @@ import {
 } from '@/lib/billing/userSoT';
 import { recordPaymentEvent } from '@/lib/billing/payments';
 import { grantCredits } from '@/lib/gateway/debit';
+import { cancelReplacedPlan } from '@/lib/billing/replacedPlan';
 
 export const runtime = 'nodejs';
 
@@ -107,37 +107,6 @@ async function patchUserBilling(
         }
         await updateBillingByUserId(tx, uid, data);
     });
-}
-
-/**
- * Cancel the replaced sub at cycle end exactly once. Used after the replacement
- * is confirmed (downgrade: subscription.authenticated; upgrade: subscription.activated).
- * Replayed events must not call Razorpay cancel again.
- */
-async function cancelReplacedSubscriptionAtCycleEnd(opts: {
-    oldSubId: string;
-    newSubId: string;
-    billingAccountId: string | null;
-    willCancelAt: Date;
-}): Promise<'cancelled' | 'already'> {
-    const existing = await getRazorpaySubscription(sql, opts.oldSubId);
-    if (existing?.cancelAtCycleEnd) {
-        return 'already';
-    }
-
-    const razorpay = new Razorpay({
-        key_id: RAZORPAY_CONFIG.keyId,
-        key_secret: RAZORPAY_CONFIG.keySecret,
-    });
-    await razorpay.subscriptions.cancel(opts.oldSubId, 1);
-
-    await upsertRazorpaySubscription(sql, opts.oldSubId, opts.billingAccountId, {
-        cancelAtCycleEnd: true,
-        cancelledAt: new Date(),
-        beingReplacedBy: opts.newSubId,
-        willCancelAt: opts.willCancelAt,
-    });
-    return 'cancelled';
 }
 
 /**
@@ -365,20 +334,16 @@ export async function POST(request: NextRequest) {
                         willActivateAt: willCancelAt,
                     });
 
-                    try {
-                        const outcome = await cancelReplacedSubscriptionAtCycleEnd({
-                            oldSubId,
-                            newSubId: subscription.id,
-                            billingAccountId: webhookUser.billingAccountId,
-                            willCancelAt,
-                        });
-                        console.log(
-                            `🔄 Downgrade auth: old ${oldSubId} cycle-end cancel → ${outcome} (replacement ${subscription.id})`
-                        );
-                    } catch (error) {
-                        console.error(`❌ Failed to cancel old subscription ${oldSubId}:`, error);
-                        // Don't fail the webhook — Razorpay retry / activated safety net.
-                    }
+                    const outcome = await cancelReplacedPlan({
+                        oldSubId,
+                        newSubId: subscription.id,
+                        billingAccountId: webhookUser.billingAccountId,
+                        willCancelAt,
+                        moved: false,
+                    });
+                    console.log(
+                        `🔄 Downgrade auth: old ${oldSubId} cycle-end cancel → ${outcome} (replacement ${subscription.id})`
+                    );
                 }
 
                 console.log(`✅ Subscription authenticated (no status write): ${subscription.id}`);
@@ -510,24 +475,21 @@ export async function POST(request: NextRequest) {
                         `🔄 Plan-change activation: replacement ${subscription.id}, old ${oldSubId}`
                     );
 
-                    try {
-                        const outcome = await cancelReplacedSubscriptionAtCycleEnd({
-                            oldSubId,
-                            newSubId: subscription.id,
-                            billingAccountId: webhookUser.billingAccountId,
-                            willCancelAt,
-                        });
-                        await upsertRazorpaySubscription(sql, subscription.id, webhookUser.billingAccountId, {
-                            replacingSubscriptionId: oldSubId,
-                            willActivateAt: willCancelAt,
-                        });
-                        console.log(
-                            `✅ Old subscription ${oldSubId} cycle-end cancel → ${outcome} (${willCancelAt.toISOString()})`
-                        );
-                    } catch (error) {
-                        console.error(`❌ Failed to cancel old subscription ${oldSubId}:`, error);
-                        // Don't fail the webhook - log for manual review
-                    }
+                    // First the link: the daily timer finds the old plan by it when the cancel fails.
+                    await upsertRazorpaySubscription(sql, subscription.id, webhookUser.billingAccountId, {
+                        replacingSubscriptionId: oldSubId,
+                        willActivateAt: willCancelAt,
+                    });
+                    const outcome = await cancelReplacedPlan({
+                        oldSubId,
+                        newSubId: subscription.id,
+                        billingAccountId: webhookUser.billingAccountId,
+                        willCancelAt,
+                        moved: true,
+                    });
+                    console.log(
+                        `✅ Old subscription ${oldSubId} cancel → ${outcome} (${willCancelAt.toISOString()})`
+                    );
                 }
 
                 // Coupon usage (UserSubscription) and affiliate commission tracking

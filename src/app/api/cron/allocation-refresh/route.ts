@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { env } from '@/config/env';
 import { refreshAllocationIfDue } from '@/lib/billing/allocation';
+import { cancelReplacedPlan, listUncancelledReplacedPlans } from '@/lib/billing/replacedPlan';
 import { sql } from '@/lib/db/client';
 import { withTx } from '@/lib/db/tx';
 import { billingRowToData } from '@/lib/db/wallet';
@@ -93,6 +94,13 @@ export async function POST(request: NextRequest) {
                 requestId: `cron_alloc_${user.ownerUserId ?? user.id}_${patch.nextAllocationDate.getTime()}`,
             });
             refreshed++;
+        });
+    }
+
+    // --- plans that were replaced but could not be cancelled at Razorpay ---
+    for (const plan of await listUncancelledReplacedPlans()) {
+        await each(plan.billingAccountId ?? plan.oldSubId, async () => {
+            if ((await cancelReplacedPlan(plan)) === 'failed') throw new Error(`old plan ${plan.oldSubId} not cancelled`);
         });
     }
 
