@@ -35,71 +35,65 @@ export async function POST(request: NextRequest) {
     let expiredCredits = 0;
     let expiredAllocLots = 0;
 
+    // One broken wallet must not keep the others from their credits. The run then answers 500,
+    // so it shows as failed; running it again is always safe.
+    const failed: string[] = [];
+    const each = async (billingAccountId: string, work: () => Promise<void>) => {
+        try {
+            await work();
+        } catch (err) {
+            failed.push(billingAccountId);
+            console.error(`allocation-refresh failed for wallet ${billingAccountId}:`, err);
+        }
+    };
+
     // --- 1-year additional expiry (before allocation SET so balance is current) ---
     const dueWalletIds = await listWalletsWithDueAdditional(sql, now);
     for (const billingAccountId of dueWalletIds) {
-        const result = await withTx((tx) => expireAdditionalForWallet(tx, billingAccountId, now));
-        if (result.expired > 0) {
-            expiredWallets++;
-            expiredCredits += result.expired;
-        }
+        await each(billingAccountId, async () => {
+            const result = await withTx((tx) => expireAdditionalForWallet(tx, billingAccountId, now));
+            if (result.expired > 0) {
+                expiredWallets++;
+                expiredCredits += result.expired;
+            }
+        });
     }
 
     // --- allocation lot expiry (cancelled plan end; per-lot expires_at) ---
     const dueAllocWallets = await listWalletsWithDueAllocationLots(sql, now);
     for (const billingAccountId of dueAllocWallets) {
-        const result = await withTx((tx) =>
-            expireAllocationLotsForWallet(tx, billingAccountId, now)
-        );
-        expiredAllocLots += result.expired;
+        await each(billingAccountId, async () => {
+            const result = await withTx((tx) =>
+                expireAllocationLotsForWallet(tx, billingAccountId, now)
+            );
+            expiredAllocLots += result.expired;
+        });
     }
 
     // ponytail: no Firestore-API page limit on Postgres — one query over the
     // (bounded, paying-user-sized) due set, not a 200-row keyset cursor.
     const rows = await sql`
         select * from billing_accounts
-        where plan_status = 'active' and next_allocation_date <= ${now}
+        where plan_status = 'active' and next_allocation_date <= ${now} and current_period_end > ${now}
     `;
     for (const row of rows) {
         scanned++;
         const user = billingRowToData(row as Record<string, unknown>);
         if (!user) continue;
-        const patch = refreshAllocationIfDue({
-            planStatus: user.planStatus,
-            creditsIncluded: user.creditsIncluded,
-            allocationBalance: user.allocationBalance,
-            nextAllocationDate: user.nextAllocationDate,
-        });
+        const patch = refreshAllocationIfDue(user, now);
         if (!patch) continue;
 
-        const nextAllocationDate = patch.nextAllocationDate;
-        const lotOpts = {
-            razorpaySubscriptionId: user.razorpaySubscriptionId,
-            expiresAt: user.currentPeriodEnd,
-        };
-        // Org wallets (post-upgrade) have null owner_user_id — grant by billing id.
-        if (user.ownerUserId) {
-            await grantCredits({
-                uid: user.ownerUserId,
-                amount: patch.allocationBalance,
-                reason: 'cron.allocation_refresh',
-                bucket: 'allocation',
-                requestId: `cron_alloc_${user.ownerUserId}_${nextAllocationDate.getTime()}`,
-                userPatch: { nextAllocationDate },
-                ...lotOpts,
-            });
-        } else {
+        // Amount, dates and subscription are read again from the locked wallet in grantCredits.
+        await each(user.id, async () => {
             await grantCredits({
                 billingAccountId: user.id,
                 amount: patch.allocationBalance,
                 reason: 'cron.allocation_refresh',
                 bucket: 'allocation',
-                requestId: `cron_alloc_${user.id}_${nextAllocationDate.getTime()}`,
-                userPatch: { nextAllocationDate },
-                ...lotOpts,
+                requestId: `cron_alloc_${user.ownerUserId ?? user.id}_${patch.nextAllocationDate.getTime()}`,
             });
-        }
-        refreshed++;
+            refreshed++;
+        });
     }
 
     return NextResponse.json({
@@ -108,5 +102,6 @@ export async function POST(request: NextRequest) {
         expiredWallets,
         expiredCredits,
         expiredAllocLots,
-    });
+        failed: failed.length,
+    }, { status: failed.length ? 500 : 200 });
 }

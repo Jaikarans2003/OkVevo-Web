@@ -30,12 +30,7 @@ await updateBillingByUserId(sql, uid, {
 
 const pre = await getBillingByUserId(sql, uid)
 assert.ok(pre)
-const refresh = refreshAllocationIfDue({
-  planStatus: pre.planStatus,
-  creditsIncluded: pre.creditsIncluded,
-  allocationBalance: pre.allocationBalance,
-  nextAllocationDate: pre.nextAllocationDate,
-})
+const refresh = refreshAllocationIfDue(pre)
 assert.ok(refresh)
 
 // subscription.charged wins first (no cron re-check on this path)

@@ -24,13 +24,13 @@ export async function expireAllocationLotsForWallet(
   let alloc = billing.allocationBalance
   const stamp = now.getTime().toString(16)
 
-  for (const slice of remaining) {
+  for (const [i, slice] of remaining.entries()) {
     if (!slice.expiresAt || slice.expiresAt.getTime() > now.getTime()) continue
     if (slice.amount <= 0) continue
     const subKey = slice.subscriptionId ?? 'none'
     await insertCreditTransaction(
       tx,
-      `expire_alloc_${billingAccountId}_${subKey}_${stamp}`,
+      `expire_alloc_${billingAccountId}_${subKey}_${stamp}_${i}`,
       billingAccountId,
       {
         user_id: billing.ownerUserId,

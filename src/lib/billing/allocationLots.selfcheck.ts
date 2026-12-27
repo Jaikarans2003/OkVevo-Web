@@ -5,8 +5,8 @@
 import assert from 'node:assert/strict'
 
 import {
+  keptOnRefresh,
   remainingByLot,
-  remainingForSubscription,
   takeFromLots,
   type AllocationLot,
 } from './allocationLots.ts'
@@ -38,8 +38,12 @@ assert.equal(full[1]!.amount, 2000)
 // Spent 500 from oldest → annual 500 left
 const afterSpend = remainingByLot(lots, 2500)
 assert.equal(afterSpend[0]!.amount, 500)
-assert.equal(remainingForSubscription(lots, 2500, 'sub_annual'), 500)
-assert.equal(remainingForSubscription(lots, 2500, 'sub_monthly'), 2000)
+// A refresh keeps the rest of the other subscription, until that one has ended
+const may = new Date('2026-05-15T00:00:00.000Z')
+assert.equal(keptOnRefresh(lots, 2500, 'sub_monthly', may), 500)
+assert.equal(keptOnRefresh(lots, 2500, 'sub_annual', may), 2000)
+assert.equal(keptOnRefresh(lots, 2500, 'sub_monthly', oldExp), 0)
+assert.equal(keptOnRefresh(lots, 2500, null, may), 0)
 
 // Draw 800 → takes all 500 annual + 300 monthly
 const take = takeFromLots(afterSpend, 800)

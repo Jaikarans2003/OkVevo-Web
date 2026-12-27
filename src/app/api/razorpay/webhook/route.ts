@@ -17,7 +17,7 @@ import {
     parseBillingCurrency,
     type BillingCurrency,
 } from '@/config/razorpay';
-import { initialAllocationGrant, refreshAllocationIfDue } from '@/lib/billing/allocation';
+import { addMonthsClamped, nextAllocationAfter, refreshAllocationIfDue } from '@/lib/billing/allocation';
 import {
     allocationCreditDelta,
     creditsIncludedForCharge,
@@ -451,8 +451,14 @@ export async function POST(request: NextRequest) {
                     const currentStart = subscription.current_start
                         ? new Date(subscription.current_start * 1000)
                         : new Date();
-                    const initial = initialAllocationGrant(planMeta.creditsIncluded, currentStart);
                     const periodEnd = unixToDate(subscription.current_end);
+                    const nextAllocationDate = periodEnd
+                        ? nextAllocationAfter(
+                              new Date(Math.max(Date.now(), currentStart.getTime())),
+                              periodEnd,
+                              planMeta.billingCycle
+                          )
+                        : addMonthsClamped(currentStart, 1);
                     const addFullGrant =
                         activatedDecision.reason === 'replacement' &&
                         !hasScheduledPlanChange(webhookUser.data.hasScheduledChanges);
@@ -482,7 +488,7 @@ export async function POST(request: NextRequest) {
                             scheduledChangeAt: null,
                             scheduledPlanId: null,
                             scheduledPlanType: null,
-                            nextAllocationDate: initial.nextAllocationDate,
+                            nextAllocationDate,
                             ...(periodEnd && { currentPeriodEnd: periodEnd }),
                             ...(instrument && { paymentMethod: instrument }),
                         },
@@ -592,8 +598,9 @@ export async function POST(request: NextRequest) {
                         planMeta?.creditsIncluded,
                         userData.creditsIncluded
                     ),
-                    allocationBalance: userData.allocationBalance as number | undefined,
                     nextAllocationDate: userData.nextAllocationDate as Date | null | undefined,
+                    currentPeriodEnd: periodEnd ?? (userData.currentPeriodEnd as Date | null | undefined),
+                    billingCycle: planMeta?.billingCycle ?? (userData.billingCycle as string | null | undefined),
                 });
                 if (refreshPatch) {
                     await grantCredits({
@@ -602,6 +609,7 @@ export async function POST(request: NextRequest) {
                         amount: refreshPatch.allocationBalance,
                         reason: 'subscription.charged',
                         bucket: 'allocation',
+                        ifDue: true,
                         requestId: `sub_charged_${subscription.id}_${cycleNumber}`,
                         razorpaySubscriptionId: subscription.id,
                         expiresAt: periodEnd ?? null,

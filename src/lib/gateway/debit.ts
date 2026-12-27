@@ -26,7 +26,7 @@ import { canTransition } from '@/lib/fal/jobMachine';
 import { refreshAllocationIfDue } from '@/lib/billing/allocation';
 import {
   loadAllocationLots,
-  remainingForSubscription,
+  keptOnRefresh,
   remainingByLot,
   takeFromLots,
 } from '@/lib/billing/allocationLots';
@@ -1253,6 +1253,8 @@ export async function grantCredits(opts: {
   razorpaySubscriptionId?: string | null;
   /** Allocation lot expiry (= subscription current_period_end). */
   expiresAt?: Date | null;
+  /** Grant only when a new month is due on the locked wallet, so a month told twice is given once. */
+  ifDue?: boolean;
   /** Written in this transaction only when the wallet belongs to an org. */
   planAudit?: { action: string; metadata?: Record<string, unknown> };
 }): Promise<{ allocationBalance: number; topUpBalance: number; requestId: string }> {
@@ -1295,17 +1297,18 @@ export async function grantCredits(opts: {
     }
     if (!billing) throw new Error('billing account missing after ensure');
 
-    // Cron reads due rows without a lock, then SETs here. Re-check on the locked
-    // row so a concurrent subscription.charged SET that already advanced
-    // next_allocation_date is not overwritten.
+    // The timer and subscription.charged read the wallet without a lock, then SET here.
+    // Re-check on the locked row, so whoever comes second does nothing.
     let grantAmount = amount;
     let patch: Record<string, unknown> | undefined = userPatch;
-    if (bucket === 'allocation' && mode === 'set' && reason === 'cron.allocation_refresh') {
+    const isTimer = reason === 'cron.allocation_refresh';
+    if (bucket === 'allocation' && mode === 'set' && (isTimer || opts.ifDue)) {
       const due = refreshAllocationIfDue({
         planStatus: billing.planStatus,
-        creditsIncluded: billing.creditsIncluded,
-        allocationBalance: billing.allocationBalance,
+        creditsIncluded: isTimer ? billing.creditsIncluded : amount,
         nextAllocationDate: billing.nextAllocationDate,
+        currentPeriodEnd: billing.currentPeriodEnd,
+        billingCycle: billing.billingCycle,
       });
       if (!due) {
         const b = readBalances(billing);
@@ -1337,33 +1340,23 @@ export async function grantCredits(opts: {
     if (bucket === 'allocation') {
       if (mode === 'add') {
         nextAlloc = current.allocationBalance + grantAmount;
-      } else if (lotSubId) {
-        const lots = await loadAllocationLots(tx, billing.id);
-        if (lots.length === 0) {
-          // No stamped lots yet — legacy full SET.
-          nextAlloc = grantAmount;
-        } else {
-          const lotRem = remainingForSubscription(
-            lots,
-            current.allocationBalance,
-            lotSubId
-          );
-          nextAlloc = current.allocationBalance - lotRem + grantAmount;
-          if (lotRem > 0) {
-            await insertCreditTransaction(tx, `${requestId}:expire_lot`, billing.id, {
-              user_id: billing.ownerUserId ?? uid ?? null,
-              org_id: billing.ownerOrgId,
-              type: 'expire',
-              amount: lotRem,
-              bucket: 'allocation',
-              request_id: requestId,
-              reason: `${reason}.lot_replace`,
-              razorpay_subscription_id: lotSubId,
-            });
-          }
-        }
       } else {
-        nextAlloc = grantAmount;
+        const lots = await loadAllocationLots(tx, billing.id);
+        const kept = keptOnRefresh(lots, current.allocationBalance, lotSubId);
+        const replaced = current.allocationBalance - kept;
+        nextAlloc = kept + grantAmount;
+        if (replaced > 0) {
+          await insertCreditTransaction(tx, `${requestId}:expire_lot`, billing.id, {
+            user_id: billing.ownerUserId ?? uid ?? null,
+            org_id: billing.ownerOrgId,
+            type: 'expire',
+            amount: replaced,
+            bucket: 'allocation',
+            request_id: requestId,
+            reason: `${reason}.lot_replace`,
+            razorpay_subscription_id: lotSubId,
+          });
+        }
       }
     } else {
       nextTopUp = current.topUpBalance + grantAmount;
