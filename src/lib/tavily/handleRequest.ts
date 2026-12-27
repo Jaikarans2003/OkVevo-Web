@@ -15,8 +15,8 @@ import {
   inFlightBudgetResponse,
   insufficientCreditsResponse,
   invalidTokenResponse,
-  withoutSupplier,
 } from '@/lib/gateway/httpErrors';
+import { withoutSupplier } from '@/lib/gateway/sse';
 import {
   endCustomerRefFromRequest,
   orgPublicIdFromRequest,

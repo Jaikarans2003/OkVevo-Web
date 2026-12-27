@@ -81,8 +81,3 @@ export function planConcurrencyResponse(nowMs?: number): NextResponse {
     nowMs
   );
 }
-
-/** A supplier's own error text without its name, address or links. Shape and reason stay: the app reads them. */
-export function withoutSupplier(text: string): string {
-  return text.replace(/(?:[\w.-]{1,64}@|https?:\/\/)?(?:[\w-]{1,63}\.){0,4}(?:openrouter|tavily)(?:\.(?:ai|com)[^\s"'\\]*)?/gi, 'OkVevo');
-}

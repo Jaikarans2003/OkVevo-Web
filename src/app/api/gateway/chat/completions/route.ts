@@ -24,7 +24,6 @@ import {
   insufficientCreditsResponse,
   invalidTokenResponse,
   planConcurrencyResponse,
-  withoutSupplier,
 } from '@/lib/gateway/httpErrors';
 import {
   endCustomerRefFromRequest,
@@ -41,6 +40,7 @@ import {
   feedSseBytes,
   finishSse,
   publicReply,
+  withoutSupplier,
   type UsageScan,
 } from '@/lib/gateway/sse';
 

@@ -514,7 +514,7 @@ print("\n".join(sorted(accessors)))
     cp "$ROOT/.dockerignore" "$ctx/.dockerignore"
     cp "$ROOT/package.json" "$ROOT/package-lock.json" "$ctx/"
     mkdir -p "$ctx/src" "$ctx/scripts"
-    cp -R "$ROOT/src/lib" "$ROOT/src/config" "$ctx/src/"
+    cp -R "$ROOT/src/lib" "$ROOT/src/config" "$ROOT/src/types" "$ctx/src/"
     cp "$ROOT/scripts/fal-capture-job.ts" "$ctx/scripts/"
     gcloud run jobs deploy "$CAPTURE_JOB" \
       --project="$PROJECT" \

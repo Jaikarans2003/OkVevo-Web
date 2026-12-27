@@ -1,5 +1,3 @@
-import { withoutSupplier } from '@/lib/gateway/httpErrors';
-
 export type OpenRouterUsage = {
   prompt_tokens?: number;
   completion_tokens?: number;
@@ -41,6 +39,11 @@ export function absorbSseLine(scan: UsageScan, line: string): void {
   if (!t || t.startsWith(':')) return;
   if (!t.startsWith('data:')) return;
   absorbDataPayload(scan, t.slice(5).trim());
+}
+
+/** A supplier's own error text without its name, address or links. Shape and reason stay: the app reads them. */
+export function withoutSupplier(text: string): string {
+  return text.replace(/(?:[\w.-]{1,64}@|https?:\/\/)?(?:[\w-]{1,63}\.){0,4}(?:openrouter|tavily)(?:\.(?:ai|com)[^\s"'\\]*)?/gi, 'OkVevo');
 }
 
 /** A reply as the customer gets it: without our supplier's name and what we pay. The model's words stay as they are. */
