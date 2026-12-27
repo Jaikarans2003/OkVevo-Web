@@ -62,6 +62,8 @@ export type HiggsfieldEstimateResult =
   | { ok: false; status: number; reason: string }
 
 /** Live estimate in USD. Never returns credential material. */
+const USD_PER_CREDIT = 0.0625
+
 export async function estimateHiggsfieldDetailed(
   restModelPath: string,
   body: Record<string, unknown> = { prompt: 'estimate' }
@@ -94,12 +96,17 @@ export async function estimateHiggsfieldDetailed(
   if (!res.ok) {
     return { ok: false, status: res.status, reason: 'http' }
   }
-  const json = (await res.json().catch(() => null)) as { usd?: string | number; discount?: { usd?: string | number; percentage?: string | number } | null } | null
+  const json = (await res.json().catch(() => null)) as { usd?: string | number; credits?: string | number; discount?: { usd?: string | number; credits?: string | number; percentage?: string | number } | null } | null
   const usd = Number(json?.usd)
   if (!(usd > 0) || !Number.isFinite(usd)) {
     return { ok: false, status: res.status, reason: 'bad_usd' }
   }
-  return { ok: true, usd, listUsd: Number((usd + (Number(json?.discount?.usd) || 0)).toFixed(6)), percentDiscount: Number(json?.discount?.percentage) || 0 }
+  // Its dollars are rounded to a tenth of a cent; its credits, when it sends them, are exact.
+  const credits = Number(json?.credits) + (Number(json?.discount?.credits) || 0)
+  const rounded = usd + (Number(json?.discount?.usd) || 0)
+  const exact = credits * USD_PER_CREDIT
+  const listUsd = Math.abs(exact - rounded) <= 0.0011 ? exact : rounded
+  return { ok: true, usd, listUsd: Number(listUsd.toFixed(6)), percentDiscount: Number(json?.discount?.percentage) || 0 }
 }
 
 /** Live estimate in USD. null when unconfigured or vendor error. */

@@ -64,6 +64,11 @@ const keyRefused = (status: number) => status === 401 || status === 403
 
 export const fal: MediaVendor<FalListing> = {
   name: 'fal',
+  estimates: { perCall: 20, pauseMs: 4_000 },
+  async basePrice(model) {
+    const p = await getEndpointPricing(model, { budgetMs: UNIT_PRICE_BUDGET_MS })
+    return p && { usd: p.unitPrice, unit: p.unit }
+  },
   resendSafe: false,
   quoteIsFinal: false,
   billsSourceClip: false,

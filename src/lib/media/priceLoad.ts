@@ -180,7 +180,7 @@ export function priceGaps(e: LoadEntry, vendor: Json, schema: Json): string[] {
 }
 
 /** The files of the everyday example: 5 seconds at 720p, one 1024 × 1024 picture. */
-const EXAMPLE: Record<FileFacts['kind'], FileFacts> = {
+export const EXAMPLE: Record<FileFacts['kind'], FileFacts> = {
   image: { kind: 'image', width: 1024, height: 1024 },
   video: { kind: 'video', seconds: 5, width: 1280, height: 720, fps: 24, frames: 120 },
   audio: { kind: 'audio', seconds: 5 },
@@ -188,7 +188,7 @@ const EXAMPLE: Record<FileFacts['kind'], FileFacts> = {
 const FILE_SETTINGS = ['start_image', 'end_image', 'mask_image', 'image_refs', 'video_refs', 'audio_refs']
 
 /** What the everyday request costs: the vendor's body, our cost and credits. Throws when it has no price. */
-export function exampleOf(model: VendorModel, type: 'image' | 'video', s: Settings, set: Json = {}) {
+export function exampleOf(model: VendorModel, type: 'image' | 'video', s: Settings, set: Json = {}, given = EXAMPLE) {
   const schema = { json_schema: model.schema }
   const wanted: Record<Job, string[]> = {
     text: [], finish: [], picture: ['start_image', 'image_refs'], reference: ['image_refs', 'video_refs'], edit: ['video_refs', 'image_refs', 'start_image'], extend: ['video_refs'],
@@ -210,7 +210,7 @@ export function exampleOf(model: VendorModel, type: 'image' | 'video', s: Settin
   }
   const mapped = mapCanonicalArgs(request, schema, { type })
   if ('fields' in mapped) throw new Error(`the example request does not fit: ${JSON.stringify(mapped.fields)}`)
-  const files = linksIn(mapped.body, '', '').map((l) => ({ ...EXAMPLE[l.kind], field: l.field }))
+  const files = linksIn(mapped.body, '', '').map((l) => ({ ...given[l.kind], field: l.field }))
   const body = withDefaults(mapped.body, model, files)
   const p = priceOf(model, body, files, model.job === 'finish' ? { seconds: 5, video: false } : undefined, s)
   const settings = Object.fromEntries(Object.entries({ ...mapped.settings, ...(body.duration ? { duration: Number.parseInt(String(body.duration), 10) } : {}) }).filter(([k]) => !FILE_SETTINGS.includes(k) && k !== 'prompt'))

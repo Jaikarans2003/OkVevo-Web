@@ -38,6 +38,7 @@ import {
     userBillingFromData,
     type SubscriptionEventKind,
 } from '@/lib/billing/userSoT';
+import { recordPaymentEvent } from '@/lib/billing/payments';
 import { grantCredits } from '@/lib/gateway/debit';
 
 export const runtime = 'nodejs';
@@ -295,6 +296,9 @@ export async function POST(request: NextRequest) {
         }
 
         try {
+        // The list of payments for /admin. It must never stop credits from being granted:
+        // a missed one can still be read from Razorpay later.
+        await recordPaymentEvent(payload ?? {}).catch((err) => console.error('payment not recorded', eventType, err));
         // Handle different event types
         switch (eventType) {
             // ========== SUBSCRIPTION STATE EVENTS ==========

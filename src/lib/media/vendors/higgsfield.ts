@@ -14,6 +14,7 @@ function stateOf(status: unknown): VendorResult['state'] {
 
 export const higgsfield: MediaVendor<HiggsfieldMapEntry[]> = {
   name: 'higgsfield',
+  estimates: { perCall: 1, pauseMs: 0 },
   resendSafe: true,
   quoteIsFinal: true,
   billsSourceClip: true,

@@ -54,6 +54,10 @@ export type VendorWebhook =
 
 export type MediaVendor<Listing = unknown> = {
   name: Vendor
+  /** Requests per free-estimate call, and the pause the vendor needs between calls. */
+  estimates: { perCall: number; pauseMs: number }
+  /** What it charges per unit of its own, for models that have no free estimate. */
+  basePrice?(model: string): Promise<{ usd: number; unit: string } | null>
   /** Resubmitting the same job is safe (no double charge at the vendor). */
   resendSafe: boolean
   /** The live quote is the final charge. False: the real bill arrives later. */

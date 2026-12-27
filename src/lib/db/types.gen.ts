@@ -629,14 +629,14 @@ isOneToOne: false
                   ]
                 },"media_vendor_models": {
                   Row: {
-                    "always_ask": boolean,"created_at": string,"example": NonNullable<Json>,"id": string,"input_schema": NonNullable<Json>,"job": string,"measure": NonNullable<Json>,"model_id": string,"price_problem": Json | null,"retires_at": string | null,"send": NonNullable<Json>,"updated_at": string,"vendor": string,"vendor_model_id": string
+                    "always_ask": boolean,"cost_check": Json | null,"created_at": string,"example": NonNullable<Json>,"id": string,"input_schema": NonNullable<Json>,"job": string,"measure": NonNullable<Json>,"model_id": string,"off_at": string | null,"off_by": string | null,"price_problem": Json | null,"retires_at": string | null,"send": NonNullable<Json>,"updated_at": string,"vendor": string,"vendor_model_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "always_ask"?: boolean,"created_at"?: string,"example"?: NonNullable<Json>,"id"?: string,"input_schema": NonNullable<Json>,"job": string,"measure"?: NonNullable<Json>,"model_id": string,"price_problem"?: Json | null,"retires_at"?: string | null,"send"?: NonNullable<Json>,"updated_at"?: string,"vendor": string,"vendor_model_id": string
+                    "always_ask"?: boolean,"cost_check"?: Json | null,"created_at"?: string,"example"?: NonNullable<Json>,"id"?: string,"input_schema": NonNullable<Json>,"job": string,"measure"?: NonNullable<Json>,"model_id": string,"off_at"?: string | null,"off_by"?: string | null,"price_problem"?: Json | null,"retires_at"?: string | null,"send"?: NonNullable<Json>,"updated_at"?: string,"vendor": string,"vendor_model_id": string
                   }
                   Update: {
-                    "always_ask"?: boolean,"created_at"?: string,"example"?: NonNullable<Json>,"id"?: string,"input_schema"?: NonNullable<Json>,"job"?: string,"measure"?: NonNullable<Json>,"model_id"?: string,"price_problem"?: Json | null,"retires_at"?: string | null,"send"?: NonNullable<Json>,"updated_at"?: string,"vendor"?: string,"vendor_model_id"?: string
+                    "always_ask"?: boolean,"cost_check"?: Json | null,"created_at"?: string,"example"?: NonNullable<Json>,"id"?: string,"input_schema"?: NonNullable<Json>,"job"?: string,"measure"?: NonNullable<Json>,"model_id"?: string,"off_at"?: string | null,"off_by"?: string | null,"price_problem"?: Json | null,"retires_at"?: string | null,"send"?: NonNullable<Json>,"updated_at"?: string,"vendor"?: string,"vendor_model_id"?: string
                   }
                   Relationships: [
                     {
@@ -710,6 +710,26 @@ isOneToOne: false
       columns: ["parent_id"]
 isOneToOne: false
       referencedRelation: "organizations"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"payments": {
+                  Row: {
+                    "amount_minor": number,"billing_account_id": string | null,"created_at": string,"currency": string,"failure_reason": string | null,"id": string,"kind": string,"method": string | null,"paid_at": string,"refunded_minor": number,"status": string,"subscription_id": string | null,"updated_at": string,"user_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_minor": number,"billing_account_id"?: string | null,"created_at"?: string,"currency": string,"failure_reason"?: string | null,"id": string,"kind"?: string,"method"?: string | null,"paid_at": string,"refunded_minor"?: number,"status": string,"subscription_id"?: string | null,"updated_at"?: string,"user_id"?: string | null
+                  }
+                  Update: {
+                    "amount_minor"?: number,"billing_account_id"?: string | null,"created_at"?: string,"currency"?: string,"failure_reason"?: string | null,"id"?: string,"kind"?: string,"method"?: string | null,"paid_at"?: string,"refunded_minor"?: number,"status"?: string,"subscription_id"?: string | null,"updated_at"?: string,"user_id"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "payments_billing_account_id_fkey"
+      columns: ["billing_account_id"]
+isOneToOne: false
+      referencedRelation: "billing_accounts"
       referencedColumns: ["id"]
     }
                   ]

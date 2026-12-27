@@ -66,6 +66,13 @@ export const SAMPLE_MEDIA = {
   audio: 'https://interactive-examples.mdn.mozilla.net/media/cc0-audio/t-rex-roar.mp3',
 } as const
 
+/** What those three files measure: a free estimate that reads them is compared with our price for the same files. */
+export const SAMPLE_FACTS = {
+  image: { kind: 'image' as const, width: 332, height: 332 },
+  video: { kind: 'video' as const, seconds: 5.005, width: 960, height: 540, fps: 30, frames: 150 },
+  audio: { kind: 'audio' as const, seconds: 2.074 },
+}
+
 function sampleFor(field: string, isArray: boolean): unknown {
   const kind = /video/i.test(field) ? 'video' : /audio/i.test(field) ? 'audio' : /image|photo|face/i.test(field) ? 'image' : null
   if (!kind) return undefined

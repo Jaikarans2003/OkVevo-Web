@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { sql } from '@/lib/db/client'
 
 import { modelSettings } from './canonical'
-import type { MediaCatalogModel } from './catalogApi'
+import type { MediaCatalogModel, MediaSale } from './catalogApi'
 import { priceJob, type PriceLine, type Settings } from './priceJob'
 import { nearestModels } from './request'
 import type { Measure } from './usage'
@@ -29,7 +29,7 @@ export type VendorModel = {
   /** The request the list price is for: OkVevo settings and its units. */
   example: { settings?: Record<string, unknown>; usage?: { settings: Record<string, string>; amounts: Record<string, number> } }
   alwaysAsk: boolean
-  lines: PriceLine[]
+  lines: Array<PriceLine & { campaignEndsAt?: string | null }>
 }
 
 export type Product = { id: string; name: string; description: string; type: 'image' | 'video'; releasedAt: Date | null; models: VendorModel[] }
@@ -48,13 +48,14 @@ export async function listProducts(only: { id?: string; path?: string } = {}): P
         select jsonb_agg(jsonb_build_object(
                  'meter', l.meter, 'when', l.when_settings, 'usd', l.cost_usd, 'per', l.per,
                  'roundUp', l.round_up, 'included', l.included, 'min', l.min_units,
-                 'campaignCredits', case when l.campaign_ends_at is null or l.campaign_ends_at > now() then l.campaign_credits end
+                 'campaignCredits', case when l.campaign_ends_at is null or l.campaign_ends_at > now() then l.campaign_credits end,
+                 'campaignEndsAt', case when l.campaign_ends_at > now() then l.campaign_ends_at end
                ) order by l.meter, l.when_settings) as lines
           from public.media_prices l
          where l.vendor = v.vendor and l.vendor_model_id = v.vendor_model_id
            and l.valid_from <= now() and (l.valid_to is null or l.valid_to > now())
       ) p
-     where p.lines is not null and (v.retires_at is null or v.retires_at > now())
+     where p.lines is not null and v.off_at is null and (v.retires_at is null or v.retires_at > now())
        and (${only.id ?? null}::text is null or v.model_id = ${only.id ?? null})
        and (${only.path ?? null}::text is null or v.vendor_model_id = ${only.path ?? null})
      order by m.released_at desc nulls last, m.display_name, v.vendor, v.vendor_model_id
@@ -120,16 +121,23 @@ export async function listCatalog(o: { type?: string; mode?: string; q?: string 
     const base = facts(p)
     if ((o.type?.trim() && p.type !== o.type.trim()) || (o.mode?.trim() && !base.modes.includes(o.mode.trim()))) return []
     if (q && ![p.name, p.description, ...base.modes].some((t) => t.toLowerCase().includes(q))) return []
+    const sales: MediaSale[] = []
     const prices = p.models
       .flatMap((m) => {
         if (m.job === 'finish' || !m.example.usage) return []
-        return [{ credits: priceJob(m.lines, m.example.usage, { ...s, roundUsdUpTo: m.measure.round_usd_up_to }).credits, settings: m.example.settings ?? {} }]
+        const use = m.example.usage
+        const at = { ...s, roundUsdUpTo: m.measure.round_usd_up_to }
+        const { credits } = priceJob(m.lines, use, at)
+        const normal = priceJob(m.lines.map((l) => ({ ...l, campaignCredits: null })), use, at).credits
+        const ends = m.lines.filter((l) => l.campaignCredits != null && l.campaignEndsAt && Object.entries(l.when).every(([k, v]) => use.settings[k] === v)).map((l) => l.campaignEndsAt!)
+        if (normal > credits) sales.push({ was_price_credits: normal, now_price_credits: credits, ends_at: ends.length ? new Date(ends.sort()[0]!).toISOString() : null, countdown: false })
+        return [{ credits, settings: m.example.settings ?? {} }]
       })
       .sort((a, b) => a.credits - b.credits)
       .filter((x, i, all) => i === 0 || JSON.stringify(x) !== JSON.stringify(all[i - 1]))
     if (!prices.length) return []
     const credits = prices.at(-1)!.credits
-    return [{ ...base, credits, credits_min: prices[0]!.credits, credits_max: credits, prices, sale: null, released_at: p.releasedAt?.toISOString() ?? null }]
+    return [{ ...base, credits, credits_min: prices[0]!.credits, credits_max: credits, prices, sale: sales.find((x) => x.now_price_credits === credits) ?? null, released_at: p.releasedAt?.toISOString() ?? null }]
   })
   return { models, etag: createHash('sha1').update(JSON.stringify(models)).digest('hex') }
 }
