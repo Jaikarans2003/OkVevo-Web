@@ -66,6 +66,8 @@ export type OpenHoldDoc = {
   heldAllocation?: unknown;
   heldTopUp?: unknown;
   estimatedCredits?: unknown;
+  /** The reply is over (or its server died); only its bill is still open. */
+  replyEnded?: unknown;
 };
 
 function readInt(n: unknown): number {
@@ -74,7 +76,7 @@ function readInt(n: unknown): number {
 
 const OPEN_STATUS = new Set(['reserved', 'queued', 'dispatching', 'submitted', 'unknown']);
 
-/** Sum credits still held, and count in-flight chat jobs (openrouter + reserved). */
+/** Sum credits still held, and count running chat replies (openrouter + reserved, not ended). */
 export function summarizeOpenHolds(docs: OpenHoldDoc[]): { held: number; openChat: number } {
   let held = 0;
   let openChat = 0;
@@ -84,7 +86,7 @@ export function summarizeOpenHolds(docs: OpenHoldDoc[]): { held: number; openCha
     held += split
       ? readInt(data.heldAllocation) + readInt(data.heldTopUp)
       : readInt(data.estimatedCredits);
-    if (data.provider === 'openrouter' && data.status === 'reserved') openChat += 1;
+    if (data.provider === 'openrouter' && data.status === 'reserved' && data.replyEnded !== true) openChat += 1;
   }
   return { held, openChat };
 }

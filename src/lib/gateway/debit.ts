@@ -33,7 +33,7 @@ import {
 } from '@/lib/billing/allocationLots';
 import { isEntitled } from '@/lib/billing/entitlement';
 import { writeAuditLog } from '@/lib/orgs/auditLog';
-import { admit, parseQueue, QueueFullError, slotsForPlan } from '@/lib/fal/falQueue';
+import { admit, CHAT_SLOTS, parseQueue, QueueFullError, slotsForPlan } from '@/lib/fal/falQueue';
 import { captureCreditsOn } from '@/lib/gateway/captureCredits';
 import type { MediaQuoteSnapshot } from '@/lib/fal/priceGate';
 import { insertMediaJobQueued } from '@/lib/media/jobs';
@@ -199,7 +199,8 @@ export class OrgAccessDeniedError extends Error {
 /** Child orgs use the super-org's plan slots (§5.4); prepaid always admits. */
 async function slotsForPayingWallet(
   tx: TxSql,
-  billing: BillingAccountData
+  billing: BillingAccountData,
+  slots?: typeof CHAT_SLOTS
 ): Promise<ReturnType<typeof slotsForPlan>> {
   if (billing.accessMode === 'prepaid' && billing.ownerOrgId) {
     const parentRows = await tx`
@@ -208,11 +209,11 @@ async function slotsForPayingWallet(
     const parentId = parentRows[0]?.parent_id as string | undefined;
     if (parentId) {
       const parentBilling = await getBillingByOrgId(tx, parentId);
-      return slotsForPlan(parentBilling?.plan, 'active');
+      return slotsForPlan(parentBilling?.plan, 'active', slots);
     }
-    return slotsForPlan(billing.plan, 'active');
+    return slotsForPlan(billing.plan, 'active', slots);
   }
-  return slotsForPlan(billing.plan, readPlanStatus(billing));
+  return slotsForPlan(billing.plan, readPlanStatus(billing), slots);
 }
 
 /** Lock the wallet stamped on the job — never re-resolve by job.uid (§5.1). */
@@ -237,7 +238,8 @@ async function listOpenHolds(
 ): Promise<{ held: number; openChat: number } | null> {
   try {
     const rows = await tx`
-      select provider, status, held_allocation, held_top_up, estimated_credits
+      select provider, status, held_allocation, held_top_up, estimated_credits,
+             (reply_ended_at is not null or hold_expires_at < now()) as reply_ended
       from gateway_jobs
       where user_id = ${uid} and status in ${tx(Array.from(RELEASABLE))}
     `;
@@ -248,6 +250,7 @@ async function listOpenHolds(
         heldAllocation: r.held_allocation,
         heldTopUp: r.held_top_up,
         estimatedCredits: r.estimated_credits,
+        replyEnded: r.reply_ended,
       }))
     );
   } catch (err) {
@@ -488,7 +491,7 @@ export async function reserveCredits(opts: {
       throw new PlanNotActiveError();
     }
     if (provider === 'openrouter' && holds) {
-      const plan = await slotsForPayingWallet(tx, billing);
+      const plan = await slotsForPayingWallet(tx, billing, CHAT_SLOTS);
       if (plan.admit && chatConcurrencyBlocked(holds.openChat, plan.slots)) {
         throw new PlanConcurrencyError();
       }
@@ -1464,9 +1467,13 @@ export async function settleCompletedChat(opts: {
     const { promptTokens, completionTokens } = tokenCounts(scan.usage);
     if (promptTokens === 0 && completionTokens === 0) {
       if (scan.id) {
-        // Stopped mid-reply: OpenRouter still bills what it generated. The hold stays until
-        // releaseExpiredHolds reads the generation record (a few minutes behind).
-        await updateJob(sql, requestId, { generationId: scan.id, holdExpiresAt: new Date(Date.now() + STOPPED_BILL_WAIT_MS) });
+        // Stopped mid-reply: OpenRouter still bills what it generated. The chat place is free
+        // now; the hold stays until releaseExpiredHolds reads the generation record (a few minutes behind).
+        await updateJob(sql, requestId, {
+          generationId: scan.id,
+          holdExpiresAt: new Date(Date.now() + STOPPED_BILL_WAIT_MS),
+          replyEndedAt: new Date(),
+        });
         return;
       }
       await releaseCredits(requestId);
@@ -1538,5 +1545,7 @@ export async function settleCompletedChat(opts: {
     await releaseCredits(requestId);
   } catch (err) {
     console.error('gateway: reconcile failed', err);
+    // The reply is over either way: free its chat place. releaseExpiredHolds charges its bill.
+    await updateJob(sql, requestId, { generationId: scan.id, replyEndedAt: new Date() }).catch((e) => console.error('gateway: reply end not saved', e));
   }
 }

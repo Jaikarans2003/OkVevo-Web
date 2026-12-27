@@ -71,10 +71,11 @@ assert.equal(chatConcurrencyBlocked(0, 0), false);
 assert.deepEqual(
   summarizeOpenHolds([
     { provider: 'openrouter', status: 'reserved', heldAllocation: 3, heldTopUp: 1 },
+    { provider: 'openrouter', status: 'reserved', heldAllocation: 2, heldTopUp: 0, replyEnded: true },
     { provider: 'fal', status: 'queued', estimatedCredits: 9 },
     { provider: 'openrouter', status: 'settled', heldAllocation: 100, heldTopUp: 0 },
   ]),
-  { held: 13, openChat: 1 }
+  { held: 15, openChat: 1 }
 );
 
 const srcRoot = path.join(import.meta.dirname, '../..');

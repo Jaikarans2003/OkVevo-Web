@@ -264,6 +264,7 @@ export async function POST(request: NextRequest) {
   }
 
   let upstream: Response;
+  let text = '';
   try {
     upstream = await fetch(OPENROUTER_CHAT, {
       method: 'POST',
@@ -276,6 +277,8 @@ export async function POST(request: NextRequest) {
       body: rawBody,
       signal: request.signal,
     });
+    // Read here: a reply that breaks before it is complete must release its hold too.
+    if (!stream || !upstream.body) text = await upstream.text();
   } catch (err) {
     console.error('gateway: openrouter fetch failed', err);
     if (mustMeter) await releaseCredits(requestId);
@@ -283,7 +286,6 @@ export async function POST(request: NextRequest) {
   }
 
   if (!stream || !upstream.body) {
-    const text = await upstream.text();
     const scan: UsageScan = {};
     absorbJsonBody(scan, text);
     if (mustMeter) {

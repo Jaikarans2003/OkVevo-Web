@@ -29,6 +29,12 @@
 
 export const PLAN_SLOTS = { starter: 2, pro: 5, max: 10 } as const;
 
+/**
+ * Chat replies one person may have running at the same time, also inside a company.
+ * A normal message uses up to 2 (the reply and the chat's title), each helper 1 more.
+ */
+export const CHAT_SLOTS = { starter: 3, pro: 6, max: 12 } as const;
+
 /** ponytail: fixed cap. Upgrade: derive from balance / cheapest job. */
 export const QUEUE_CAP = 100;
 
@@ -42,17 +48,21 @@ export type SlotDecision =
 
 const warnedPlans = new Set<string>();
 
-export function slotsForPlan(plan: unknown, planStatus: unknown): SlotDecision {
+export function slotsForPlan(
+  plan: unknown,
+  planStatus: unknown,
+  slots: Record<PlanName, number> = PLAN_SLOTS
+): SlotDecision {
   if (planStatus !== 'active') return { admit: false, reason: 'plan_not_active' };
   if (plan === 'starter' || plan === 'pro' || plan === 'max') {
-    return { admit: true, slots: PLAN_SLOTS[plan] };
+    return { admit: true, slots: slots[plan] };
   }
   const key = JSON.stringify(plan);
   if (!warnedPlans.has(key)) {
     warnedPlans.add(key);
     console.warn(`fal queue: unknown active plan ${key}; using starter slots`);
   }
-  return { admit: true, slots: PLAN_SLOTS.starter };
+  return { admit: true, slots: slots.starter };
 }
 
 export type QueueDoc = { running: string[]; queued: string[] };
