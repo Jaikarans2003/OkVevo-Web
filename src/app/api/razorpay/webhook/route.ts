@@ -26,6 +26,7 @@ import {
     subscriptionUpdatedRequestId,
 } from '@/lib/billing/planChange';
 import {
+    finishWebhookEventId,
     claimWebhookEventId,
     releaseWebhookEventId,
 } from '@/lib/billing/razorpayWebhookEvents';
@@ -290,12 +291,12 @@ export async function POST(request: NextRequest) {
         console.log(`📨 Razorpay webhook: ${eventType}`);
 
         const claimed = await claimWebhookEventId(eventId, typeof eventType === 'string' ? eventType : null);
-        if (!claimed) {
+        if (claimed === 'done') {
             console.log(`↻ Duplicate Razorpay event ${eventId}; skipping`);
             return NextResponse.json({ success: true, duplicate: true });
         }
 
-        try {
+        const handle = async (): Promise<NextResponse> => {
         // The list of payments for /admin. It must never stop credits from being granted:
         // a missed one can still be read from Razorpay later.
         await recordPaymentEvent(payload ?? {}).catch((err) => console.error('payment not recorded', eventType, err));
@@ -1063,6 +1064,12 @@ export async function POST(request: NextRequest) {
                             bucket: 'topUp',
                             requestId: `rp_${paymentId}`,
                         });
+        };
+        try {
+            const answer = await handle();
+            // Razorpay sends a message again after any answer but 200: then it must count again.
+            await (answer.ok ? finishWebhookEventId : releaseWebhookEventId)(eventId);
+            return answer;
                         console.log(`✅ Top-up credits granted: ${payNotes.uid} +${credits}`);
                     }
                 }

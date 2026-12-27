@@ -619,14 +619,14 @@ isOneToOne: false
                   ]
                 },"razorpay_webhook_events": {
                   Row: {
-                    "event_id": string,"event_type": string | null,"received_at": string
+                    "event_id": string,"event_type": string | null,"finished_at": string | null,"received_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "event_id": string,"event_type"?: string | null,"received_at"?: string
+                    "event_id": string,"event_type"?: string | null,"finished_at"?: string | null,"received_at"?: string
                   }
                   Update: {
-                    "event_id"?: string,"event_type"?: string | null,"received_at"?: string
+                    "event_id"?: string,"event_type"?: string | null,"finished_at"?: string | null,"received_at"?: string
                   }
                   Relationships: [
                     
