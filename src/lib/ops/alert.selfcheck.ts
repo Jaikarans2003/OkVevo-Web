@@ -128,7 +128,7 @@ assert.deepEqual(
 );
 
 const root = path.join(import.meta.dirname, '..', '..', '..');
-const infra = readFileSync(path.join(root, 'scripts', 'drama-infra.sh'), 'utf8');
+const infra = readFileSync(path.join(root, 'scripts', 'media-infra.sh'), 'utf8');
 const billing = readFileSync(path.join(root, 'scripts', 'ops-billing-finish.sh'), 'utf8');
 const cron = readFileSync(path.join(root, 'src', 'app', 'api', 'cron', 'fal-drift', 'route.ts'), 'utf8');
 const gone = [

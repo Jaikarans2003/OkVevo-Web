@@ -1,6 +1,6 @@
 /**
  * Run: npx tsx src/lib/media/pricingCorrectness.selfcheck.ts
- * CI picks up via drama-selfchecks glob? Path is src/lib/media/ — plan says
+ * CI picks up via media-selfchecks glob? Path is src/lib/media/ — plan says
  * src/lib/fal/*.selfcheck.ts OR ledgercheck. Put a twin under fal/ that re-exports
  * OR rely on ledgercheck. Prefer fal path for CI glob without workflow edits.
  */

@@ -43,7 +43,7 @@ jobs:
       - name: check:all
         run: npm run check:all
 
-      - name: Drama selfchecks
+      - name: Media selfchecks
         run: |
           set -euo pipefail
           for f in src/lib/fal/*.selfcheck.ts \

@@ -395,8 +395,7 @@ async function submitMediaRun(
   return { ok: true, requestId: holdId };
 }
 
-const UNKNOWN_RELEASE_HINT =
-  'Check the Fal dashboard usage page for its window, then scripts/drama-release-hold.ts.';
+const UNKNOWN_RELEASE_HINT = 'The minute timer returns its credits after 30 minutes.';
 
 export async function submitReservedHold(
   uid: string,

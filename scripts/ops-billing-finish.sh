@@ -159,8 +159,8 @@ upsert_cron okvevo-media-sweeper "* * * * *" media-sweeper 60s
 upsert_cron okvevo-media-reconcile "30 1 * * *" media-reconcile 320s
 
 # Capture job + its timer (okvevo-media-capture), bucket lifecycle, storage
-# rules and monitoring live in drama-infra.sh.
-"$ROOT/scripts/drama-infra.sh" --project "$PROJECT" --origin "$ORIGIN" --location "$LOCATION" --apply
+# rules and monitoring live in media-infra.sh.
+"$ROOT/scripts/media-infra.sh" --project "$PROJECT" --origin "$ORIGIN" --location "$LOCATION" --apply
 
 if (( INFRA_ONLY )); then
   echo "==> Done (--infra-only). Check: python3 scripts/ops-parity-check.py"

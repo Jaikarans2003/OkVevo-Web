@@ -23,7 +23,6 @@ import {
 import { decideIdempotency, type IdemRow } from '@/lib/fal/idempotency';
 import { canTransition } from '@/lib/fal/jobMachine';
 
-import { applySpendClose, applySpendRelease, type SpendDaily } from '@/lib/fal/dramaSwitches';
 import { refreshAllocationIfDue } from '@/lib/billing/allocation';
 import {
   loadAllocationLots,
@@ -278,6 +277,32 @@ async function applySpendHold(tx: TxSql, spend: SpendHold | null): Promise<void>
     insert into spend_daily (day, fal_usd_held) values (${spend.spendDay}, ${spend.reservedFalUsd})
     on conflict (day) do update set fal_usd_held = spend_daily.fal_usd_held + ${spend.reservedFalUsd}
   `;
+}
+
+export type SpendDaily = {
+  falUsd?: number;
+  falUsdHeld?: number;
+  creditsCharged?: number;
+  jobs?: number;
+};
+
+/** Close one hold into the daily spend row. Held never goes below 0. */
+export function applySpendClose(
+  current: SpendDaily | undefined,
+  delta: { reservedFalUsd: number; settledRawUsd: number; actualCredits: number }
+): Required<SpendDaily> {
+  return {
+    ...applySpendRelease(current, delta.reservedFalUsd),
+    falUsd: Number(current?.falUsd ?? 0) + Number(delta.settledRawUsd || 0),
+    creditsCharged: Number(current?.creditsCharged ?? 0) + Number(delta.actualCredits || 0),
+    jobs: Number(current?.jobs ?? 0) + 1,
+  };
+}
+
+/** Release a hold without settling. Held never goes below 0. */
+export function applySpendRelease(current: SpendDaily | undefined, reservedFalUsd: number): { falUsdHeld: number } {
+  const reserved = Math.max(0, Number(reservedFalUsd) || 0);
+  return { falUsdHeld: Math.max(0, Number(current?.falUsdHeld ?? 0) - reserved) };
 }
 
 function spendRowToData(row: Record<string, unknown> | undefined): SpendDaily | undefined {

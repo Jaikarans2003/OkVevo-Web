@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Idempotent drama-parity infra. Never prints secret values.
+# Idempotent storage, capture job and monitoring setup. Never prints secret values.
 #
-#   ./scripts/drama-infra.sh --project okvevo-testing --dry-run
-#   ./scripts/drama-infra.sh --project okvevo-testing --apply
-#   ./scripts/drama-infra.sh --project okvevo-testing --rollback
+#   ./scripts/media-infra.sh --project okvevo-testing --dry-run
+#   ./scripts/media-infra.sh --project okvevo-testing --apply
+#   ./scripts/media-infra.sh --project okvevo-testing --rollback
 #
 # Optional: --origin <url> (scheduler HTTP target)
 #           --location us-central1
@@ -29,7 +29,7 @@ MODE=""
 MONITORING_EMAIL=""
 DEFAULT_MONITORING_EMAIL="jaikaran.pesce@gmail.com"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
-LOG="$ROOT/docs/ops-log/drama-parity.md"
+LOG="$ROOT/docs/ops-log/media-infra.md"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -59,7 +59,7 @@ fi
 
 mkdir -p "$(dirname "$LOG")"
 if [[ ! -f "$LOG" ]]; then
-  printf '# Drama parity ops log\n\nSecrets redacted. Append-only.\n\n' >"$LOG"
+  printf '# Media infra ops log\n\nSecrets redacted. Append-only.\n\n' >"$LOG"
 fi
 
 log() {

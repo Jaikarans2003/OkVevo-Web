@@ -97,7 +97,7 @@ assert.ok(jobSrc.includes('captureCreditsOn'), 'capture job must re-read the job
 assert.ok(jobSrc.includes('billingEventsFrom(await res.json())'), 'capture job must parse billing_events');
 // The image runs dist/capture.mjs; an argv-name guard silently skipped main() there.
 assert.ok(/^main\(\)\.catch/m.test(jobSrc), 'capture job must call main() unconditionally');
-const infraSrc = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'drama-infra.sh'), 'utf8');
+const infraSrc = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'media-infra.sh'), 'utf8');
 assert.ok(infraSrc.includes('must be exactly'), 'billing-key IAM must require an exact accessor set');
 
 assert.equal(falCreditsFromUsd(0.4), creditsFromUsd(0.4).credits);
@@ -162,7 +162,7 @@ assert.equal(captureLagMs(Date.parse('2026-10-10T00:00:00Z'), '2026-10-10T00:12:
 
 // Cadence: both ops scripts schedule the capture job at the code's interval, and the
 // media give-up stays ≥ 2× the measured billing-events lag p95 (25 min).
-for (const script of ['scripts/drama-infra.sh', 'scripts/ops-billing-finish.sh']) {
+for (const script of ['scripts/media-infra.sh', 'scripts/ops-billing-finish.sh']) {
   assert.ok(readFileSync(path.join(process.cwd(), script), 'utf8').includes(CAPTURE_INTERVAL_CRON), script);
 }
 assert.ok(MEDIA_CAPTURE_TIMEOUT_MS >= 2 * 25 * 60 * 1000);

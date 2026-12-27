@@ -6,7 +6,7 @@
  * A refusal tries the next vendor under the same hold, or returns the hold
  * in full (attempts.ts). An unclear answer (5xx, timeout, network error after
  * send): `unknown`, slot freed, hold kept and never sent again, returned by the
- * minute timer after 30 minutes or by an operator (scripts/drama-release-hold.ts).
+ * minute timer after 30 minutes.
  */
 
 import { failedJobError } from '@/lib/media/errors';
