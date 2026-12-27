@@ -134,7 +134,6 @@ const cron = readFileSync(path.join(root, 'src', 'app', 'api', 'cron', 'fal-drif
 const gone = [
   ['src', 'app', 'admin', 'drama'],
   ['src', 'app', 'admin', 'login'],
-  ['src', 'app', 'api', 'admin', 'session'],
   ['src', 'app', 'api', 'admin', 'drama'],
   ['src', 'lib', 'admin', 'sessionCookie.ts'],
   ['scripts', 'admin-claim.ts'],
