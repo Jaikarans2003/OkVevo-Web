@@ -100,7 +100,7 @@ async function mediaRow(id: string) {
   assert.equal(m.settlements, 0, 'no settlement row until capture')
   assert.equal((await getBillingByUserId(sql, uid))?.allocationBalance, 800)
 
-  assert.deepEqual(await captureLateBill({ jobId: holdId, costUsd: 0.07 }), { skipped: false, kind: 'capture', absorbedCredits: 0, fromTable: true })
+  assert.deepEqual(await captureLateBill({ jobId: holdId, costUsd: 0.07 }), { skipped: false, kind: 'capture', absorbedCredits: 0 })
   assert.equal((await getBillingByUserId(sql, uid))?.allocationBalance, 860, 'exactly 140 charged, 60 back')
   m = await mediaRow(holdId)
   assert.equal(m.settle_state, 'final')
@@ -127,6 +127,30 @@ async function mediaRow(id: string) {
   const bill = await captureLateBill({ jobId: holdId, costUsd: 0.5 })
   assert.deepEqual([bill!.kind, bill!.absorbedCredits], ['price_too_low', 800])
   assert.equal((await getBillingByUserId(sql, uid))?.allocationBalance, 800)
+}
+
+// --- A job from before the price table: its bill at our markup, never above the charge, once. ---
+{
+  const old = async (tag: string) => {
+    const j = await seedSubmitted(tag)
+    await sql`update public.media_jobs set price_lines = null, settings_row_id = null where id = ${j.holdId}`
+    return j
+  }
+  const balance = async (uid: string) => (await getBillingByUserId(sql, uid))?.allocationBalance
+  const lower = await old('old-low')
+  for (let i = 0; i < 2; i++) await captureLateBill({ jobId: lower.holdId, costUsd: 0.07 })
+  assert.equal(await balance(lower.uid), 860, 'exactly 140 charged, 60 back, once')
+  const m = await mediaRow(lower.holdId)
+  assert.deepEqual([m.settle_state, Number(m.settled_price_credits), m.settlements], ['final', 140, 1])
+  const higher = await old('old-high')
+  await captureLateBill({ jobId: higher.holdId, costUsd: 0.5 })
+  assert.equal(await balance(higher.uid), 800, 'a higher bill never costs the user more')
+  const h = await mediaRow(higher.holdId)
+  assert.deepEqual([Number(h.settled_price_credits), h.absorbed_reason], [200, 'absorbed_cost_overage'])
+  assert.deepEqual([Number(h.absorbed_credits), Number(h.absorbed_usd)], [800, 0.4], 'OkVevo pays the rest, on record')
+  const nothing = await old('old-zero')
+  await captureLateBill({ jobId: nothing.holdId, costUsd: 0 })
+  assert.equal(await balance(nothing.uid), 800, 'a bill of $0 never makes the job free')
 }
 
 // --- A capture overage adds to an absorbed amount recorded earlier (e.g. a stray bill), once even when the capture re-runs. ---

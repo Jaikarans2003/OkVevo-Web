@@ -286,14 +286,10 @@ async function adoptAttempt(a: AttemptRow): Promise<void> {
              status_url: a.status_url,
              cancel_url: a.cancel_url,
              endpoint: a.vendor_model_id,
-             ...(q ? { tier_key: q.tierKey } : {}),
            } as never)},
            quoted_cost_usd = ${q?.vendorCostUsd ?? null},
            quoted_price_credits = ${q?.priceCredits ?? null},
-           cost_row_id = ${q?.costRowId ?? null}::uuid,
            settings_row_id = ${q?.settingsRowId ?? null}::uuid,
-           promotion_id = ${q?.promotionId ?? null}::uuid,
-           percent_off_applied = ${q?.percentOffApplied ?? 0},
            price_lines = ${q?.price ? sql.json(q.price as never) : null},
            updated_at = now()
      where id = ${a.hold_id}

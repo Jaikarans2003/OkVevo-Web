@@ -6,14 +6,14 @@
 import { sql } from '@/lib/db/client'
 import { withTx, type TxSql } from '@/lib/db/tx'
 import { updateJob } from '@/lib/db/wallet'
-import { billFor, mediaCaptureOutcome, type BillingEvent } from '@/lib/fal/capture'
+import { billFor, type BillingEvent } from '@/lib/fal/capture'
 import { handoffSlotOn } from '@/lib/fal/dispatch'
 import { captureCreditsOn } from '@/lib/gateway/captureCredits'
 import { reconcileCredits, releaseCredits } from '@/lib/gateway/debit'
 import { sendOpsAlert } from '@/lib/ops/alert'
 import { alertStore } from '@/lib/ops/alertStore'
 import { failedJobError } from './errors'
-import { finalizeMediaCapture, mediaCaptureInputs } from './jobs'
+import { finalizeMediaCapture, legacyMediaCredits } from './jobs'
 import type { FileFacts } from './measure'
 import { copyVendorOutputToStorage, extractOutputUrls, unknownOutputUrls } from './outputStorage'
 import { priceJob, type Usage } from './priceJob'
@@ -289,7 +289,7 @@ export async function closeSettledMediaJob(holdId: string): Promise<boolean> {
   return true
 }
 
-type LateBill = { skipped: boolean; kind: string; absorbedCredits: number; fromTable?: true }
+type LateBill = { skipped: boolean; kind: string; absorbedCredits: number }
 
 /** The two costs mean the same: within 1%, or a rounding step on a very small job. */
 const sameCost = (a: number, b: number) => Math.abs(a - b) <= Math.max(b * 0.01, 0.0001)
@@ -330,21 +330,20 @@ async function settleTableBill(
       { nowMs: Date.now(), store: alertStore(sql) }
     )
   }
-  return { skipped: result.skipped, kind, absorbedCredits, fromTable: true }
+  return { skipped: result.skipped, kind, absorbedCredits }
 }
 
 /**
- * Fal's late bill for a media run: refund down to it (one row per bucket), or,
- * when it prices above what was charged, absorb the rest on the job row.
+ * Fal's late bill for a media run: refund down to it (one row per bucket), or, when it is
+ * above what was charged, the user keeps the price shown. Null when it is no media run.
  */
 export async function captureLateBill(o: { jobId: string; costUsd: number; events?: BillingEvent[] }): Promise<LateBill | null> {
-  const media = await mediaCaptureInputs(o.jobId, o.costUsd)
   const [g] = await sql<{ charged: number; run_id: string; quoted: number; price: (PriceRecord & { final?: FinalPrice }) | null }[]>`
     select coalesce(g.settled_credits, g.estimated_credits) as charged, m.run_id, m.quoted_cost_usd::float8 as quoted, m.price_lines as price
       from public.gateway_jobs g join public.media_jobs m on m.id = g.id
      where g.id = ${o.jobId}
   `
-  if (!media || !g) return null
+  if (!g) return null
   // A $0 bill (or free credits on our vendor account) never makes the user's job free: final at the charge.
   if (!(o.costUsd > 0)) {
     await captureCreditsOn({ requestId: o.jobId, falUsd: 0, falCredits: g.charged })
@@ -352,19 +351,17 @@ export async function captureLateBill(o: { jobId: string; costUsd: number; event
     return { skipped: true, kind: 'capture_zero_event', absorbedCredits: 0 }
   }
   if (g.price) return settleTableBill(o, { ...g, price: g.price })
-  const outcome = mediaCaptureOutcome({ ...media, holdCredits: g.charged })
-  const wanted = Math.max(media.formulaCredits, media.floorCredits)
-  const absorbedCredits = Math.max(0, wanted - outcome.finalCredits)
-  const result = await captureCreditsOn({ requestId: o.jobId, falUsd: o.costUsd, falCredits: outcome.finalCredits })
+  // A job from before the price table: its bill at our markup, never above what was charged; OkVevo pays the rest.
+  const wanted = (await legacyMediaCredits(o.costUsd)).credits
+  const credits = Math.min(g.charged, wanted)
+  const absorbedCredits = wanted - credits
+  const kind = absorbedCredits > 0 ? 'absorbed_cost_overage' : 'capture'
+  const result = await captureCreditsOn({ requestId: o.jobId, falUsd: o.costUsd, falCredits: credits })
   await finalizeMediaCapture({
-    jobId: o.jobId,
-    runId: g.run_id,
-    credits: outcome.finalCredits,
-    costUsd: o.costUsd,
-    kind: outcome.kind,
-    absorbed: absorbedCredits > 0 ? { credits: absorbedCredits, usd: (o.costUsd * absorbedCredits) / wanted, reason: outcome.kind } : undefined,
+    jobId: o.jobId, runId: g.run_id, credits, costUsd: o.costUsd, kind,
+    absorbed: absorbedCredits > 0 ? { credits: absorbedCredits, usd: (o.costUsd * absorbedCredits) / wanted, reason: kind } : undefined,
   })
-  return { skipped: result.skipped, kind: outcome.kind, absorbedCredits }
+  return { skipped: result.skipped, kind, absorbedCredits }
 }
 
 type BillReader = (requestId: string, startIso: string) => Promise<{ status: number; events: BillingEvent[] }>

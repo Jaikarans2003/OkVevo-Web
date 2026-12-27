@@ -5,22 +5,12 @@ import { mediaErrorBody, mediaErrorStatus, type MediaErrorCode } from './errors'
 import type { PriceRecord } from './usage'
 import type { Vendor } from './vendors'
 
-export type CostSource = 'live' | 'api' | 'manual' | 'manual_estimate' | 'price_table'
-
 export type RoutePrice = {
   vendor: Vendor
   vendorModelId: string
-  tierKey: string
   vendorCostUsd: number
-  /** Vendor price before any vendor sale, for the same settings (the list re-prices from it). */
-  listUsd: number
-  costSource: CostSource
-  costRowId: string | null
   settingsRowId: string
-  promotionId: string | null
-  percentOffApplied: number
   priceCredits: number
-  floorApplied: boolean
   /** Priced from media_prices: the lines and units, for the charge after the run. */
   price?: PriceRecord
 }
@@ -59,13 +49,8 @@ export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen
     media: {
       modelId: q.modelId,
       vendor: c.vendor,
-      tierKey: c.tierKey,
       vendorCostUsd: c.vendorCostUsd,
-      costSource: c.costSource,
-      costRowId: c.costRowId,
       settingsRowId: c.settingsRowId,
-      promotionId: c.promotionId,
-      percentOffApplied: c.percentOffApplied,
       priceCredits: c.priceCredits,
       holdCredits: q.holdCredits,
       ...(c.price ? { price: c.price } : {}),

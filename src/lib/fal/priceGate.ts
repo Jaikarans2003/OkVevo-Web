@@ -10,13 +10,8 @@ export const QUOTE_TTL_MS = 15 * 60 * 1000
 export type MediaQuoteSnapshot = {
   modelId: string
   vendor: Vendor
-  tierKey: string
   vendorCostUsd: number
-  costSource: string
-  costRowId: string | null
   settingsRowId: string
-  promotionId: string | null
-  percentOffApplied: number
   priceCredits: number
   holdCredits: number
   price?: PriceRecord

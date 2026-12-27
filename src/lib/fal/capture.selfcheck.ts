@@ -17,7 +17,6 @@ import {
   eventCostUsd,
   falCreditsFromUsd,
   MEDIA_CAPTURE_TIMEOUT_MS,
-  mediaCaptureOutcome,
   pickEvent,
   shouldSetCapturedFalse,
 } from '@/lib/fal/capture';
@@ -55,24 +54,6 @@ assert.equal(eventCostUsd({ cost_subtotal: null, cost_total: 0.35 }), 0.35);
 assert.deepEqual(billFor([{ request_id: 'a', cost_subtotal: 0.4 }, { request_id: 'b', cost_subtotal: 9 }, { request_id: 'a', cost_subtotal: 0.25 }, { request_id: 'a', cost_subtotal: 0 }], 'a').costUsd, 0.65);
 assert.equal(billFor([], 'a').costUsd, 0);
 assert.ok(pickEvent([{ request_id: 'abc', cost_total: '0.4' }], 'abc'));
-
-// Media final: never above hold; floor wins over a deep promotion; labels.
-assert.deepEqual(
-  mediaCaptureOutcome({ formulaCredits: 140, floorCredits: 70, holdCredits: 300, honoured: false }),
-  { finalCredits: 140, kind: 'capture' }
-);
-assert.deepEqual(
-  mediaCaptureOutcome({ formulaCredits: 50, floorCredits: 70, holdCredits: 300, honoured: false }),
-  { finalCredits: 70, kind: 'capture' }
-);
-assert.deepEqual(
-  mediaCaptureOutcome({ formulaCredits: 400, floorCredits: 200, holdCredits: 300, honoured: false }),
-  { finalCredits: 300, kind: 'absorbed_cost_overage' }
-);
-assert.deepEqual(
-  mediaCaptureOutcome({ formulaCredits: 400, floorCredits: 200, holdCredits: 300, honoured: true }),
-  { finalCredits: 300, kind: 'honoured_vendor_sale' }
-);
 
 assert.equal(shouldSetCapturedFalse({ provider: 'fal', status: 'settled' }), true);
 assert.equal(shouldSetCapturedFalse({ provider: 'openrouter', status: 'settled' }), false);

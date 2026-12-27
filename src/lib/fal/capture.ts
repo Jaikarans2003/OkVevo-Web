@@ -61,25 +61,6 @@ export function billFor(events: BillingEvent[], requestId: string): { costUsd: n
  * 60 min ≈ 2× the measured lag p95 (25 min) so nearly every job gets its real-cost refund. */
 export const MEDIA_CAPTURE_TIMEOUT_MS = 60 * 60 * 1000;
 
-/**
- * Media final (r6): uncapped = max(formula, floor) from SQL; final never
- * above the hold. Over the hold → honoured_vendor_sale when an honoured sale
- * row was active at quote time, else absorbed_cost_overage.
- */
-export function mediaCaptureOutcome(o: {
-  formulaCredits: number;
-  floorCredits: number;
-  holdCredits: number;
-  honoured: boolean;
-}): { finalCredits: number; kind: 'capture' | 'honoured_vendor_sale' | 'absorbed_cost_overage' } {
-  const uncapped = Math.max(o.formulaCredits, o.floorCredits);
-  if (uncapped <= o.holdCredits) return { finalCredits: uncapped, kind: 'capture' };
-  return {
-    finalCredits: o.holdCredits,
-    kind: o.honoured ? 'honoured_vendor_sale' : 'absorbed_cost_overage',
-  };
-}
-
 /** final credits = min(credits for cost_total, reserve). Never above reserve. */
 export function captureCharge(
   costTotalUsd: number,

@@ -282,7 +282,7 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
 
   const same = await newUser()
   const a = await finished(same, model)
-  assert.deepEqual(await captureLateBill({ jobId: a.id, costUsd: 0.502 }), { skipped: false, kind: 'capture', absorbedCredits: 0, fromTable: true }, 'within 1%: the same')
+  assert.deepEqual(await captureLateBill({ jobId: a.id, costUsd: 0.502 }), { skipped: false, kind: 'capture', absorbedCredits: 0 }, 'within 1%: the same')
   assert.equal((await row(a.id)).settle, 'final')
   await money(same, 'bill equal', 1000)
 
