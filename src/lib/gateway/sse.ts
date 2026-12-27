@@ -1,3 +1,5 @@
+import { withoutSupplier } from '@/lib/gateway/httpErrors';
+
 export type OpenRouterUsage = {
   prompt_tokens?: number;
   completion_tokens?: number;
@@ -41,20 +43,41 @@ export function absorbSseLine(scan: UsageScan, line: string): void {
   absorbDataPayload(scan, t.slice(5).trim());
 }
 
+/** A reply as the customer gets it: without our supplier's name and what we pay. The model's words stay as they are. */
+export function publicReply(json: string): string {
+  try {
+    const obj = JSON.parse(json);
+    delete obj.provider;
+    if (obj.error) obj.error = JSON.parse(withoutSupplier(JSON.stringify(obj.error)));
+    if (obj.usage) for (const key of ['cost', 'cost_details', 'is_byok']) delete obj.usage[key];
+    return JSON.stringify(obj);
+  } catch {
+    return json; // [DONE], or not JSON
+  }
+}
+
+function publicSseLine(line: string): string {
+  if (line.startsWith(':')) return withoutSupplier(line);
+  return line.startsWith('data:') ? `data: ${publicReply(line.slice(5).trim())}` : line;
+}
+
+/** Reads the complete lines of a chunk and gives them back as the customer gets them. */
 export function feedSseBytes(
   scan: UsageScan,
   carry: { text: string },
   chunk: Uint8Array,
   decoder: TextDecoder
-): void {
+): string {
   carry.text += decoder.decode(chunk, { stream: true });
   const lines = carry.text.split('\n');
   carry.text = lines.pop() ?? '';
   for (const line of lines) absorbSseLine(scan, line);
+  return lines.map((line) => `${publicSseLine(line)}\n`).join('');
 }
 
-export function finishSse(scan: UsageScan, carry: { text: string }): void {
+export function finishSse(scan: UsageScan, carry: { text: string }): string {
   if (carry.text.trim()) absorbSseLine(scan, carry.text);
+  return publicSseLine(carry.text);
 }
 
 export function absorbJsonBody(scan: UsageScan, text: string): void {

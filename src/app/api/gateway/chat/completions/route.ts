@@ -40,6 +40,7 @@ import {
   absorbJsonBody,
   feedSseBytes,
   finishSse,
+  publicReply,
   type UsageScan,
 } from '@/lib/gateway/sse';
 
@@ -333,7 +334,7 @@ export async function POST(request: NextRequest) {
         upstreamOk: upstream.ok,
       });
     }
-    return new Response(text, {
+    return new Response(publicReply(text), {
       status: upstream.status,
       headers: {
         'content-type': upstream.headers.get('content-type') || 'application/json',
@@ -345,6 +346,7 @@ export async function POST(request: NextRequest) {
   const scan: UsageScan = {};
   const carry = { text: '' };
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   const reader = upstream.body.getReader();
   let savedGenerationId = false;
 
@@ -365,9 +367,9 @@ export async function POST(request: NextRequest) {
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
-            controller.enqueue(value);
             const waiting = !scan.started;
-            feedSseBytes(scan, carry, value, decoder);
+            const lines = feedSseBytes(scan, carry, value, decoder);
+            if (lines) controller.enqueue(encoder.encode(lines));
             if (waiting && scan.started) timer.done({ request_id: requestId, model, stream, started: true });
             if (mustMeter && scan.id && !savedGenerationId) {
               savedGenerationId = true;
@@ -376,7 +378,8 @@ export async function POST(request: NextRequest) {
             }
           }
         }
-        finishSse(scan, carry);
+        const last = finishSse(scan, carry);
+        if (last) controller.enqueue(encoder.encode(last));
         if (mustMeter) {
           await settleCompletedChat({ uid, requestId, model, scan, upstreamOk: true });
         }

@@ -45,6 +45,8 @@ const REFUSAL = {
     metadata: { raw: 'model-x is rate-limited. Add your own key: https://openrouter.ai/settings/integrations or ask support@openrouter.ai', provider_name: 'OpenRouter' },
   },
 }
+/** The model's own words stay as they are, whatever they say. */
+const HELLO = 'hello नमस्ते → openrouter "cost": 1'
 let mode: Mode = 'done'
 let seq = 0
 const bills: Record<string, number> = {}
@@ -66,12 +68,20 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const now = mode
   if (now === 'refused') return Response.json(REFUSAL, { status: 429 })
   const id = `gen-${stamp}-${seq++}`
-  const usage = { prompt_tokens: now === 'bad' ? 1e12 : 100, completion_tokens: 50, cost: 0.004 }
-  if (now === 'bad' && JSON.parse(String(init?.body)).stream === false) return Response.json({ id, model: MODEL, choices: [], usage })
-  const chunks = [
-    { id, model: MODEL, choices: [{ delta: { content: 'hello' } }] },
-    ...(now === 'done' || now === 'bad' ? [{ id, model: MODEL, choices: [], usage }] : []),
-  ].map((c) => new TextEncoder().encode(`data: ${JSON.stringify(c)}\n\n`))
+  const usage = { prompt_tokens: now === 'bad' ? 1e12 : 100, completion_tokens: 50, cost: 0.004, cost_details: { upstream_inference_cost: 0.003 }, is_byok: false }
+  if ((now === 'bad' || now === 'done') && JSON.parse(String(init?.body)).stream === false) {
+    return Response.json({ id, provider: 'SomeSupplier', model: MODEL, choices: [{ message: { content: HELLO } }], usage })
+  }
+  // Every byte on its own, so letters and lines arrive in pieces.
+  const text = [
+    ': OPENROUTER PROCESSING\n\n',
+    ...[
+      { id, provider: 'SomeSupplier', model: MODEL, choices: [{ delta: { content: HELLO } }] },
+      ...(now === 'done' || now === 'bad' ? [{ id, provider: 'SomeSupplier', model: MODEL, choices: [], usage }, { id, error: REFUSAL.error, choices: [] }] : []),
+    ].map((c) => `data: ${JSON.stringify(c)}\n\n`),
+    ...(now === 'done' ? ['data: [DONE]'] : []),
+  ].join('')
+  const chunks = now === 'done' ? Array.from(new TextEncoder().encode(text), (b) => Uint8Array.of(b)) : [new TextEncoder().encode(text)]
   return new Response(
     new ReadableStream<Uint8Array>({
       async pull(c) {
@@ -172,6 +182,24 @@ test('one timing line per reply, with every step and no word of the user', async
     assert.equal(Number.isInteger(line.first_word_ms), started, how)
     assert.ok(!lines[0]!.includes(uid) && !lines[0]!.includes('hello'))
   }
+})
+
+test('a reply does not show our supplier or what we pay', async () => {
+  const uid = await user()
+  const hidden = /SomeSupplier|OpenRouter|OPENROUTER|cost_details|upstream_inference|is_byok|0\.00[34]/
+  const plain = (await chat(uid, 'done', { stream: false })).text
+  assert.doesNotMatch(plain, hidden)
+  assert.equal(JSON.parse(plain).choices[0].message.content, HELLO)
+  assert.deepEqual(JSON.parse(plain).usage, { prompt_tokens: 100, completion_tokens: 50 })
+  const lines = (await chat(uid)).text.split('\n').filter(Boolean)
+  assert.doesNotMatch(lines.join('\n'), hidden)
+  const data = lines.filter((l) => l.startsWith('data: {')).map((l) => JSON.parse(l.slice(6)))
+  assert.equal(data[0].choices[0].delta.content, HELLO)
+  assert.deepEqual(data[1].usage, { prompt_tokens: 100, completion_tokens: 50 })
+  assert.equal(data[2].error.code, 429)
+  assert.equal(lines.at(-1), 'data: [DONE]')
+  // The bill is still read: both replies were charged at the supplier's cost.
+  assert.equal((await sql`select 1 from credit_transactions where user_id = ${uid} and type = 'debit' and amount = 8`).length, 2)
 })
 
 // === Replies that ended ======================================================================
