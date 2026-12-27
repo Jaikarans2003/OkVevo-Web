@@ -1,6 +1,6 @@
 /**
  * Per-user Fal concurrency. One map for every metered Fal submit
- * (Nia image/video tools and the drama skill).
+ * (the app's image and video tools).
  *
  * Running = jobs we have handed to Fal (reserved / submitted).
  * Queued jobs hold credits but do not take a slot.
@@ -18,7 +18,7 @@
  *
  * Queue safety cap: 100 jobs per user. Balance is the real bound; 100
  * stops a tiny-job loop from writing unbounded Firestore docs. A long
- * drama plus retries fits under it.
+ * batch plus retries fits under it.
  *
  * Fal account concurrency (https://fal.ai/docs/documentation/model-apis/concurrency-limits):
  * new accounts start at 2 IN_PROGRESS requests and scale with paid invoices

@@ -273,7 +273,7 @@ export async function POST(request: NextRequest) {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
         'HTTP-Referer': env.siteUrl,
-        'X-Title': 'Nia',
+        'X-Title': 'OkVevo',
       },
       body: rawBody,
       signal: request.signal,

@@ -5,13 +5,13 @@ import SessionFrame, { type SessionLine } from './SessionFrame';
 const ITEMS: { title: string; body: string; tag: string; lines: SessionLine[] }[] = [
     {
         title: 'Sessions',
-        body: 'Talk to her in a chat that stays on your computer.',
+        body: 'Talk to OkVevo in a chat that stays on your computer.',
         tag: 'On this machine',
         lines: [{ role: 'you', text: 'Where did I leave the launch notes?' }],
     },
     {
         title: 'Tools',
-        body: 'She can read files, run the terminal, browse, and search.',
+        body: 'It can read files, run the terminal, browse, and search.',
         tag: 'Files, terminal, browser',
         lines: [
             { role: 'nia', text: 'I found the notes in Downloads and the matching thread in the browser.' },
@@ -25,13 +25,13 @@ const ITEMS: { title: string; body: string; tag: string; lines: SessionLine[] }[
     },
     {
         title: 'The screen',
-        body: 'With your approval, she can see the screen and use the apps on it.',
+        body: 'With your approval, it can see the screen and use the apps on it.',
         tag: 'Only with approval',
         lines: [{ role: 'note', text: 'Waiting for approval', tone: 'ochre' }],
     },
     {
         title: 'Beyond the window',
-        body: 'Reach her from a connected messaging app, or leave work on a schedule.',
+        body: 'Reach it from a connected messaging app, or leave work on a schedule.',
         tag: 'Messages and schedule',
         lines: [{ role: 'note', text: 'Scheduled on this computer', tone: 'petrol' }],
     },
@@ -42,7 +42,7 @@ export default function CapabilityPan() {
         <section id="capabilities" className="scroll-mt-24 bg-[#f6f1ec] px-6 pb-28 pt-36 text-[#2b2b2b] md:px-10 md:pb-36 md:pt-44">
             <div className="mx-auto max-w-[1120px]">
                 <h2 className="max-w-[12ch] text-5xl font-medium leading-[1.02] tracking-tight md:text-7xl">
-                    What she can do
+                    What OkVevo can do
                 </h2>
                 <div className="mt-16 divide-y divide-[#2b2b2b]/10 border-t border-[#2b2b2b]/10">
                     {ITEMS.map((item, index) => (

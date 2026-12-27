@@ -4,11 +4,11 @@ import CapabilityPan from '@/components/landing-page/CapabilityPan';
 import HowNiaWorks from '@/components/landing-page/HowNiaWorks';
 
 export const metadata: Metadata = {
-    title: 'What Nia can do',
-    description: 'Nia is a desktop agent. She works in sessions on your Mac or Windows computer, with tools, skills, and screen control you approve.',
+    title: 'What OkVevo can do',
+    description: 'OkVevo is a desktop agent. It works in sessions on your Mac or Windows computer, with tools, skills, and screen control you approve.',
     openGraph: {
-        title: 'What Nia can do',
-        description: 'Sessions, tools, skills, and approved screen control. Nia runs on your computer.',
+        title: 'What OkVevo can do',
+        description: 'Sessions, tools, skills, and approved screen control. OkVevo runs on your computer.',
     },
 };
 

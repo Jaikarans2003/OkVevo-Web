@@ -62,7 +62,7 @@ export default function AuthForm({
             console.error(err);
             bouncing.current = false;
             setReturning(false);
-            setError('Could not return to Nia. Try signing in again.');
+            setError('Could not return to OkVevo. Try signing in again.');
         }
     };
 
@@ -206,7 +206,7 @@ export default function AuthForm({
             {returning ? (
                 <div className="pt-status" role="status">
                     <span className="pt-badge"><Loader2 className="w-7 h-7 animate-spin" aria-hidden /></span>
-                    <h2>Returning to Nia…</h2>
+                    <h2>Returning to OkVevo…</h2>
                     <p className="sub">You can close this tab once the app opens.</p>
                 </div>
             ) : (
@@ -214,7 +214,7 @@ export default function AuthForm({
                 <div>
                     <h1>{isLogin ? 'Welcome back' : 'Create your account'}</h1>
                     <p className="sub" style={{ marginTop: 12 }}>
-                        {isLogin ? 'Sign in to manage your plan, credits and profile.' : 'One account for the OkVevo portal and the Nia app.'}
+                        {isLogin ? 'Sign in to manage your plan, credits and profile.' : 'One account for the OkVevo portal and app.'}
                     </p>
                 </div>
 

@@ -92,20 +92,20 @@ const Pricing = ({ user, onSuccessMax, onSuccessPro, showOnlyPlan }: PricingProp
         const featuresByPlan: Record<SelfServePlanType, string[]> = {
             starter: [
                 `${creditsLabel} monthly credits`,
-                'Nia desktop agent',
+                'OkVevo desktop agent',
                 'Local-first AI workflows',
                 'Standard model access',
             ],
             pro: [
                 `${creditsLabel} monthly credits`,
-                'Nia desktop agent',
+                'OkVevo desktop agent',
                 'Priority model routing',
                 'Extended session history',
                 'Email support',
             ],
             max: [
                 `${creditsLabel} monthly credits`,
-                'Nia desktop agent',
+                'OkVevo desktop agent',
                 'Highest model limits',
                 'Extended session history',
                 'Priority email support',

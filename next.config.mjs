@@ -85,15 +85,6 @@ const nextConfig = {
         ];
     },
 
-    async rewrites() {
-        return [
-            {
-                source: '/okvevo-masiv',
-                destination: '/masivpage',
-            },
-        ];
-    },
-
     images: {
         // ponytail: Firebase Hosting webframeworks /_next/image returns 500; raw /public paths are 200. Re-enable when sharp/optimizer works on Cloud Run.
         unoptimized: true,

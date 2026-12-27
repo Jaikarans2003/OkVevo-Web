@@ -116,7 +116,7 @@ function orHeaders(): HeadersInit {
   const key = process.env.OPENROUTER_API_KEY?.trim();
   const headers: Record<string, string> = {
     'HTTP-Referer': env.siteUrl,
-    'X-Title': 'Nia',
+    'X-Title': 'OkVevo',
   };
   if (key) headers.Authorization = `Bearer ${key}`;
   return headers;
