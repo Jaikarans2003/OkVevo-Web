@@ -192,7 +192,9 @@ const payments = () => sql`
 const subscriptions = () => sql`
   select s.id, s.created_at, b.owner_user_id as user_id, coalesce(nullif(u.email, ''), nullif(u.display_name, ''), o.name) as account, o.id::text as org_id,
          s.plan_type as plan, s.status, b.billing_cycle, s.charge_count::float8 as charges, s.last_payment_at, b.current_period_end as renews_on,
-         coalesce(s.cancel_at_cycle_end, false)::text as ends, s.last_payment_failure ->> 'errorDescription' as failure
+         coalesce(s.cancel_at_cycle_end, false)::text as ends, (s.last_payment_failure ->> 'failedAt')::timestamptz as failed_at,
+         case when s.last_payment_failure is not null then coalesce(s.last_payment_failure ->> 'errorDescription',
+           (select p.failure_reason from public.payments p where p.subscription_id = s.id and p.status = 'failed' order by p.paid_at desc limit 1)) end as failure
     from public.razorpay_subscriptions s
     left join public.billing_accounts b on b.id = s.billing_account_id
     left join public.users u on u.id = b.owner_user_id
@@ -300,7 +302,7 @@ export const TABLES: Record<string, Table> = {
     from: subscriptions, search: ['id', 'account'], sort: ['created_at', 'desc'], date: 'created_at', filters: { status: [...PLAN_STATUS, 'authenticated', 'created'], user_id: [], org_id: [] },
     cols: [
       col('created_at', 'Started', 'date'), col('account', 'Account', 'copy'), col('plan', 'Plan'), col('status', 'Status', 'status'), col('billing_cycle', 'Billing'), col('charges', 'Payments', 'number'),
-      col('last_payment_at', 'Last payment', 'date'), col('renews_on', 'Renews on', 'day'), col('ends', 'Ends then', 'status'), col('failure', 'Last failure', 'long'), col('id', 'Subscription', 'copy'),
+      col('last_payment_at', 'Last payment', 'date'), col('renews_on', 'Renews on', 'day'), col('ends', 'Ends then', 'status'), col('failed_at', 'Last failure', 'date'), col('failure', 'Reason', 'long'), col('id', 'Subscription', 'copy'),
     ],
   },
   credits: {

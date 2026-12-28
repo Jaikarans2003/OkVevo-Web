@@ -236,7 +236,7 @@ export async function makeSampleData(o: { stamp: string; days?: number; films?: 
   }
   for (const [p, plan, status] of [['asha', 'max', 'active'], ['farah', 'starter', 'active'], ['gopal', 'pro', 'active'], ['hema', 'starter', 'halted']] as const) {
     const id = p === 'asha' ? companies.group.walletId : (await getBillingByUserId(sql, uid(p)))!.id
-    await upsertRazorpaySubscription(sql, sub(p), id, { status, planType: plan, chargeCount: p === 'hema' ? 0 : 2, lastPaymentDate: p === 'hema' ? null : ago(10 * 24), ...(p === 'hema' ? { lastPaymentFailure: { errorDescription: 'The card was declined.' } } : {}) })
+    await upsertRazorpaySubscription(sql, sub(p), id, { status, planType: plan, chargeCount: p === 'hema' ? 0 : 2, lastPaymentDate: p === 'hema' ? null : ago(10 * 24), ...(p === 'hema' ? { lastPaymentFailure: { failedAt: ago(24).toISOString(), errorDescription: 'The card was declined.' } } : {}) })
   }
   await pay('asha', 19_900, 40 * 24)
   await pay('asha', 19_900, 10 * 24)

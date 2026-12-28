@@ -20,9 +20,9 @@ process.env.ADMIN_EMAILS = 'boss@okvevo.test, second@okvevo.test'
 const { NextRequest } = await import('next/server')
 const { sql } = await import('@/lib/db/client')
 const { auth } = await import('@/lib/firebase-admin')
-const { getBillingByOrgId, getBillingByUserId, updateBillingById } = await import('@/lib/db/wallet')
+const { getBillingByOrgId, getBillingByUserId, updateBillingById, upsertRazorpaySubscription } = await import('@/lib/db/wallet')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
-const { installRazorpayApiMock, postWebhook, razorpayCalls } = await import('@/lib/billing/layer1Harness')
+const { installRazorpayApiMock, postWebhook, razorpayCalls, resetRazorpayResponder, setRazorpayResponder } = await import('@/lib/billing/layer1Harness')
 const { authorizeOrg } = await import('@/lib/orgs/authorize')
 const { makeSampleData } = await import('./sampleData')
 const { creditsPerDay, overview } = await import('./overview')
@@ -252,6 +252,61 @@ assert.deepEqual((await findLedgerMismatches(sql)).length, 0, 'the sample itself
   assert.deepEqual(await hook('payment.captured', { status: 'captured' }), ['part_refunded', 500, ...who], 'an old event that comes late changes nothing')
   assert.deepEqual(await hook('refund.processed', { status: 'refunded', amount_refunded: 1900 }), ['refunded', 1900, ...who])
   assert.deepEqual(one(await all('users'), d.uid('hema')).total_paid, [{ currency: 'USD', minor: 0 }])
+}
+
+// --- A renewal that fails, as Razorpay really sends it (staging, 28 December 2026) ---
+// `payment.failed` holds only the payment: no notes and no subscription, just the invoice. Then `subscription.pending`,
+// which holds only the subscription. A failed UPI renewal has no payment at all: only the second message comes.
+{
+  await installRazorpayApiMock()
+  const T = Math.floor(Date.now() / 1000) - 3600
+  const REASON = 'We are facing some trouble completing your request at the moment. Please try again shortly.'
+  const failed = (name: string) => ({
+    id: `pay_${name}_${d.stamp}`, entity: 'payment', amount: 199900, currency: 'INR', status: 'failed', order_id: `order_${name}`, invoice_id: `inv_${name}_${d.stamp}`, international: false, method: 'card',
+    amount_refunded: 0, refund_status: null, captured: false, description: 'Recurring Payment via Subscription', card_id: 'card_1', bank: null, wallet: null, vpa: null, email: 'someone.else@example.com', contact: '+910000000000',
+    customer_id: 'cust_1', notes: [], fee: null, tax: null, error_code: 'SERVER_ERROR', error_description: REASON, error_source: 'internal', error_step: 'payment_authorization', error_reason: 'server_error', acquirer_data: { auth_code: null }, created_at: T,
+  })
+  const pending = (id: string, userId: string, wallet: string) => ({ subscription: { entity: { id, entity: 'subscription', plan_id: 'plan_1', customer_id: 'cust_1', status: 'pending', current_start: T, current_end: T + 2678400, charge_at: T + 86400, auth_attempts: 1, total_count: 12, paid_count: 1,
+    notes: { userId, planType: 'starter', billingPeriod: 'monthly', currency: 'INR', billing_account_id: wallet } } } })
+  const send = async (eventType: string, payload: Record<string, unknown>) => assert.equal((await postWebhook({ eventType, payload, createdAt: T })).status, 200, eventType)
+  const wallets = { farah: (await getBillingByUserId(sql, d.uid('farah')))!.id, asha: d.companies.group.walletId }
+  let razorpayUp = true
+  setRazorpayResponder(({ url }) => {
+    if (!razorpayUp) throw new Error('Razorpay is down')
+    const [, name] = url.match(/^\/invoices\/inv_([a-z]+)_/) ?? []
+    return { id: url.split('/').pop(), entity: 'invoice', subscription_id: name ? `sub_${d.stamp}_renew_${name}` : null, payment_id: null, status: 'issued' }
+  })
+  for (const who of ['farah', 'asha'] as const) {
+    const id = `sub_${d.stamp}_renew_${who}`
+    await upsertRazorpaySubscription(sql, id, wallets[who], { status: 'active', planType: 'starter', chargeCount: 1 })
+    // The first payment, which said who paid; a company has no single owner of its wallet.
+    await recordPayment({ ...failed(who), id: `pay_first_${who}_${d.stamp}`, status: 'captured', error_description: null }, { subscriptionId: id, notes: { userId: d.uid(who) } })
+    await send('payment.failed', { payment: { entity: failed(who) } })
+    const row = one(await all('payments'), failed(who).id)
+    assert.deepEqual([row.kind, row.status, row.subscription_id, row.user_label, row.company, row.failure_reason], ['subscription', 'failed', id, d.mail(who), who === 'asha' ? 'Sunrise Group' : null, REASON], who)
+    await send('subscription.pending', pending(id, d.uid(who), wallets[who]))
+    const sub = one(await all('subscriptions'), id)
+    assert.deepEqual([sub.status, new Date(sub.failed_at as string).getTime(), sub.failure], ['pending', T * 1000, REASON], who)
+  }
+  // UPI: no payment, so a date and no reason.
+  const upi = `sub_${d.stamp}_renew_upi`
+  await upsertRazorpaySubscription(sql, upi, wallets.farah, { status: 'active', planType: 'starter', chargeCount: 1 })
+  await send('subscription.pending', pending(upi, d.uid('farah'), wallets.farah))
+  const sub = one(await all('subscriptions'), upi)
+  assert.deepEqual([sub.status, new Date(sub.failed_at as string).getTime(), sub.failure], ['pending', T * 1000, null])
+  // The last try fails: the plan stops, and that is the last failure.
+  await postWebhook({ eventType: 'subscription.halted', payload: pending(upi, d.uid('farah'), wallets.farah), createdAt: T + 60 })
+  assert.equal(new Date(one(await all('subscriptions'), upi).failed_at as string).getTime(), (T + 60) * 1000)
+  // Razorpay does not answer: the payment is still listed, and the one-time reading links it later.
+  razorpayUp = false
+  const lost = { ...failed('farah'), id: `pay_lost_${d.stamp}` }
+  await send('payment.failed', { payment: { entity: lost } })
+  assert.equal(one(await all('payments'), lost.id).subscription_id, null)
+  const list = <T>(items: T[]) => ({ all: async () => ({ items }) })
+  await readPastPayments({ payments: list([lost]), invoices: list([{ id: lost.invoice_id, payment_id: null, subscription_id: `sub_${d.stamp}_renew_farah` }]) }, recordPayment)
+  const found = one(await all('payments'), lost.id)
+  assert.deepEqual([found.kind, found.subscription_id, found.user_label], ['subscription', `sub_${d.stamp}_renew_farah`, d.mail('farah')], 'an unpaid invoice names no payment, but the payment names its invoice')
+  resetRazorpayResponder()
 }
 
 // --- Payments of the past, read once from Razorpay ---
