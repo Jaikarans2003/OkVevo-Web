@@ -66,8 +66,10 @@ firebase deploy --only apphosting --project okvevo-testing --force --non-interac
 
 ```bash
 ./scripts/ops-billing-finish.sh --project okvevo-testing --origin https://okvevo-web--okvevo-testing.us-central1.hosted.app
-./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com
+./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com --infra-only
 ```
+
+Without `--infra-only` the script deploys the website from `apphosting.yaml`, the staging copy, so it refuses that for production. It also refuses an `--origin` that belongs to the other project.
 
 Requires `.ops-billing-secrets.env` on the machine that runs it (never commit). Production cron must exist before yearly INR/USD subscribers go live.
 

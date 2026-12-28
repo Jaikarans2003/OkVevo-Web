@@ -3,8 +3,8 @@
 # Usage (from OkVevo-Web/):
 #   ./scripts/ops-billing-finish.sh
 #   ./scripts/ops-billing-finish.sh --project okvevo-testing --origin https://okvevo-web--okvevo-testing.us-central1.hosted.app
-#   ./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com
-#   --infra-only: timers + capture job only (no App Hosting deploy, no secrets file). Rebuilds production.
+#   ./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com --infra-only
+#   --infra-only: timers + capture job only (no App Hosting deploy, no secrets file). Production needs it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SECRETS="$ROOT/.ops-billing-secrets.env"
@@ -49,6 +49,18 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# apphosting.yaml here is the staging copy: a full run anywhere else would put staging's settings live.
+if [[ "$PROJECT" != okvevo-testing ]] && (( ! INFRA_ONLY )); then
+  echo "Refused: a full run deploys the staging website. For $PROJECT add --infra-only; its website is deployed by GitHub Actions." >&2
+  exit 1
+fi
+# The timers carry the project's own secret: they must call the project's own website.
+if [[ "$PROJECT" == text2video-16cbf && "$ORIGIN" != https://www.okvevo.com ]] ||
+   [[ "$PROJECT" != text2video-16cbf && "$ORIGIN" == https://www.okvevo.com ]]; then
+  echo "Refused: $ORIGIN is not the website of $PROJECT. Set --origin." >&2
+  exit 1
+fi
 
 if (( ! INFRA_ONLY )); then
   if [[ ! -f "$SECRETS" ]]; then
