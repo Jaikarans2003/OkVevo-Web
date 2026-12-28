@@ -100,7 +100,7 @@ export async function POST(request: NextRequest) {
         const requestedCurrency: BillingCurrency = parseBillingCurrency(currencyRaw, 'USD');
         const liveSub =
             !!billing.razorpaySubscriptionId &&
-            (billing.planStatus === 'active' || billing.planStatus === 'authenticated');
+            (isEntitled(billing) || billing.planStatus === 'authenticated');
         const currency: BillingCurrency = liveSub
             ? (billing.currency ?? 'USD')
             : requestedCurrency;

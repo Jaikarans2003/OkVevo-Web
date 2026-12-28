@@ -475,8 +475,9 @@ export async function POST(request: NextRequest) {
 
                 // Upgrade: cancel old at cycle end after the replacement is applied.
                 // Downgrade already cancelled on subscription.authenticated; helper is idempotent.
+                // A message that broke off after the grant comes again: the wallet runs on this plan already.
                 if (
-                    activatedDecision.apply &&
+                    (activatedDecision.apply || webhookUser.billing.razorpaySubscriptionId === subscription.id) &&
                     notes.replacing_subscription_id &&
                     notes.upgrade_flow === 'true'
                 ) {

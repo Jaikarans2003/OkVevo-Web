@@ -55,11 +55,13 @@ export async function cancelReplacedPlan(o: {
 export async function listUncancelledReplacedPlans(): Promise<Parameters<typeof cancelReplacedPlan>[0][]> {
   const rows = await sql`
     select distinct on (o.id) o.id as old_id, n.id as new_id, b.id as account_id, b.current_period_end,
-           b.razorpay_subscription_id = n.id as moved
+           b.razorpay_subscription_id is distinct from o.id as moved
       from razorpay_subscriptions n
       join razorpay_subscriptions o on o.id = n.replacing_subscription_id
       join billing_accounts b on b.id = n.billing_account_id
-     where (b.razorpay_subscription_id = n.id or (b.razorpay_subscription_id = o.id and b.has_scheduled_changes))
+     where case when b.razorpay_subscription_id = o.id then b.has_scheduled_changes
+                -- The wallet may have moved on once more since (a second upgrade).
+                else b.razorpay_subscription_id = n.id or n.activated_at is not null end
        and o.cancel_at_cycle_end is not true and coalesce(o.status, '') <> all(${ENDED})
      order by o.id, moved desc
   `

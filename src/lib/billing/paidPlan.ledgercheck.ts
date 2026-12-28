@@ -69,7 +69,7 @@ async function spend(p: Plan, amount: number) {
   await updateBillingByUserId(sql, p.uid, { allocationBalance: w.allocationBalance - amount })
 }
 /** Buys on the price page; the new plan as Razorpay would report it, with the notes our route sent. */
-async function buy(p: Plan, body: { planType: 'starter' | 'pro'; billingPeriod: 'monthly' | 'annual' }) {
+async function buy(p: Plan, body: { planType: 'starter' | 'pro'; billingPeriod: 'monthly' | 'annual'; currency?: 'INR' | 'USD' }) {
   resetRazorpayCalls()
   setRazorpayResponder((c) => (c.url === '/subscriptions' ? { id: `${p.sub}_new`, short_url: 'https://rzp.io/x' } : { status: 'cancelled' }))
   const r = await callBillingRoute(buyRoute as never, p.uid, body)
@@ -198,6 +198,34 @@ scenario('a smaller plan waits, the cancel of the old one fails: the timer tries
   assert.deepEqual((await has(p)).slice(0, 4), ['pro', 'monthly', 'active', PRO])
 })
 
+scenario('the message of an upgrade breaks off after the credits: when it comes again, the old plan is cancelled', async () => {
+  const p = person('brokeoff')
+  setClock(new Date(JAN.start))
+  await send(event.activated(p, JAN))
+  setClock(new Date(JAN.start + 5 * DAY))
+  const next: Plan = { uid: p.uid, sub: `${p.sub}_pro`, plan: 'pro', notes: { upgrade_flow: 'true', replacing_subscription_id: p.sub, schedule_change_at: 'now' } }
+  const message = { ...event.activated(next, { start: JAN.start + 5 * DAY, end: at('2027-02-27T18:30:00Z') }), eventId: `evt-brokeoff-${stamp}` }
+  resetRazorpayCalls()
+  await sql.unsafe(`create function pp_link() returns trigger language plpgsql as $$ begin if new.replacing_subscription_id is not null then raise exception 'broke off'; end if; return new; end $$;
+    create trigger pp_link before insert or update on razorpay_subscriptions for each row execute function pp_link()`)
+  try { assert.equal((await postWebhook(message)).status, 500) } finally { await sql.unsafe('drop trigger pp_link on razorpay_subscriptions; drop function pp_link()') }
+  assert.deepEqual([await cancelled(p), (await has(p))[4]], [false, next.sub], 'the wallet runs on the new plan, the old one still charges')
+  assert.equal((await postWebhook(message)).status, 200)
+  assert.deepEqual([await cancelled(p), cancels().length], [true, 1])
+  assert.deepEqual(await has(p), ['pro', 'monthly', 'active', STARTER + PRO, next.sub], 'credits once')
+})
+scenario('two upgrades before the first old plan could be cancelled: the timer cancels it too', async () => {
+  const p = await upgrade('twice', () => { throw new Error('gateway timeout') })
+  resetRazorpayResponder()
+  const max: Plan = { uid: p.uid, sub: `${p.sub}_max`, plan: 'pro', billing: 'annual', notes: { upgrade_flow: 'true', replacing_subscription_id: `${p.sub}_pro`, schedule_change_at: 'now' } }
+  await send(event.activated(max, { start: JAN.start + 5 * DAY, end: at('2028-01-30T18:30:00Z') }))
+  assert.equal(await cancelled(p), false)
+  resetRazorpayCalls()
+  assert.equal(await timer(JAN.start + 6 * DAY), 200)
+  assert.deepEqual([await cancelled(p), cancels().map((c) => c[0])], [true, [p.sub]], 'never the plan that is paid now')
+  assert.equal((await has(p))[4], max.sub)
+})
+
 // === One month, once ===========================================================================
 for (const order of [['charged', 'activated'], ['activated', 'charged']] as const) {
   scenario(`a late renewal is paid (${order.join(', then ')}): one month of credits`, async () => {
@@ -223,6 +251,13 @@ scenario('Razorpay calls a yearly plan completed after its only payment: the pai
   assert.equal((await wallet(p)).allocationBalance, STARTER)
   await timer(year.end + DAY)
   assert.equal((await wallet(p)).allocationBalance, 0, 'and ends with it')
+  assert.equal((await buy(p, { planType: 'starter', billingPeriod: 'annual', currency: 'INR' })).status, 200, 'nothing runs any more: any currency')
+})
+scenario('a plan that is paid now keeps its currency', async () => {
+  const p = person('currency')
+  setClock(new Date(JAN.start))
+  await send(event.activated(p, JAN))
+  assert.equal((await buy(p, { planType: 'pro', billingPeriod: 'monthly', currency: 'INR' })).status, 400)
 })
 
 let failures = 0
