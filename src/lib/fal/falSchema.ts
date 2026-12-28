@@ -1,15 +1,7 @@
 /**
- * Fal request contract. Source of truth: Fal's OpenAPI input schema per
- * endpoint id, pinned in ./schemas (scripts/pin-fal-schemas.ts) and mirrored
- * byte-identical in hermes-agent/okvevo/fal-schemas/ for the drama adapter.
- *
- * The submit guard validates the FINAL Fal body (after media resolution)
- * against the pinned schema before any hold. Fal's schemas leave
- * additionalProperties open, so objects are closed here: a field the schema
- * does not declare is an error, not something Fal silently ignores.
+ * Fal's OpenAPI input schema per endpoint id, pinned in ./schemas
+ * (scripts/pin-fal-schemas.ts). The fal-drift cron compares them with the live ones.
  */
-
-import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv';
 
 import { canonicalBodyHash } from '@/lib/fal/idempotency';
 
@@ -66,86 +58,6 @@ export function inputSchemaName(doc: OpenApiDoc, endpoint: string): string {
   } | undefined)?.content?.['application/json']?.schema?.$ref;
   if (!ref) throw new Error(`no request body schema for ${endpoint}`);
   return ref.split('/').pop() as string;
-}
-
-function closed(schemas: Record<string, JsonSchema>): Record<string, JsonSchema> {
-  const out: Record<string, JsonSchema> = {};
-  for (const [name, schema] of Object.entries(schemas)) {
-    out[name] =
-      schema.properties && schema.additionalProperties === undefined
-        ? { ...schema, additionalProperties: false }
-        : schema;
-  }
-  return out;
-}
-
-const ajv = new Ajv({ allErrors: true, strict: false });
-const compiled = new Map<string, ValidateFunction>();
-
-function validatorFor(endpoint: string): ValidateFunction | null {
-  const pinned = PINNED_SCHEMAS[endpoint];
-  if (!pinned) return null;
-  let validate = compiled.get(endpoint);
-  if (!validate) {
-    const doc = pinned.openapi;
-    validate = ajv.compile({
-      $ref: `#/components/schemas/${inputSchemaName(doc, endpoint)}`,
-      components: { schemas: closed(doc.components.schemas) },
-    });
-    compiled.set(endpoint, validate);
-  }
-  return validate;
-}
-
-export type FieldError = { field: string; message: string };
-
-function fieldOf(err: ErrorObject): string {
-  const params = err.params as Record<string, unknown>;
-  const leaf =
-    typeof params.missingProperty === 'string'
-      ? params.missingProperty
-      : typeof params.additionalProperty === 'string'
-        ? params.additionalProperty
-        : '';
-  const base = err.instancePath.replace(/^\//, '').replaceAll('/', '.');
-  return [base, leaf].filter(Boolean).join('.') || '(body)';
-}
-
-function messageOf(err: ErrorObject): string {
-  if (err.keyword === 'additionalProperties') return 'is not a field in the Fal schema';
-  if (err.keyword === 'required') return 'is required';
-  if (err.keyword === 'enum') {
-    return `must be one of ${JSON.stringify((err.params as { allowedValues: unknown[] }).allowedValues)}`;
-  }
-  return err.message ?? err.keyword;
-}
-
-/**
- * Field errors for a final Fal body, or [] when it matches the pinned schema.
- * An endpoint with no pinned schema is itself an error (fail closed).
- */
-export function falBodyErrors(endpoint: string, body: Record<string, unknown>): FieldError[] {
-  const validate = validatorFor(endpoint);
-  if (!validate) return [{ field: '(endpoint)', message: `no pinned Fal schema for ${endpoint}` }];
-  if (validate(body)) return [];
-  const seen = new Set<string>();
-  const out: FieldError[] = [];
-  for (const err of validate.errors ?? []) {
-    if (err.keyword === 'anyOf' || err.keyword === 'oneOf') continue;
-    const row = { field: fieldOf(err), message: messageOf(err) };
-    const key = `${row.field} ${row.message}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(row);
-    }
-  }
-  return out;
-}
-
-export function fieldErrorText(endpoint: string, errors: FieldError[]): string {
-  return `Fal request does not match the ${endpoint} schema: ${errors
-    .map((e) => `${e.field} ${e.message}`)
-    .join('; ')}`;
 }
 
 export type SchemaDriftLine = { endpoint: string; level: 'HIGH' | 'INFO'; note: string };

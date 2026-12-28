@@ -1,7 +1,7 @@
 /**
  * Media error codes and the sentences users see (addendum 1 D; content row per addendum 2).
  * Vendors map their own replies with `readError`; raw vendor text goes to logs only.
- * Shape stays `{ error: { code, message } }` because v1.0.1 reads it.
+ * Shape: `{ error: { code, message } }`.
  */
 export const MEDIA_ERROR_CODES = [
   'invalid_setting',
@@ -69,7 +69,7 @@ const RULES: Record<MediaErrorCode, { status: number; retryable: boolean; messag
   credits_held: {
     status: 429,
     retryable: true,
-    message: 'Credits are reserved for generations still running. Please try again shortly.',
+    message: 'Credits are held for chats and generations that are still running or were just stopped. Please try again shortly.',
   },
   refund_pending: {
     status: 429,
@@ -78,14 +78,6 @@ const RULES: Record<MediaErrorCode, { status: number; retryable: boolean; messag
   },
   plan_inactive: { status: 403, retryable: false, message: 'Your plan is not active.' },
   internal_error: { status: 500, retryable: true, message: 'Something went wrong on our side. You were not charged.' },
-}
-
-export function isMediaErrorCode(v: unknown): v is MediaErrorCode {
-  return typeof v === 'string' && Object.hasOwn(RULES, v)
-}
-
-export function mediaErrorMessage(code: MediaErrorCode): string {
-  return RULES[code].message
 }
 
 export function mediaErrorStatus(code: MediaErrorCode): number {
@@ -106,6 +98,31 @@ export function mediaErrorBody(
       ...rest,
     },
   }
+}
+
+/**
+ * Why a job failed → what its user reads. Every sentence says the credits are back and what to do
+ * next, and never names a vendor. Reasons not listed read as the default.
+ */
+const FAILED_JOB: Record<string, [MediaErrorCode, string]> = {
+  content_rejected: ['content_rejected', 'This request was declined by the content rules. Your credits were returned. Try a different prompt or file.'],
+  invalid_setting: ['invalid_setting', 'This model could not use one of the settings. Your credits were returned. Change the settings and try again.'],
+  unsupported_file: ['unsupported_file', 'One of the files could not be used. Your credits were returned. Check its format and size, then try again.'],
+  model_unavailable: ['model_unavailable', 'This model is temporarily unavailable. Your credits were returned. Try again later or pick another model.'],
+  plan_inactive: ['plan_inactive', 'Your plan is not active, so this did not start. Your credits were returned. Renew your plan, then try again.'],
+  canceled: ['generation_failed', 'This generation was stopped. Your credits were returned.'],
+  timed_out: ['generation_failed', 'This took too long and was stopped. Your credits were returned. Please try again.'],
+  file_not_saved: ['generation_failed', 'The finished file could not be saved. Your credits were returned. Please try again.'],
+  no_output: ['generation_failed', 'The model finished without a file. Your credits were returned. Try again or change your prompt.'],
+}
+const SAME_AS: Record<string, string> = { content_blocked: 'content_rejected', cancelled: 'canceled', unknown_output: 'file_not_saved' }
+
+export function failedJobError(reason: string | null | undefined) {
+  const [code, message] = FAILED_JOB[SAME_AS[reason ?? ''] ?? reason ?? ''] ?? [
+    'generation_failed' as const,
+    'The generation failed. Your credits were returned. Please try again.',
+  ]
+  return mediaErrorBody(code, { message }).error
 }
 
 export function mediaErrorResponse(code: MediaErrorCode, extra?: Parameters<typeof mediaErrorBody>[1]): Response {

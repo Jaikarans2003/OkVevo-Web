@@ -122,11 +122,6 @@ assert.equal(
   }).credits,
   0
 );
-// Alias + zero rates must not be treated as free: gate forces reserve path
-assert.equal(
-  isRouterAliasModel('openrouter/auto-beta') && !hasPositiveRates(zeroRates),
-  true
-);
 
 assert.equal(
   settleBillModel('openrouter/auto-beta', 'anthropic/claude-sonnet-5'),
@@ -158,9 +153,8 @@ const routeSrc = fs.readFileSync(
   'utf8'
 );
 assert.match(routeSrc, /resolveChatReserveRates/);
-assert.match(routeSrc, /isRouterAliasModel/);
 assert.match(routeSrc, /allowedModelsFromBody/);
-assert.match(routeSrc, /mustMeter/);
+assert.match(routeSrc, /if \(!hasPositiveRates\(rates\)\)/, 'every reply is metered');
 
 const debitSrc = fs.readFileSync(path.join(dir, 'debit.ts'), 'utf8');
 assert.match(debitSrc, /settleBillModel/);

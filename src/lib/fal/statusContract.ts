@@ -1,5 +1,5 @@
 /**
- * Status-poll contract with the Python fal_client SDK Nia ships (0.13.1).
+ * Status-poll contract with the Python fal_client SDK (0.13.1).
  *
  * fal_client._parse_status accepts ONLY the statuses IN_QUEUE, IN_PROGRESS,
  * COMPLETED and reads data["logs"] unconditionally for IN_PROGRESS and
@@ -17,11 +17,13 @@
  * https://fal.ai/docs/documentation/model-apis/request-errors
  */
 
+import { failedJobError } from '@/lib/media/errors';
+
 /** Settled shortcut body: SDK requires the logs key on COMPLETED. */
 export const SETTLED_STATUS_BODY = { status: 'COMPLETED', logs: [] as unknown[] };
 
 /** Released (cancelled / credit-released) job: HTTP error, never a status JSON. */
-export const RELEASED_STATUS = { http: 499, message: 'cancelled' } as const;
+export const RELEASED_STATUS = { http: 499, message: failedJobError('canceled').message };
 
 /** Upstream failure proxied with a 2xx would crash _parse_status — use 500. */
 export const FAILED_STATUS_HTTP = 500;

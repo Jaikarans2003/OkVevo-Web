@@ -25,10 +25,9 @@ if (
 
 const results = [];
 
-// Drama, billing, and rules checks must exist. A missing file is a failure,
+// Billing and rules checks must exist. A missing file is a failure,
 // not a skip. Sibling-repo checks do not live here.
 const requiredChecks = [
-  'src/lib/fal/dramaGate.selfcheck.ts',
   'src/lib/fal/idempotency.selfcheck.ts',
   'src/lib/fal/capture.selfcheck.ts',
   'src/lib/fal/storageRules.selfcheck.ts',
@@ -40,7 +39,7 @@ const requiredChecks = [
 ];
 for (const rel of requiredChecks) {
   if (!fs.existsSync(path.join(ROOT, rel))) {
-    record(rel, 'fail', 'required drama, billing, or rules check is missing');
+    record(rel, 'fail', 'required billing or rules check is missing');
   }
 }
 

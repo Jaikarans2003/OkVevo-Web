@@ -4,7 +4,7 @@
  * shape both return. Errors carry our code only, never a vendor name.
  */
 import { sql } from '@/lib/db/client'
-import { isMediaErrorCode, mediaErrorBody } from './errors'
+import { failedJobError } from './errors'
 import type { MediaOutput } from './finish'
 import { signMediaOutput } from './outputStorage'
 import { checkJob, readTimerJob } from './timer'
@@ -31,11 +31,13 @@ type JobRow = {
   settled_at: Date | null
   created_at: Date
   updated_at: Date
+  draft_until: string | null
 }
 
 async function readJob(uid: string, id: string): Promise<JobRow | null> {
   const [r] = await sql<JobRow[]>`
-    select id, user_id, model_id, state, client_ref, outputs, error, held_credits, settled_price_credits, settled_at, created_at, updated_at
+    select id, user_id, model_id, state, client_ref, outputs, error, held_credits, settled_price_credits, settled_at, created_at, updated_at,
+           payload -> 'draft' ->> 'until' as draft_until
       from public.media_jobs where id = ${id} and user_id = ${uid}
   `
   return r ?? null
@@ -44,7 +46,6 @@ async function readJob(uid: string, id: string): Promise<JobRow | null> {
 export async function jobView(r: JobRow) {
   const done = r.state === 'completed'
   const failed = r.state === 'failed'
-  const code = r.error?.code
   return {
     id: r.id,
     model: r.model_id,
@@ -58,7 +59,9 @@ export async function jobView(r: JobRow) {
         }))
       : [],
     available_until: done && r.settled_at ? new Date(r.settled_at.getTime() + KEEP_DAYS * 864e5).toISOString() : null,
-    error: failed ? mediaErrorBody(isMediaErrorCode(code) ? code : 'generation_failed').error : null,
+    // A draft: until when it can still be finished in full quality.
+    ...(done && r.draft_until ? { draft_until: r.draft_until } : {}),
+    error: failed ? failedJobError(r.error?.code) : null,
     created_at: r.created_at.toISOString(),
     updated_at: r.updated_at.toISOString(),
   }
@@ -78,7 +81,7 @@ export async function listJobs(uid: string, after: string | null, limit = LIST_L
   const c = decodeCursor(after)
   const rows = await sql<(JobRow & { cursor_at: string })[]>`
     select id, user_id, model_id, state, client_ref, outputs, error, held_credits, settled_price_credits, settled_at, created_at, updated_at,
-           updated_at::text as cursor_at
+           payload -> 'draft' ->> 'until' as draft_until, updated_at::text as cursor_at
       from public.media_jobs
      where user_id = ${uid}
        -- A change still committing can carry an older updated_at; stay behind it so the cursor never skips one.

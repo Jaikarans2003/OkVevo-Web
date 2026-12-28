@@ -26,7 +26,7 @@ const {
 const {
   loadAllocationLots,
   remainingByLot,
-  remainingForSubscription,
+  keptOnRefresh,
 } = await import('@/lib/billing/allocationLots')
 const { expireAllocationLotsForWallet } = await import('@/lib/billing/expireAllocationLots')
 const {
@@ -439,7 +439,7 @@ await grantCredits({
 ba = await sql`select allocation_balance from billing_accounts where id = ${lotId}`
 assert.equal(Number(ba[0]!.allocation_balance), 3000) // annual 1000 + monthly 2000
 assert.equal(
-  remainingForSubscription(await loadAllocationLots(sql, lotId), 3000, 'sub_annual'),
+  keptOnRefresh(await loadAllocationLots(sql, lotId), 3000, 'sub_monthly'),
   1000
 )
 

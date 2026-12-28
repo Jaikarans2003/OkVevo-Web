@@ -23,10 +23,10 @@ finishDeps.save = async ({ runId, index }) => {
   return { path, signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString(), bytes: 12 }
 }
 const madeFile = { images: [{ url: 'https://vendor.test/made.png' }] }
-const { mediaQuoteSnapshot, quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
+const { mediaQuoteSnapshot } = await import('./quote')
 const { vendors } = await import('./vendors')
-// Approved manual prices only: every estimate fails, nothing leaves the machine.
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { listMediaAttempts, planMediaAttempts, resolveAttemptResult } = await import('./attempts')
 type Submitters = import('./attempts').VendorSubmitters
 type SubmitResult = Awaited<ReturnType<Submitters['submit']>>
@@ -36,19 +36,16 @@ const modelId = `ledger-failover-${stamp}`
 const falPath = `ledger/failover-${stamp}`
 const hfPath = `ledger/hf-failover-${stamp}`
 
-await sql`
-  insert into public.media_models (id, display_name, type, kind, status)
-  values (${modelId}, 'Ledger failover', 'image', 'model', 'active')
-`
-await sql`
-  insert into public.media_model_routes (model_id, vendor, vendor_model_id, available)
-  values (${modelId}, 'fal', ${falPath}, true), (${modelId}, 'higgsfield', ${hfPath}, true)
-`
-await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-  values ('fal', ${falPath}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request'),
-         ('higgsfield', ${hfPath}, 'default', 0.12, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-`
+// Only fal takes a seed.
+await seedProduct(
+  sql,
+  modelId,
+  [
+    { vendor: 'fal', path: falPath, properties: { seed: { type: 'integer' } }, lines: [{ meter: 'request', usd: 0.1 }] },
+    { vendor: 'higgsfield', path: hfPath, lines: [{ meter: 'request', usd: 0.12 }] },
+  ],
+  'image'
+)
 
 let seq = 0
 
@@ -87,12 +84,12 @@ async function startRun(submitters: Submitters, model = modelId, order = ['fal',
     topUpBalance: 0,
     currentPeriodEnd: new Date(Date.now() + 30 * 864e5),
   })
-  const q = await quoteMediaModel({ modelOrEndpoint: model, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: model, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
   if ('error' in q) throw new Error(q.error)
   assert.deepEqual(
     q.candidates.map((c) => c.vendor),
     order,
-    'cheapest manual route first'
+    'cheapest vendor first'
   )
   assert.equal(q.holdCredits, 240, 'hold = highest route price (0.12 × 2 × 1000)')
   const reserved = await reserveFalRun({
@@ -170,19 +167,10 @@ async function finishMedia(holdId: string) {
   const hfFirst = `ledger-hf-first-${stamp}`
   const falBackup = `ledger/fal-backup-${stamp}`
   const hfMain = `ledger/hf-main-${stamp}`
-  await sql`
-    insert into public.media_models (id, display_name, type, kind, status)
-    values (${hfFirst}, 'Ledger HF first', 'video', 'model', 'active')
-  `
-  await sql`
-    insert into public.media_model_routes (model_id, vendor, vendor_model_id, available)
-    values (${hfFirst}, 'higgsfield', ${hfMain}, true), (${hfFirst}, 'fal', ${falBackup}, true)
-  `
-  await sql`
-    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-    values ('higgsfield', ${hfMain}, 'default', 0.10, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request'),
-           ('fal', ${falBackup}, 'default', 0.12, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-  `
+  await seedProduct(sql, hfFirst, [
+    { vendor: 'higgsfield', path: hfMain, lines: [{ meter: 'request', usd: 0.1 }] },
+    { vendor: 'fal', path: falBackup, lines: [{ meter: 'request', usd: 0.12 }] },
+  ])
   const calls: string[] = []
   const { uid, runId, holdId, outcome } = await startRun(
     fakes(
@@ -302,7 +290,7 @@ async function finishMedia(holdId: string) {
     ['higgsfield', 'fal']
   )
   globalThis.fetch = realFetch
-  assert.deepEqual(outcome, { ok: false, status: 499, message: 'cancelled' })
+  assert.deepEqual(outcome, { ok: false, status: 499, message: 'This generation was stopped. Your credits were returned.' })
   assert.deepEqual(hit, [`POST ${base}/cancel`, `GET ${base}/status`])
   assert.equal((await readGatewayJob(holdId))?.status, 'released')
   assert.equal(await balance(uid), 1000, 'cancelled job is not charged')
@@ -311,7 +299,7 @@ async function finishMedia(holdId: string) {
 // --- Quote errors in OkVevo names: lookup by name, nearest models, fewest-problem route. ---
 {
   const quote = (model: string, args: Record<string, unknown>) =>
-    quoteMediaModel({ modelOrEndpoint: model, args, runId: `q-${stamp}`, uid: 'ledger-user', canonical: true })
+    quoteProduct({ modelOrEndpoint: model, args, runId: `q-${stamp}`, uid: 'ledger-user', canonical: true })
   await sql`update public.media_models set display_name = ${`Ledger Failover ${stamp}`} where id = ${modelId}`
   const byName = await quote(`ledger FAILOVER ${stamp}`, { prompt: 'x' })
   assert.ok(!('error' in byName) && byName.modelId === modelId, 'display name finds the model')
@@ -328,14 +316,6 @@ async function finishMedia(holdId: string) {
     [['duration', 'not_allowed']]
   )
 
-  await sql`
-    update public.media_model_routes
-       set vendor_input_schema = case vendor
-         when 'fal' then ${sql.json({ json_schema: { properties: { prompt: { type: 'string' }, seed: { type: 'integer' } } } })}
-         else ${sql.json({ json_schema: { properties: { prompt: { type: 'string' } } } })}
-       end
-     where model_id = ${modelId}
-  `
   const unsupported = await quote(modelId, { prompt: 'x', seed: 1, num_outputs: 2 })
   assert.ok('error' in unsupported && unsupported.body?.error.code === 'invalid_setting')
   assert.deepEqual(

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { env } from '@/config/env';
 
 export const metadata: Metadata = {
-    title: 'OKVEVO Pricing - Best AI Video Generator Plans for Creators | India',
+    title: 'OkVevo Plans and Pricing',
     description: 'OKVEVO AI pricing: Affordable plans for Instagram creators, YouTubers & businesses. Best AI video generator India. Create viral reels, faceless videos & AI influencer content. Free trial available.',
     keywords: [
         'OKVEVO pricing', 'OKVEVO AI pricing', 'AI video generator pricing', 'AI video generator plans',

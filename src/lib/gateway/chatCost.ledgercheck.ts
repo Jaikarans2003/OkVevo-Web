@@ -26,6 +26,17 @@ const stamp = Date.now().toString(16)
 const MODEL = `ledger/chat-${stamp}`
 // 1e-6 / 2e-6 USD per token: the hold (4,096 + 4,096 tokens) is 25 credits.
 const pricing = { prompt: '0.000001', completion: '0.000002' }
+// No token price, yet a bill: extras (a paid fallback model, a plugin), or a price per request.
+const ZERO = `ledger/zero-${stamp}:free`
+const LONG = `ledger/long-${stamp}`
+const longPricing = { prompt: '0.000001', completion: '0.00002' }
+// As in the public model list of 28 December 2026: a dearer price for long prompts; a reply limit that leaves no room for the prompt.
+const TIERED = `ledger/tiered-${stamp}`
+const tiered = { id: TIERED, context_length: 1_050_000, top_provider: { max_completion_tokens: 128_000 },
+  pricing: { prompt: '0.000002', completion: '0.00001', overrides: [{ min_prompt_tokens: 272_000, prompt: '0.000004', completion: '0.000015' }] } }
+const TIGHT = `ledger/tight-${stamp}`
+const tight = { id: TIGHT, context_length: 163_840, top_provider: { max_completion_tokens: 147_456 }, pricing: { prompt: '0.00000026', completion: '0.00000038' } }
+const zeroPricing = { prompt: '0', completion: '0', request: '0.1' }
 
 type Upstream = { chunks: string[]; fail?: boolean; until?: Promise<void>; json?: unknown }
 let upstream: Upstream = { chunks: [] }
@@ -36,7 +47,9 @@ auth.verifyIdToken = (async (token: string) => ({ uid: token })) as typeof auth.
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input)
   if (url.startsWith('https://openrouter.ai/api/v1/models')) {
-    return Response.json(url.endsWith('/models') ? { data: [{ id: MODEL, pricing }] } : { data: { pricing } })
+    if (!url.endsWith('/models')) return new Response('not found', { status: 404 })
+    const top_provider = { max_completion_tokens: 100_000 }
+    return Response.json({ data: [{ id: MODEL, pricing, top_provider }, { id: LONG, pricing: longPricing, top_provider }, { id: ZERO, pricing: zeroPricing }, tiered, tight] })
   }
   if (url.startsWith('https://openrouter.ai/api/v1/generation?id=')) {
     const id = decodeURIComponent(url.split('id=')[1]!)
@@ -112,6 +125,17 @@ assert.deepEqual(await debits(a), [8], 'usage.cost 0.004 × 2 = 8 credits (token
 upstream = { chunks: reply(`gen-a2-${stamp}`, { prompt_tokens: 100, completion_tokens: 50 }) }
 await chat(a)
 assert.deepEqual((await debits(a)).sort(), [1, 8], 'no cost field: token math as before')
+
+// --- a model with no token price never runs unmetered: refused, nothing sent --
+const z = await user(10_000)
+for (const extra of [{ models: [MODEL] }, { plugins: [{ id: 'web' }] }, {}]) {
+  const before = sentBodies.length
+  const res = await chat(z, { model: ZERO, ...extra })
+  assert.equal(res.status, 404, `refused with ${JSON.stringify(extra)}`)
+  assert.equal(res.json!.error.code, 'model_not_found')
+  assert.equal(sentBodies.length, before, 'nothing sent')
+}
+assert.equal((await sql`select 1 from gateway_jobs where user_id = ${z}`).length, 0, 'no hold')
 
 // --- a stopped reply is charged from the generation record, once -------------
 const b = await user(10_000)
@@ -304,6 +328,61 @@ const lowered = Number(sentBodies.at(-1)!.max_tokens)
 assert.ok(lowered > 0 && lowered <= 2952, `max_tokens lowered to what 20 credits cover (got ${lowered})`)
 assert.equal(await balance(d), 20 - 1)
 
+// --- a long reply near the end of a balance: never longer than hold and balance can pay ---
+// The hold covers 8,192 tokens at most; the model writes on until it is told to stop, here at 100,000.
+upstream = {
+  get chunks() {
+    const tokens = Math.min(Number(sentBodies.at(-1)!.max_tokens ?? Infinity), 100_000)
+    return reply(`gen-near-end-${sentBodies.length}-${stamp}`, { prompt_tokens: 4096, completion_tokens: tokens, cost: 4096 * 1e-6 + tokens * 2e-5 })
+  },
+}
+const nearEnd = async (credits: number, extra: Record<string, unknown> = {}) => {
+  const uid = await user(credits)
+  assert.equal((await chat(uid, { model: LONG, ...extra })).status, 200)
+  const rows = await sql<{ amount: number; absorbed: number }[]>`select amount, absorbed from public.credit_transactions where user_id = ${uid} and type = 'debit'`
+  assert.equal(rows.reduce((n, r) => n + r.absorbed, 0), 0, `${credits} credits, ${JSON.stringify(extra).slice(0, 80)}: we pay nothing`)
+  assert.equal(await balance(uid), credits - rows.reduce((n, r) => n + r.amount, 0))
+  assert.ok((await balance(uid)) >= 0, 'never below zero')
+  return sentBodies.at(-1)!
+}
+assert.equal((await nearEnd(1_000)).max_tokens, 24_795, 'nothing asked: as long as 1,000 credits pay for, far above the hold')
+const asked = await nearEnd(1_000, { max_completion_tokens: 50_000 })
+assert.deepEqual([asked.max_tokens, asked.max_completion_tokens], [24_795, undefined], 'asked for more than the balance pays')
+assert.equal((await nearEnd(1_000, { max_tokens: 10, max_completion_tokens: 50_000 })).max_tokens, 24_795, 'two lengths: the longer one counts')
+assert.equal((await nearEnd(1_000, { max_tokens: 10_000 })).max_tokens, 10_000, 'affordable: sent as asked')
+assert.equal((await nearEnd(10_000)).max_tokens, undefined, 'enough for the longest reply: nothing added')
+assert.equal((await nearEnd(10_000, { max_tokens: 500_000 })).max_tokens, 500_000, 'enough for the longest reply: sent as asked')
+assert.equal((await nearEnd(1_000, { model: MODEL, models: [LONG] })).max_tokens, 24_795, 'a dearer fallback model counts')
+
+const tokens = (n: number) => [{ role: 'user', content: 'abcd'.repeat(n) }]
+// A long prompt has the dearer price: 300,000 tokens × $0.000004 = 2,400 of the 3,000 credits.
+upstream = {
+  get chunks() {
+    const n = Math.min(Number(sentBodies.at(-1)!.max_tokens ?? Infinity), 128_000)
+    return reply(`gen-tier-${stamp}`, { prompt_tokens: 300_000, completion_tokens: n, cost: 300_000 * 4e-6 + n * 1.5e-5 })
+  },
+}
+const longPrompt = Number((await nearEnd(3_000, { model: TIERED, messages: tokens(300_000) })).max_tokens)
+assert.ok(longPrompt > 15_000 && longPrompt <= 20_000, `600 credits are left for the reply (got ${longPrompt})`)
+// The added length leaves room for the prompt, also when the prompt is longer than we count.
+upstream = { chunks: reply(`gen-tight-${stamp}`, { prompt_tokens: 40_000, completion_tokens: 10, cost: 0.0104 }) }
+const tightAsk = { model: TIGHT, messages: tokens(40_000) }
+assert.equal((await nearEnd(125, tightAsk)).max_tokens, undefined, 'the balance pays for all the room that is left: nothing added')
+const room = Number((await nearEnd(100, tightAsk)).max_tokens)
+assert.ok(room > 50_000 && room + 1.5 * 40_000 < 163_840, `prompt and reply fit the model (got ${room})`)
+// Extras with a flat fee (web search) are held too, so they are paid at the end of a balance.
+upstream = {
+  get chunks() {
+    const n = Math.min(Number(sentBodies.at(-1)!.max_tokens ?? Infinity), 100_000)
+    return reply(`gen-web-${stamp}`, { prompt_tokens: 4096, completion_tokens: n, cost: 0.02 + 4096 * 1e-6 + n * 2e-5 })
+  },
+}
+await nearEnd(300, { plugins: [{ id: 'web' }] })
+const router = await user(10_000)
+upstream = { chunks: reply(`gen-router-${stamp}`, { prompt_tokens: 10, completion_tokens: 5 }) }
+await chat(router, { plugins: [{ id: 'auto-router', allowed_models: [MODEL] }] })
+assert.equal(await holdOf(router), 25, 'choosing a model costs nothing extra')
+
 // Too little for a useful reply: the Section E 402.
 const e = await user(9)
 const tiny = await chat(e)
@@ -320,7 +399,7 @@ const held = await chat(f)
 assert.equal(held.status, 429, 'a temporary shortage is never 402')
 assert.equal(held.json!.error.code, 'in_flight_budget_exhausted')
 assert.ok(Number(held.json!.error.reset_at) > Date.now() / 1000)
-assert.equal(held.json!.error.message, '26 credits are reserved for generations still running. Please try again shortly.')
+assert.equal(held.json!.error.message, '26 credits are held for chats and generations that are still running or were just stopped. Please try again shortly.')
 await releaseCredits(`run-f-${stamp}`)
 upstream = { chunks: reply(`gen-f-${stamp}`, { prompt_tokens: 10, completion_tokens: 10, cost: 0.001 }) }
 const after = await chat(f)

@@ -29,10 +29,9 @@ const display = Instrument_Serif({
 
 export const metadata: Metadata = {
     metadataBase: new URL(env.siteUrl),
-    title: "Nia by OkVevo",
-    description: "All-rounder by nature. Accountant by profession. Nia is a personal AI agent for everyday work, and for the accounts work a firm does every month.",
+    title: "OkVevo",
+    description: "All-rounder by nature. Accountant by profession. OkVevo is a personal AI agent for everyday work, and for the accounts work a firm does every month.",
     keywords: [
-        'Nia',
         'OkVevo',
         'desktop agent',
         'Mac',
@@ -45,7 +44,7 @@ export const metadata: Metadata = {
         apple: '/favicon.svg',
     },
     openGraph: {
-        title: 'Nia by OkVevo',
+        title: 'OkVevo',
         description: 'All-rounder by nature. Accountant by profession.',
         type: 'website',
         locale: 'en_IN',
@@ -53,7 +52,7 @@ export const metadata: Metadata = {
     },
     twitter: {
         card: 'summary_large_image',
-        title: 'Nia by OkVevo',
+        title: 'OkVevo',
         description: 'All-rounder by nature. Accountant by profession.',
     },
     alternates: {

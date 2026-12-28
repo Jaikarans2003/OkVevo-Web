@@ -1,7 +1,8 @@
 /**
  * W3b: the server finishes every job by itself. Webhooks only save the reply;
  * the timer charges once after the file is saved, returns credits when a file
- * can't be saved for 10 min, a submit stays unknown 30 min or a job runs 2 h,
+ * can't be saved for 10 min, a submit stays unknown 30 min or a job passes its
+ * limit (these videos: 60 min from the vendor's acceptance; stuckJobs.ledgercheck has the rest),
  * and resends a stuck Higgsfield submit with the same Idempotency-Key.
  * Mocked vendors and storage, local Supabase.
  * Run: npx tsx src/lib/media/timer.ledgercheck.ts
@@ -19,9 +20,9 @@ const { grantCredits, readGatewayJob } = await import('@/lib/gateway/debit')
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { reserveMediaRun, resumeStuckMediaSubmit, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
-const { quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { listMediaAttempts, planMediaAttempts } = await import('./attempts')
 const { checkJob, readTimerJob, runTimer } = await import('./timer')
 const { saveWebhookResult } = await import('./webhookSave')
@@ -54,25 +55,11 @@ finishDeps.save = async ({ runId, index }) => {
 const filesFor = (holdId: string) => [...saved.entries()].filter(([p]) => p.includes(holdId))
 const video = { video: { url: 'https://cdn.vendor.test/out.mp4' } }
 
-async function model(name: string, vendor: 'fal' | 'higgsfield') {
-  const id = `ledger-timer-${name}-${stamp}`
-  const path = `ledger/timer-${name}-${stamp}`
-  await sql`insert into public.media_models (id, display_name, type, kind, status) values (${id}, ${id}, 'video', 'model', 'active')`
-  await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${id}, ${vendor}, ${path}, true)`
-  await sql`
-    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-    values (${vendor}, ${path}, 'default', 0.5, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-  `
-  return id
-}
-const hfModel = await model('hf', 'higgsfield')
-const falModel = await model('fal', 'fal')
-const twoFal = await model('two', 'fal')
-await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${twoFal}, 'fal', ${`ledger/timer-two-b-${stamp}`}, true)`
-await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-  values ('fal', ${`ledger/timer-two-b-${stamp}`}, 'default', 0.6, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-`
+const model = (name: string, routes: Array<['fal' | 'higgsfield', number]>) =>
+  seedProduct(sql, `ledger-timer-${name}-${stamp}`, routes.map(([vendor, usd], i) => ({ vendor, path: `ledger/timer-${name}-${i}-${stamp}`, lines: [{ meter: 'request', usd }] })))
+const hfModel = await model('hf', [['higgsfield', 0.5]])
+const falModel = await model('fal', [['fal', 0.5]])
+const twoFal = await model('two', [['fal', 0.5], ['fal', 0.6]])
 vendors.fal.prepareArgs = (_m, args) => ({ ...args, safety_off: true })
 
 const users: string[] = []
@@ -110,6 +97,8 @@ async function ledgerClean(where: string) {
   assert.deepEqual(bad, [], `${where}: wallet matches its ledger`)
 }
 const check = async (id: string) => checkJob((await readTimerJob(id))!)
+/** Moves the vendor's acceptance into the past. */
+const acceptedAgo = (id: string, minutes: number) => updateJob(sql, id, { dispatchedAt: new Date(Date.now() - minutes * 60_000) })
 
 const sent: { vendor: string; key?: string; args: Record<string, unknown> }[] = []
 function fakes(results: { fal?: SubmitResult[]; higgsfield?: SubmitResult[] }): Submitters {
@@ -134,7 +123,7 @@ const accepted = (requestId: string, host: string): SubmitResult => ({
 async function start(modelId: string, name: string, submit?: SubmitResult | SubmitResult[], user?: string) {
   const uid = user ?? (await newUser())
   const runId = `run-timer-${name}-${stamp}`
-  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
   if ('error' in q) throw new Error(q.error)
   const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: modelId, falBody: { prompt: 'x' } } })
   assert.equal(reserved.kind, 'created')
@@ -218,7 +207,7 @@ async function start(modelId: string, name: string, submit?: SubmitResult | Subm
   await ledgerClean('unknown submit')
 }
 
-// --- Running over 2 h: cancelled at the vendor and every credit returned; a stop still open at 45 min alerts. ---
+// --- Running over 60 min: cancelled at the vendor and every credit returned; a stop still open at 45 min alerts. ---
 {
   const falId = `fal-slow-${stamp}`
   const { uid, holdId } = await start(falModel, 'slow', accepted(falId, 'https://queue.fal.run/m'))
@@ -228,13 +217,14 @@ async function start(modelId: string, name: string, submit?: SubmitResult | Subm
   }
   await updateJob(sql, holdId, { cancelRequested: true })
   await sql`update public.media_jobs set created_at = now() - interval '46 minutes' where id = ${holdId}`
+  await acceptedAgo(holdId, 46)
   assert.equal(await check(holdId), 'pending')
   assert.ok(await alerted('media-refund-pending', holdId), 'stop still held at 45 min alerts')
-  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  await acceptedAgo(holdId, 61)
   assert.equal(await check(holdId), 'released')
   assert.equal(await debits(holdId), 0)
   assert.equal(await wallet(uid), 5000)
-  await ledgerClean('two hours')
+  await ledgerClean('over the limit')
 }
 
 // --- 3 dropped connections, then a 502: still held, then one charge and one file. ---
@@ -282,26 +272,28 @@ async function start(modelId: string, name: string, submit?: SubmitResult | Subm
   await ledgerClean('queued row, submitted hold')
 }
 
-// --- A status check that keeps failing past 2 h alerts admin (credits stay held). ---
+// --- A status check that keeps failing past the limit: every credit returned, admin alerted. ---
 {
   const { uid, holdId } = await start(falModel, 'dark', accepted(`fal-dark-${stamp}`, 'https://queue.fal.run/m'))
-  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  await acceptedAgo(holdId, 61)
   trouble = [new Error('ECONNREFUSED')]
-  assert.equal(await check(holdId), 'pending')
+  assert.equal(await check(holdId), 'released')
   trouble = []
-  assert.equal(await wallet(uid), 4000)
-  assert.ok(await alerted('media-status-unreachable', holdId), 'admin alert')
+  assert.equal(await wallet(uid), 5000)
+  assert.equal(await debits(holdId), 0)
+  assert.ok(await alerted('media-stuck-released', holdId), 'admin alert')
+  await ledgerClean('status unreachable')
 }
 
-// --- A vendor switch cut off mid-call (attempt 1 failed, attempt 2 never confirmed): released at 2 h, admin alerted. ---
+// --- A vendor switch cut off mid-call (attempt 1 failed, attempt 2 never confirmed): released at the limit, admin alerted. ---
 {
   const falA = `fal-cut-a-${stamp}`
   const { uid, holdId } = await start(twoFal, 'cutover', accepted(falA, 'https://queue.fal.run/m'))
   await sql`update public.media_job_attempts set status = case when attempt_n = 1 then 'failed' else 'submitting' end where hold_id = ${holdId}`
   routes = { [`https://queue.fal.run/m/requests/${falA}/status`]: { status: 'ERROR', error: 'vendor failed' } }
-  assert.equal(await check(holdId), 'pending', 'under 2 h it waits')
-  assert.ok((await wallet(uid)) < 5000, 'still held under 2 h')
-  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  assert.equal(await check(holdId), 'pending', 'under the limit it waits')
+  assert.ok((await wallet(uid)) < 5000, 'still held under the limit')
+  await acceptedAgo(holdId, 61)
   assert.equal(await check(holdId), 'released')
   assert.equal(await debits(holdId), 0)
   assert.equal(await wallet(uid), 5000, 'every held credit returned')
@@ -309,12 +301,12 @@ async function start(modelId: string, name: string, submit?: SubmitResult | Subm
   await ledgerClean('cut-off switch')
 }
 
-// --- Higgsfield still running at 2 h and the stop is not confirmed: released, its known price recorded as absorbed. ---
+// --- Higgsfield still running at the limit and the stop is not confirmed: released, its known price recorded as absorbed. ---
 {
   const hfId = `hf-slow-${stamp}`
   const { uid, holdId } = await start(hfModel, 'hf-slow', accepted(hfId, 'https://platform.higgsfield.ai'))
   routes = { [`https://platform.higgsfield.ai/requests/${hfId}/status`]: { status: 'in_progress' } }
-  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  await acceptedAgo(holdId, 61)
   assert.equal(await check(holdId), 'released')
   assert.equal((await state(holdId)).absorbed_credits, 1000, 'unconfirmed stop: the vendor price is absorbed')
   assert.equal(await debits(holdId), 0)
@@ -463,7 +455,7 @@ function refused(message: string): SubmitResult {
     [`https://queue.fal.run/m/requests/${falId}/status`]: { status: 'IN_PROGRESS' },
     [`https://queue.fal.run/m/requests/${falId}/cancel`]: { status: 'CANCELLATION_REQUESTED' },
   }
-  await sql`update public.media_jobs set created_at = now() - interval '121 minutes' where id = ${holdId}`
+  await acceptedAgo(holdId, 61)
   assert.equal(await check(holdId), 'released')
   assert.equal(await wallet(uid), 5000)
   routes = {

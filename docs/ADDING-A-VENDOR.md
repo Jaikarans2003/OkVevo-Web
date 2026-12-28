@@ -11,9 +11,9 @@ file, one charge, clean ledger) without touching shared code.
 `src/lib/media/vendors/<name>.ts` exports a `MediaVendor` (see `index.ts`):
 
 - `submit`, `getResult`, `cancel`, `cancelAndConfirm`, `readWebhook`, `readError`,
-  `estimateCost`, `holdUsd`, `chargesUpTo`, `prepareArgs`, `listModels`;
+  `estimateCost`, `prepareArgs`;
 - the flags `resendSafe` (a resend can't charge twice at the vendor),
-  `quoteIsFinal`, `billsSourceClip`, `falQueue`, `settleKey`.
+  `quoteIsFinal`, `falQueue`, `settleKey`.
 
 Every vendor URL, header, error text and webhook signature lives in this file
 only. CI (`scripts/check-vendor-names.mjs`) fails on `if (vendor === '<name>')`
@@ -28,18 +28,12 @@ Then register it in `src/lib/media/vendors/index.ts`: one import, one entry in
 so far; replace `<name>`, and update the lists below when you add one.
 
 ```sql
-alter table public.media_model_routes drop constraint media_model_routes_vendor_check,
-  add constraint media_model_routes_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
+alter table public.media_vendor_models drop constraint media_vendor_models_vendor_check,
+  add constraint media_vendor_models_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
 alter table public.media_jobs drop constraint media_jobs_vendor_check,
   add constraint media_jobs_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
 alter table public.media_job_attempts drop constraint media_job_attempts_vendor_check,
   add constraint media_job_attempts_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
-alter table public.media_vendor_cost_history drop constraint media_vendor_cost_history_vendor_check,
-  add constraint media_vendor_cost_history_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
-alter table public.media_vendor_cost_overrides drop constraint media_vendor_cost_overrides_vendor_check,
-  add constraint media_vendor_cost_overrides_vendor_check check (vendor in ('fal', 'higgsfield', '<name>'));
-alter table public.media_price_promotions drop constraint media_price_promotions_applies_vendor_check,
-  add constraint media_price_promotions_applies_vendor_check check (applies_vendor in ('fal', 'higgsfield', '<name>'));
 ```
 
 Run `npm run db:types` after it.
@@ -51,9 +45,8 @@ Run `npm run db:types` after it.
 - If it calls back when a job finishes: `src/app/api/webhooks/<name>/route.ts`,
   a copy of `webhooks/higgsfield/route.ts` with the vendor swapped. Without
   webhooks the every-minute timer polls `getResult`; nothing else changes.
-- Its models reach the catalog by adding rows to `media_model_routes`. The
-  catalog and price syncs (`src/lib/media/catalogSync.ts`, `priceSync.ts`) call
-  only fal's and Higgsfield's `listModels`; syncing a new vendor's list is an
-  edit there.
+- Its models and prices: `docs/ADD-A-MODEL.md`. The price load needs the
+  vendor's settings list (`vendorSchema` in `scripts/media-price-load.ts`), or
+  the data file describes the settings itself (`properties`).
 - Before it goes live: run the cheapest model once on staging and check the
   charge in billing history.

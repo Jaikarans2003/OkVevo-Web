@@ -1,5 +1,5 @@
 /**
- * Drama reference uploads. Pure contract: paths, MIME allowlist, caps,
+ * Reference uploads. Pure contract: paths, MIME allowlist, caps,
  * magic-byte sniffing, rate-limit and retention decisions. Firestore/GCS IO
  * lives in the route handlers. Client-reported duration is never trusted —
  * the complete route measures it from the bytes.

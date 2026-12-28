@@ -18,9 +18,9 @@ const { sql } = await import('@/lib/db/client')
 const { ensureUserAndBilling, getBillingByUserId } = await import('@/lib/db/wallet')
 const { grantCredits } = await import('@/lib/gateway/debit')
 const { reserveMediaRun, settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
-const { quoteMediaModel } = await import('./quote')
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { listMediaAttempts, planMediaAttempts } = await import('./attempts')
 const route = await import('@/app/api/webhooks/higgsfield/route')
 type Submitters = import('./attempts').VendorSubmitters
@@ -34,12 +34,7 @@ globalThis.fetch = (async () => {
 
 const modelId = `ledger-hook-${stamp}`
 const modelPath = `ledger/hook-${stamp}`
-await sql`insert into public.media_models (id, display_name, type, kind, status) values (${modelId}, ${modelId}, 'video', 'model', 'active')`
-await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${modelId}, 'higgsfield', ${modelPath}, true)`
-await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-  values ('higgsfield', ${modelPath}, 'default', 0.5, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-`
+await seedProduct(sql, modelId, [{ vendor: 'higgsfield', path: modelPath, lines: [{ meter: 'request', usd: 0.5 }] }])
 const uid = `hook-${stamp}`
 await ensureUserAndBilling(sql, uid, {
   plan: 'starter',
@@ -52,7 +47,7 @@ await grantCredits({ uid, amount: 5000, reason: 'ledgercheck', bucket: 'allocati
 
 const runId = `run-hook-${stamp}`
 const hfId = `hf-hook-${stamp}`
-const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
+const q = await quoteProduct({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
 if ('error' in q) throw new Error(q.error)
 const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: modelId, falBody: { prompt: 'x' } } })
 const holdId = reserved.holdId
@@ -119,7 +114,7 @@ const debits = async () =>
 {
   const run2 = `run-hook2-${stamp}`
   const hf2 = `hf-hook2-${stamp}`
-  const q2 = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'y' }, runId: run2, uid, canonical: true })
+  const q2 = await quoteProduct({ modelOrEndpoint: modelId, args: { prompt: 'y' }, runId: run2, uid, canonical: true })
   if ('error' in q2) throw new Error(q2.error)
   const { reserved: r2 } = await reserveMediaRun({ uid, runId: run2, bodyHash: `hash-${run2}`, quote: q2, extra: { runId: run2, endpoint: modelId, falBody: { prompt: 'y' } } })
   await planMediaAttempts(r2.holdId, run2, q2)

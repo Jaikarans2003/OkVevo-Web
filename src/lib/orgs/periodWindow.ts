@@ -1,16 +1,14 @@
+import { addMonthsClamped } from '@/lib/billing/allocation'
+import { toBillingPeriod } from '@/lib/billing/planChange'
+
 /**
  * Usage / dashboard period window (2b-c).
- * Subscription wallets: open cycle implied by current_period_end + billing_cycle.
+ * Subscription wallets: the credit month, counted back from current_period_end. A yearly
+ * plan also gets its credits every month, so its period is the month that runs now.
  * Prepaid child wallets: calendar month UTC (matches 1.5% window).
  */
 
 export type PeriodWindow = { from: Date; to: Date }
-
-function addMonthsUtc(d: Date, months: number): Date {
-  const out = new Date(d.getTime())
-  out.setUTCMonth(out.getUTCMonth() + months)
-  return out
-}
 
 /**
  * Inclusive-start exclusive-end window for usage queries.
@@ -35,8 +33,11 @@ export function usagePeriodWindow(opts: {
     return { from, to: now }
   }
 
-  const months = opts.billingCycle === 'annual' ? 12 : 1
-  const from = addMonthsUtc(end, -months)
   const to = end.getTime() > now.getTime() ? now : end
+  let back = 1
+  if (toBillingPeriod(opts.billingCycle) === 'annual') {
+    while (back < 12 && addMonthsClamped(end, -back).getTime() > now.getTime()) back++
+  }
+  const from = addMonthsClamped(end, -back)
   return { from, to }
 }

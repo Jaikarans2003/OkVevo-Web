@@ -111,6 +111,11 @@
     color-scheme: dark;
   }
 
+  /* Lines without a colour of their own: Tailwind's default is near white, too loud in the dark. */
+  :where(html.dark *) {
+    border-color: hsl(var(--border));
+  }
+
   html.light {
     color-scheme: light;
   }

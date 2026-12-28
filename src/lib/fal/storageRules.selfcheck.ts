@@ -1,7 +1,7 @@
 /**
  * Storage rules contract for drama uploads: drama-inputs/** denies all client
  * access and the deny block sits inside the bucket match. The deployed rules
- * must equal this file — scripts/drama-infra.sh diffs before any deploy and
+ * must equal this file — scripts/media-infra.sh diffs before any deploy and
  * stops on drift. Live deny/allow: firebase emulators:exec --only storage
  * plus a client SDK get/put on drama-inputs/{uid}/{file} — both must reject.
  * Run: npx tsx src/lib/fal/storageRules.selfcheck.ts

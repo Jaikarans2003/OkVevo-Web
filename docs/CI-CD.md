@@ -66,8 +66,10 @@ firebase deploy --only apphosting --project okvevo-testing --force --non-interac
 
 ```bash
 ./scripts/ops-billing-finish.sh --project okvevo-testing --origin https://okvevo-web--okvevo-testing.us-central1.hosted.app
-./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com
+./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com --infra-only
 ```
+
+Without `--infra-only` the script deploys the website from `apphosting.yaml`, the staging copy, so it refuses that for production. It also refuses an `--origin` that belongs to the other project.
 
 Requires `.ops-billing-secrets.env` on the machine that runs it (never commit). Production cron must exist before yearly INR/USD subscribers go live.
 
@@ -80,15 +82,14 @@ The script owns every timer. `Authorization: Bearer CRON_SECRET` on all HTTP tim
 | `okvevo-fx-drift` | `0 9 * * 1` | `/api/cron/fx-drift` (alert only) |
 | `okvevo-media-cost-drift` | `20 */12 * * *` | `/api/cron/fal-drift` |
 | `okvevo-media-dispatch` | `* * * * *` | `/api/cron/fal-dispatch` |
-| `okvevo-media-catalog-sync` | `0 * * * *` | `/api/cron/media-catalog-sync` (320s) |
-| `okvevo-media-price-sync` | `*/10 * * * *` | `/api/cron/media-price-sync` (320s) |
+| `okvevo-media-vendor-costs` | `40 */6 * * *` | `/api/cron/media-vendor-costs` (320s) |
 | `okvevo-media-sweeper` | `*/10 * * * *` | `/api/cron/media-sweeper` (320s) |
 | `okvevo-media-reconcile` | `30 1 * * *` | `/api/cron/media-reconcile` (320s) |
-| `okvevo-media-capture` | `*/10 * * * *` | Cloud Run job `nia-fal-capture` (OAuth, via `drama-infra.sh`) |
+| `okvevo-media-capture` | `*/10 * * * *` | Cloud Run job `nia-fal-capture` (OAuth, via `media-infra.sh`) |
 
-Old `nia-*` timer names are paused, replaced, then deleted on the next run. Rotating `CRON_SECRET` means re-running the script, or every timer it did not touch keeps the old header and gets 401.
+Old `nia-*` timer names are paused, replaced, then deleted on the next run. Timers of removed routes (`RETIRED` in the script) are deleted too. Rotating `CRON_SECRET` means re-running the script, or every timer it did not touch keeps the old header and gets 401.
 
-Rebuild production timers and the capture job without the laptop App Hosting deploy (run from a `production` checkout, since `drama-infra.sh` deploys the capture job and `storage.rules` from it):
+Rebuild production timers and the capture job without the laptop App Hosting deploy (run from a `production` checkout, since `media-infra.sh` deploys the capture job and `storage.rules` from it):
 
 ```bash
 ./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com --infra-only
@@ -105,7 +106,14 @@ python3 scripts/ops-parity-check.py
 1. Firebase console → App Hosting → the backend → Rollouts → previous healthy rollout → Rollback.
 2. Revert the PR and push that revert to the branch that deploys (`staging` or `production`), so the next push does not put the bad commit back. Production deploys only from Actions.
 
-Details: `docs/adr/ADR-001-drama-full-parity.md`.
+## Two vendor keys
+
+| Secret | Who can read it | Used for |
+|---|---|---|
+| `FAL_KEY` | App Hosting | Making pictures and videos only |
+| `FAL_BILLING_KEY` | The capture job's own service account only | Reading bills only |
+
+App Hosting must never get `FAL_BILLING_KEY`.
 
 ## Download buttons
 

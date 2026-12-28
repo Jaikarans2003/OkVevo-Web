@@ -3,8 +3,8 @@
 # Usage (from OkVevo-Web/):
 #   ./scripts/ops-billing-finish.sh
 #   ./scripts/ops-billing-finish.sh --project okvevo-testing --origin https://okvevo-web--okvevo-testing.us-central1.hosted.app
-#   ./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com
-#   --infra-only: timers + capture job only (no App Hosting deploy, no secrets file). Rebuilds production.
+#   ./scripts/ops-billing-finish.sh --project text2video-16cbf --origin https://www.okvevo.com --infra-only
+#   --infra-only: timers + capture job only (no App Hosting deploy, no secrets file). Production needs it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SECRETS="$ROOT/.ops-billing-secrets.env"
@@ -24,7 +24,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --origin)
       ORIGIN="${2:?--origin needs a value}"
-      ORIGIN="${ORIGIN%/}"
       shift 2
       ;;
     --location)
@@ -49,6 +48,21 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# apphosting.yaml here is the staging copy: a full run anywhere else would put staging's settings live.
+if [[ "$PROJECT" != okvevo-testing ]] && (( ! INFRA_ONLY )); then
+  echo "Refused: a full run deploys the staging website. For $PROJECT add --infra-only; its website is deployed by GitHub Actions." >&2
+  exit 1
+fi
+# The timers carry the project's own secret: they must call the project's own website, spelled exactly like this.
+case "$PROJECT $ORIGIN" in
+  "okvevo-testing https://okvevo-web--okvevo-testing.us-central1.hosted.app") ;;
+  "text2video-16cbf https://www.okvevo.com") ;;
+  *)
+    echo "Refused: '$ORIGIN' is not the exact address of the website of '$PROJECT'. Set --project and --origin as in --help." >&2
+    exit 1
+    ;;
+esac
 
 if (( ! INFRA_ONLY )); then
   if [[ ! -f "$SECRETS" ]]; then
@@ -141,7 +155,7 @@ upsert_cron() {
 upsert_cron okvevo-allocation-refresh "10 0 * * *" allocation-refresh 180s nia-allocation-refresh
 upsert_cron okvevo-release-expired-holds "*/5 * * * *" release-expired-holds 180s
 upsert_cron okvevo-fx-drift "0 9 * * 1" fx-drift 180s nia-fx-drift
-# Price drift + abandoned submitted holds + rollup, every 12h. A daily cron
+# Schema drift + abandoned holds + ledger check, every 12h. A daily cron
 # cannot be absence-alerted: Cloud Monitoring rejects windows over 23h30m, and
 # a 24h series false-alarms inside that cap. 00:20 and 12:20 UTC. Margin is
 # estimated from the rate card (deterministic mode, ADR-001): the Fal key has
@@ -150,15 +164,24 @@ upsert_cron okvevo-media-cost-drift "20 */12 * * *" fal-drift 180s nia-fal-drift
 # Backup dispatcher: settle/fail/cancel dispatch in the request; this only
 # starts holds those events missed.
 upsert_cron okvevo-media-dispatch "* * * * *" fal-dispatch 180s nia-fal-dispatch
-upsert_cron okvevo-media-catalog-sync "0 * * * *" media-catalog-sync 320s
-upsert_cron okvevo-media-price-sync "*/10 * * * *" media-price-sync 320s
+# What the vendors charge now, for the admin page. It changes no price.
+upsert_cron okvevo-media-vendor-costs "40 */6 * * *" media-vendor-costs 320s
 # Media timer: finishes jobs whether or not the app is open; the route stops at 45 s.
 upsert_cron okvevo-media-sweeper "* * * * *" media-sweeper 60s
 upsert_cron okvevo-media-reconcile "30 1 * * *" media-reconcile 320s
 
+# Timers of routes that are gone: they would only get 404.
+RETIRED=(okvevo-media-catalog-sync okvevo-media-price-sync)
+for old in "${RETIRED[@]}"; do
+  if gcloud scheduler jobs describe "$old" --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
+    echo "==> Delete retired scheduler job $old"
+    gcloud scheduler jobs delete "$old" --project="$PROJECT" --location="$LOCATION" --quiet
+  fi
+done
+
 # Capture job + its timer (okvevo-media-capture), bucket lifecycle, storage
-# rules and monitoring live in drama-infra.sh.
-"$ROOT/scripts/drama-infra.sh" --project "$PROJECT" --origin "$ORIGIN" --location "$LOCATION" --apply
+# rules and monitoring live in media-infra.sh.
+"$ROOT/scripts/media-infra.sh" --project "$PROJECT" --origin "$ORIGIN" --location "$LOCATION" --apply
 
 if (( INFRA_ONLY )); then
   echo "==> Done (--infra-only). Check: python3 scripts/ops-parity-check.py"

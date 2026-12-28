@@ -94,7 +94,7 @@ fi
 CHECK_ID="${CHECK##*/}"
 
 # Notification channels are stable in the Monitoring REST API; this gcloud
-# install has no beta component (same approach as scripts/drama-infra.sh).
+# install has no beta component (same approach as scripts/media-infra.sh).
 TOKEN="$(gcloud auth print-access-token)"
 CHANNEL="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" \
   "https://monitoring.googleapis.com/v3/projects/${PROJECT}/notificationChannels?pageSize=500" \

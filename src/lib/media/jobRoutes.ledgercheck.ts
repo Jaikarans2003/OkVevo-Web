@@ -19,9 +19,9 @@ const { grantCredits, releaseCredits, reserveCredits } = await import('@/lib/gat
 const { findLedgerMismatches } = await import('@/lib/billing/ledgerInvariant')
 const { reserveMediaRun, submitReservedHold } = await import('@/lib/fal/handleQueue')
 const { finishDeps } = await import('./finish')
-const { quoteMediaModel } = await import('./quote')
+const { seedProduct } = await import('./priceTable.fixture')
+const { quoteProduct } = await import('./priceQuote')
 const { vendors } = await import('./vendors')
-for (const v of [vendors.fal, vendors.higgsfield]) v.estimateCost = async (items) => items.map(() => null)
 const { planMediaAttempts } = await import('./attempts')
 const { WAITER_CAP, jobRouteDeps, listJobs } = await import('./jobRoutes')
 const { checkJob, readTimerJob } = await import('./timer')
@@ -51,14 +51,7 @@ let signs = 0
 jobRouteDeps.sign = async (path) => ({ signedUrl: `https://signed.test/${path}?fresh=${++signs}`, expiresAt: new Date(Date.now() + 9e5).toISOString() })
 const video = { video: { url: 'https://cdn.vendor.test/out.mp4' } }
 
-const modelId = `ledger-jobs-${stamp}`
-const modelPath = `ledger/jobs-${stamp}`
-await sql`insert into public.media_models (id, display_name, type, kind, status) values (${modelId}, ${modelId}, 'video', 'model', 'active')`
-await sql`insert into public.media_model_routes (model_id, vendor, vendor_model_id, available) values (${modelId}, 'fal', ${modelPath}, true)`
-await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note, screenshot_url, unit)
-  values ('fal', ${modelPath}, 'default', 0.5, 'manual', 'ledgercheck', 'https://vendor.test/pricing', 'request')
-`
+const product = await seedProduct(sql, `ledger-product-${stamp}`, [{ vendor: 'fal', path: `ledger/product-${stamp}`, lines: [{ meter: 'request', usd: 0.5 }] }])
 
 const users: string[] = []
 async function newUser(): Promise<string> {
@@ -106,9 +99,9 @@ const inProgress = (falId: string) => ({ [`https://queue.fal.run/m/requests/${fa
 
 async function start(uid: string, name: string, submit = true) {
   const runId = `run-jobs-${name}-${stamp}`
-  const q = await quoteMediaModel({ modelOrEndpoint: modelId, args: { prompt: 'x' }, runId, uid, canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: product, args: { prompt: 'x' }, runId, uid, canonical: true })
   if ('error' in q) throw new Error(q.error)
-  const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: modelId, falBody: { prompt: 'x' } } })
+  const { reserved } = await reserveMediaRun({ uid, runId, bodyHash: `hash-${runId}`, quote: q, extra: { runId, endpoint: product, falBody: { prompt: 'x' } } })
   await planMediaAttempts(reserved.holdId, runId, q)
   const falId = `fal-jobs-${name}-${stamp}`
   if (submit) await submitReservedHold(uid, runId, reserved.holdId, false, false, fakes(accepted(falId)))
@@ -139,11 +132,11 @@ const stop = async (uid: string, id: string) =>
       body: JSON.stringify(body),
     })
   try {
-    const quote = await (await quoteRoute.POST(post('quote', { model: modelId, args: { prompt: 'x' } }))).json()
+    const quote = await (await quoteRoute.POST(post('quote', { model: product, args: { prompt: 'x' } }))).json()
     const runId = `run-jobs-client-ref-${stamp}`
     const first = await queueRoute.POST(
-      post(`queue/${modelId}`, { run_id: runId, prompt: 'x', approved_credits: quote.credits, client_ref: { chat_id: 'chat-1' } }),
-      { params: Promise.resolve({ path: [modelId] }) }
+      post(`queue/${product}`, { run_id: runId, prompt: 'x', approved_credits: quote.credits, client_ref: { chat_id: 'chat-1' } }),
+      { params: Promise.resolve({ path: [product] }) }
     )
     const queued = await first.json()
     assert.equal(first.status, 200, JSON.stringify(queued))
@@ -155,8 +148,8 @@ const stop = async (uid: string, id: string) =>
     const row = listed.jobs.find((j: { id: string }) => j.id === queued.job_id)
     assert.deepEqual(row?.client_ref, { chat_id: 'chat-1' }, 'the jobs list returns the same chat id')
     const replay = await queueRoute.POST(
-      post(`queue/${modelId}`, { run_id: runId, prompt: 'x', approved_credits: quote.credits, client_ref: { chat_id: 'chat-2' } }),
-      { params: Promise.resolve({ path: [modelId] }) }
+      post(`queue/${product}`, { run_id: runId, prompt: 'x', approved_credits: quote.credits, client_ref: { chat_id: 'chat-2' } }),
+      { params: Promise.resolve({ path: [product] }) }
     )
     const replayed = await replay.json()
     assert.equal(replay.status, 200, JSON.stringify(replayed))
@@ -316,11 +309,11 @@ const slow = await start(uid, 'slow')
       headers: { authorization: `Bearer ${u}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
-  const quote = await (await quoteRoute.POST(post('quote', { model: modelId, args: { prompt: 'x' } }))).json()
+  const quote = await (await quoteRoute.POST(post('quote', { model: product, args: { prompt: 'x' } }))).json()
   assert.equal(quote.affordable, false)
   assert.equal(quote.credits_short.kind, 'credits_held')
-  assert.equal(quote.credits_short.message, '4,500 credits are reserved for generations still running. Please try again shortly.')
-  const res = await queueRoute.POST(post(`queue/${modelId}`, { run_id: `run-short-${stamp}`, prompt: 'x' }), { params: Promise.resolve({ path: [modelId] }) })
+  assert.equal(quote.credits_short.message, '4,500 credits are held for chats and generations that are still running or were just stopped. Please try again shortly.')
+  const res = await queueRoute.POST(post(`queue/${product}`, { run_id: `run-short-${stamp}`, prompt: 'x' }), { params: Promise.resolve({ path: [product] }) })
   const body = await res.json()
   assert.equal(res.status, 429)
   assert.equal(body.error.code, 'credits_held')

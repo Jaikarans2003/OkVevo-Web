@@ -165,7 +165,7 @@ export default function AboutPage() {
     id: "04",
     title: "INSTANT TREND VIRALITY",
     desc: "Your AI Adda is built for viral content creation. Pick trending formats, create instantly, and generate scroll-stopping reels designed for maximum reach and engagement.",
-    href: "/Showcase"
+    href: "/okvevo-download"
   }
 ];
 

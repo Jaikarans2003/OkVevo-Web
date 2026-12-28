@@ -1,5 +1,5 @@
 /**
- * Manual Admin SDK grant. No HTTP route — never client-callable.
+ * Manual grant of extra credits (never plan credits). No HTTP route — never client-callable.
  *
  *   cd OkVevo-Web
  *   npx tsx scripts/grant-test-credits.ts --uid <firebaseUid> --amount 10000 --reason "local gateway test"
@@ -38,7 +38,7 @@ async function main() {
   }
 
   const { grantCredits } = await import('../src/lib/gateway/debit.ts');
-  const result = await grantCredits({ uid, amount, reason });
+  const result = await grantCredits({ uid, amount, reason, bucket: 'topUp' });
   console.log(
     JSON.stringify(
       {
@@ -46,8 +46,8 @@ async function main() {
         amount,
         reason,
         requestId: result.requestId,
-        balanceBefore: result.balanceBefore,
-        balanceAfter: result.balanceAfter,
+        planCredits: result.allocationBalance,
+        extraCredits: result.topUpBalance,
       },
       null,
       2

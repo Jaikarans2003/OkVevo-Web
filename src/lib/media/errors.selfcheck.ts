@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 
 process.env.FAL_KEY ??= 'selfcheck-key'
 
-const { MEDIA_ERROR_CODES, mediaErrorBody, mediaErrorStatus } = await import('./errors')
+const { failedJobError, MEDIA_ERROR_CODES, mediaErrorBody, mediaErrorStatus } = await import('./errors')
 const { vendors } = await import('./vendors')
 
 const fal = vendors.fal.readError
@@ -55,6 +55,13 @@ for (const [name, got, want] of cases) {
   for (const [k, v] of Object.entries(want)) assert.equal(got[k as keyof typeof got], v, `${name}: ${k}`)
 }
 
+// Every failed job: the credits are back, and no vendor is named. Unknown reasons too.
+for (const reason of [...MEDIA_ERROR_CODES, 'content_blocked', 'canceled', 'cancelled', 'timed_out', 'file_not_saved', 'unknown_output', 'no_output', 'vendor_failed', 'toString', undefined]) {
+  const { message } = failedJobError(reason)
+  assert.match(message, /Your credits were returned\./, String(reason))
+  assert.doesNotMatch(message, /\bfal\b|higgsfield|vendor/i, String(reason))
+}
+
 for (const code of MEDIA_ERROR_CODES) {
   const body = mediaErrorBody(code, { job_id: 'j1' })
   assert.equal(body.error.code, code)
@@ -69,7 +76,7 @@ const withFields = mediaErrorBody('invalid_setting', {
   fields: [{ field: 'duration', reason: 'not_allowed', got: 5, allowed: [4, 6, 8], suggested: 4 }],
 })
 assert.equal(withFields.error.fields?.[0]?.field, 'duration')
-assert.equal(mediaErrorStatus('invalid_setting'), 400, 'v1.0.1 keeps reading quote errors as 400')
+assert.equal(mediaErrorStatus('invalid_setting'), 400, 'the app reads quote errors as 400')
 assert.equal(mediaErrorStatus('model_not_found'), 400)
 
 console.log('errors.selfcheck: ok')

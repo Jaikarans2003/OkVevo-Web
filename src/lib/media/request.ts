@@ -6,8 +6,6 @@
  */
 import Ajv from 'ajv'
 
-import { sql } from '@/lib/db/client'
-
 import type { FieldProblem } from './errors'
 
 const urls = { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1 }
@@ -34,6 +32,10 @@ export const MEDIA_REQUEST_SCHEMA = {
     video_refs: urls,
     audio_refs: urls,
     extra: { type: 'object' },
+    // What to do with the files given, when the model can do more than one thing with them.
+    job: { enum: ['text', 'picture', 'reference', 'edit', 'extend'] },
+    // Our job id of a draft video this user made earlier.
+    finish_draft: { type: 'string', minLength: 1 },
     run_id: { type: 'string' },
     client_ref: {},
     approved_credits: { type: 'integer', minimum: 0 },
@@ -41,7 +43,7 @@ export const MEDIA_REQUEST_SCHEMA = {
 } as const
 
 export const MEDIA_SETTING_KEYS = Object.keys(MEDIA_REQUEST_SCHEMA.properties).filter(
-  (k) => !['run_id', 'client_ref', 'approved_credits'].includes(k)
+  (k) => !['run_id', 'client_ref', 'approved_credits', 'job', 'finish_draft'].includes(k)
 )
 
 const ASK: Record<string, string> = {
@@ -57,6 +59,7 @@ const ASK: Record<string, string> = {
   image_refs: 'Which photos should I use?',
   video_refs: 'Which videos should I use?',
   audio_refs: 'Which audio should I use?',
+  job: 'Should I edit it, continue it, or use it as a reference?',
 }
 export const askFor = (field: string) => ASK[field] ?? `What should ${field.replaceAll('_', ' ')} be?`
 
@@ -144,28 +147,4 @@ export function nearestModels(query: string, models: Array<{ id: string; display
     .sort((a, b) => a.d - b.d || a.id.localeCompare(b.id))
     .slice(0, n)
     .map((m) => m.id)
-}
-
-/** Active model by id, a route's vendor id, or display name; else the nearest 5. */
-export async function findModel(query: string): Promise<{ id: string } | { nearest: string[] }> {
-  const q = query.trim()
-  const [hit] = await sql<{ id: string }[]>`
-    select m.id from public.media_models m
-     where m.status = 'active' and m.type in ('image', 'video')
-       and (
-         m.id = ${q}
-         or lower(m.display_name) = lower(${q})
-         or exists (
-           select 1 from public.media_model_routes r
-            where r.model_id = m.id and r.available and r.vendor_model_id = ${q}
-         )
-       )
-     order by (m.id = ${q}) desc, m.id
-     limit 1
-  `
-  if (hit) return { id: hit.id }
-  const models = await sql<{ id: string; display_name: string }[]>`
-    select id, display_name from public.media_models where status = 'active' and type in ('image', 'video')
-  `
-  return { nearest: nearestModels(q, models) }
 }

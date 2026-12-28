@@ -43,7 +43,7 @@ const n = (v: number) => v.toLocaleString('en-US')
  */
 export function creditShortfall(o: { needed: number; available: number; held: number; refund: number; reference?: string }): CreditShortfall {
   const amounts = { needed: o.needed, available: o.available, held: o.held, refund: o.refund }
-  const heldLine = `${n(o.held)} credits are reserved for generations still running. Please try again shortly.`
+  const heldLine = `${n(o.held)} credits are held for chats and generations that are still running or were just stopped. Please try again shortly.`
   const waiting = denialForFailedReserve({ spendable: Math.max(o.available, 0), estimated: o.needed, inFlightHeld: o.held + o.refund })
   if (waiting === 'in_flight_budget_exhausted' && o.refund > 0) {
     const refundLine = `Your refund of ${n(o.refund)} credits is being processed. Please check back in a few minutes. If it hasn't arrived within an hour, email help@okvevo.com with reference ${o.reference ?? 'unknown'}.`
@@ -66,6 +66,8 @@ export type OpenHoldDoc = {
   heldAllocation?: unknown;
   heldTopUp?: unknown;
   estimatedCredits?: unknown;
+  /** The reply is over (or its server died); only its bill is still open. */
+  replyEnded?: unknown;
 };
 
 function readInt(n: unknown): number {
@@ -74,7 +76,7 @@ function readInt(n: unknown): number {
 
 const OPEN_STATUS = new Set(['reserved', 'queued', 'dispatching', 'submitted', 'unknown']);
 
-/** Sum credits still held, and count in-flight chat jobs (openrouter + reserved). */
+/** Sum credits still held, and count running chat replies (openrouter + reserved, not ended). */
 export function summarizeOpenHolds(docs: OpenHoldDoc[]): { held: number; openChat: number } {
   let held = 0;
   let openChat = 0;
@@ -84,7 +86,7 @@ export function summarizeOpenHolds(docs: OpenHoldDoc[]): { held: number; openCha
     held += split
       ? readInt(data.heldAllocation) + readInt(data.heldTopUp)
       : readInt(data.estimatedCredits);
-    if (data.provider === 'openrouter' && data.status === 'reserved') openChat += 1;
+    if (data.provider === 'openrouter' && data.status === 'reserved' && data.replyEnded !== true) openChat += 1;
   }
   return { held, openChat };
 }

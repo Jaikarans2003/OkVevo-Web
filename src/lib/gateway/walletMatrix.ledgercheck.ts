@@ -295,7 +295,7 @@ async function joinByCode(orgId: string, userId: string) {
     () => reserve(owner, child.orgPublicId, 1, beyond),
     (err: unknown) =>
       err instanceof InFlightBudgetError &&
-      err.shortfall?.message === '1,015 credits are reserved for generations still running. Please try again shortly.'
+      err.shortfall?.message === '1,015 credits are held for chats and generations that are still running or were just stopped. Please try again shortly.'
   )
   assert.equal(await countJobs(beyond), 0)
   assert.equal(await countLedgerByRequest(beyond), 0)

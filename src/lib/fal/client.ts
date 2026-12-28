@@ -74,26 +74,6 @@ export async function getEndpointPricing(
   }
 }
 
-/** POST /models/pricing/estimate unit_price. Null if the call fails. */
-export async function estimateUnitPriceCost(
-  endpoint: string,
-  unitQuantity: number
-): Promise<number | null> {
-  return estimateCost(endpoint, 'unit_price', { unit_quantity: unitQuantity });
-}
-
-/**
- * POST /models/pricing/estimate historical_api_price: what Fal actually
- * charged for the last callQuantity calls of endpoint, total. Null on failure.
- * The deterministic-billing drift tripwire (ADR-001).
- */
-export async function estimateHistoricalCost(
-  endpoint: string,
-  callQuantity: number
-): Promise<number | null> {
-  return estimateCost(endpoint, 'historical_api_price', { call_quantity: callQuantity });
-}
-
 export type FalItemEstimate = {
   /** Public price after any promotion every account gets (cost_total). */
   costUsd: number;
@@ -106,7 +86,7 @@ export type FalItemEstimate = {
 type FalEstimateItem = {
   status?: string;
   confidence?: string;
-  error?: { type?: unknown } | string | null;
+  error?: unknown;
   cost_subtotal?: string | number | null;
   percent_discount?: string | number | null;
   cost_total?: string | number | null;
@@ -114,16 +94,14 @@ type FalEstimateItem = {
 };
 
 /**
- * One `items` entry → cost; 'not_supported' when fal says the endpoint has no request
- * estimates yet; null when fal cannot fully price it for any other reason. The
+ * One `items` entry → cost; null when fal cannot fully price it. The
  * top-level confidence goes `unavailable` when any item in the batch is, so
  * the item's own confidence wins.
  */
 export function parseFalItemEstimate(
   item: FalEstimateItem | undefined,
   topConfidence?: string
-): FalItemEstimate | 'not_supported' | null {
-  if (item?.error && typeof item.error === 'object' && item.error.type === 'not_supported') return 'not_supported';
+): FalItemEstimate | null {
   if (!item || item.status !== 'complete' || item.error) return null;
   const confidence = item.confidence ?? item.per_request?.confidence ?? topConfidence;
   if (confidence !== 'exact' && confidence !== 'approximate') return null;
@@ -142,11 +120,11 @@ export function parseFalItemEstimate(
 /**
  * Request-based estimate (`items` form, 1–20 requests per call) at public
  * pricing — no `expand=account_pricing`. Approximate (token-billed) estimates
- * are accepted; not_supported is reported as such; anything else → null for that item.
+ * are accepted; anything else → null for that item.
  */
 export async function estimateFalItems(
   items: Array<{ endpoint: string; input: Record<string, unknown> }>
-): Promise<Array<FalItemEstimate | 'not_supported' | null>> {
+): Promise<Array<FalItemEstimate | null>> {
   const empty = items.map(() => null);
   const key = falServerKey();
   if (!key || items.length === 0) return empty;
@@ -182,43 +160,6 @@ export async function estimateFalItems(
     return empty;
   } catch {
     return empty;
-  }
-}
-
-async function estimateCost(
-  endpoint: string,
-  estimateType: 'unit_price' | 'historical_api_price',
-  quantity: Record<string, number>
-): Promise<number | null> {
-  const key = falServerKey();
-  if (!key) return null;
-  try {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const res = await fetch('https://api.fal.ai/v1/models/pricing/estimate', {
-        method: 'POST',
-        headers: falHeaders(key),
-        cache: 'no-store',
-        body: JSON.stringify({
-          estimate_type: estimateType,
-          endpoints: { [endpoint]: quantity },
-        }),
-      });
-      if (res.status === 429) {
-        const ra = Number(res.headers.get('retry-after'));
-        const wait =
-          Number.isFinite(ra) && ra > 0 ? ra * 1000 : Math.min(20_000, 400 * 2 ** attempt);
-        await sleep(wait);
-        continue;
-      }
-      if (!res.ok) return null;
-      const body = (await res.json()) as { total_cost?: unknown };
-      const n = Number(body.total_cost);
-      // 0 is unpriced, not free — a real Fal price is always positive.
-      return Number.isFinite(n) && n > 0 ? n : null;
-    }
-    return null;
-  } catch {
-    return null;
   }
 }
 
@@ -339,19 +280,20 @@ function assertFalHost(url: string): void {
   }
 }
 
-export async function falQueueGet(url: string): Promise<{ status: number; json: unknown }> {
+/** `unreadable`: HTTP 2xx with a body that broke off or is not JSON. It says nothing about the job: ask again. */
+export async function falQueueGet(url: string): Promise<{ status: number; json: unknown; unreadable: boolean }> {
   assertFalHost(url);
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
-  const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store' });
-  const json = await res.json().catch(() => ({}));
-  return { status: res.status, json };
+  const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store', signal: AbortSignal.timeout(20_000) });
+  const json = await res.json().catch(() => undefined);
+  return { status: res.status, json: json === undefined ? {} : json, unreadable: res.ok && json === undefined };
 }
 
 export async function falQueueCancel(url: string): Promise<number> {
   assertFalHost(url);
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
-  const res = await fetch(url, { method: 'PUT', headers: falHeaders(key) });
+  const res = await fetch(url, { method: 'PUT', headers: falHeaders(key), signal: AbortSignal.timeout(20_000) });
   return res.status;
 }

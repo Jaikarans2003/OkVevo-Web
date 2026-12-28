@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Razorpay from 'razorpay';
 import { sql } from '@/lib/db/client';
 import { withTx } from '@/lib/db/tx';
 import {
@@ -17,7 +16,7 @@ import {
     parseBillingCurrency,
     type BillingCurrency,
 } from '@/config/razorpay';
-import { initialAllocationGrant, refreshAllocationIfDue } from '@/lib/billing/allocation';
+import { addMonthsClamped, nextAllocationAfter, refreshAllocationIfDue } from '@/lib/billing/allocation';
 import {
     allocationCreditDelta,
     creditsIncludedForCharge,
@@ -27,6 +26,7 @@ import {
 } from '@/lib/billing/planChange';
 import {
     claimWebhookEventId,
+    finishWebhookEventId,
     releaseWebhookEventId,
 } from '@/lib/billing/razorpayWebhookEvents';
 import { verifyRazorpayWebhookSignature as verifyWebhookSignature } from '@/lib/billing/razorpayWebhookSig';
@@ -38,6 +38,9 @@ import {
     userBillingFromData,
     type SubscriptionEventKind,
 } from '@/lib/billing/userSoT';
+import { isEntitled } from '@/lib/billing/entitlement';
+import { recordPaymentEvent } from '@/lib/billing/payments';
+import { cancelReplacedPlan } from '@/lib/billing/replacedPlan';
 import { grantCredits } from '@/lib/gateway/debit';
 
 export const runtime = 'nodejs';
@@ -105,37 +108,6 @@ async function patchUserBilling(
         }
         await updateBillingByUserId(tx, uid, data);
     });
-}
-
-/**
- * Cancel the replaced sub at cycle end exactly once. Used after the replacement
- * is confirmed (downgrade: subscription.authenticated; upgrade: subscription.activated).
- * Replayed events must not call Razorpay cancel again.
- */
-async function cancelReplacedSubscriptionAtCycleEnd(opts: {
-    oldSubId: string;
-    newSubId: string;
-    billingAccountId: string | null;
-    willCancelAt: Date;
-}): Promise<'cancelled' | 'already'> {
-    const existing = await getRazorpaySubscription(sql, opts.oldSubId);
-    if (existing?.cancelAtCycleEnd) {
-        return 'already';
-    }
-
-    const razorpay = new Razorpay({
-        key_id: RAZORPAY_CONFIG.keyId,
-        key_secret: RAZORPAY_CONFIG.keySecret,
-    });
-    await razorpay.subscriptions.cancel(opts.oldSubId, 1);
-
-    await upsertRazorpaySubscription(sql, opts.oldSubId, opts.billingAccountId, {
-        cancelAtCycleEnd: true,
-        cancelledAt: new Date(),
-        beingReplacedBy: opts.newSubId,
-        willCancelAt: opts.willCancelAt,
-    });
-    return 'cancelled';
 }
 
 /**
@@ -289,12 +261,18 @@ export async function POST(request: NextRequest) {
         console.log(`📨 Razorpay webhook: ${eventType}`);
 
         const claimed = await claimWebhookEventId(eventId, typeof eventType === 'string' ? eventType : null);
-        if (!claimed) {
+        if (claimed === 'done') {
             console.log(`↻ Duplicate Razorpay event ${eventId}; skipping`);
             return NextResponse.json({ success: true, duplicate: true });
         }
+        if (claimed === 'busy') {
+            return NextResponse.json({ success: false, error: 'Still being handled' }, { status: 503 });
+        }
 
-        try {
+        const handle = async (): Promise<NextResponse> => {
+        // The list of payments for /admin. It must never stop credits from being granted:
+        // a missed one can still be read from Razorpay later.
+        await recordPaymentEvent(payload ?? {}).catch((err) => console.error('payment not recorded', eventType, err));
         // Handle different event types
         switch (eventType) {
             // ========== SUBSCRIPTION STATE EVENTS ==========
@@ -360,20 +338,16 @@ export async function POST(request: NextRequest) {
                         willActivateAt: willCancelAt,
                     });
 
-                    try {
-                        const outcome = await cancelReplacedSubscriptionAtCycleEnd({
-                            oldSubId,
-                            newSubId: subscription.id,
-                            billingAccountId: webhookUser.billingAccountId,
-                            willCancelAt,
-                        });
-                        console.log(
-                            `🔄 Downgrade auth: old ${oldSubId} cycle-end cancel → ${outcome} (replacement ${subscription.id})`
-                        );
-                    } catch (error) {
-                        console.error(`❌ Failed to cancel old subscription ${oldSubId}:`, error);
-                        // Don't fail the webhook — Razorpay retry / activated safety net.
-                    }
+                    const outcome = await cancelReplacedPlan({
+                        oldSubId,
+                        newSubId: subscription.id,
+                        billingAccountId: webhookUser.billingAccountId,
+                        willCancelAt,
+                        moved: false,
+                    });
+                    console.log(
+                        `🔄 Downgrade auth: old ${oldSubId} cycle-end cancel → ${outcome} (replacement ${subscription.id})`
+                    );
                 }
 
                 console.log(`✅ Subscription authenticated (no status write): ${subscription.id}`);
@@ -447,11 +421,40 @@ export async function POST(request: NextRequest) {
                     const currentStart = subscription.current_start
                         ? new Date(subscription.current_start * 1000)
                         : new Date();
-                    const initial = initialAllocationGrant(planMeta.creditsIncluded, currentStart);
                     const periodEnd = unixToDate(subscription.current_end);
+                    const nextAllocationDate = periodEnd
+                        ? nextAllocationAfter(
+                              new Date(Math.max(Date.now(), currentStart.getTime())),
+                              periodEnd,
+                              planMeta.billingCycle
+                          )
+                        : addMonthsClamped(currentStart, 1);
                     const addFullGrant =
                         activatedDecision.reason === 'replacement' &&
                         !hasScheduledPlanChange(webhookUser.data.hasScheduledChanges);
+
+                    const planFields = {
+                        planStatus: 'active',
+                        plan: planMeta.plan,
+                        planName: planMeta.planName,
+                        billingCycle: planMeta.billingCycle,
+                        creditsIncluded: planMeta.creditsIncluded,
+                        currency: planMeta.currency,
+                        razorpaySubscriptionId: subscription.id,
+                        cancelAtPeriodEnd: false,
+                        hasScheduledChanges: false,
+                        scheduledChangeAt: null,
+                        scheduledPlanId: null,
+                        scheduledPlanType: null,
+                        ...(periodEnd && { currentPeriodEnd: periodEnd }),
+                        ...(instrument && { paymentMethod: instrument }),
+                    };
+                    // This plan is known already (a late renewal was paid): the month is due only
+                    // when `charged` has not given it yet, as with `charged` itself.
+                    const known =
+                        activatedDecision.reason === 'current' &&
+                        webhookUser.data.nextAllocationDate instanceof Date;
+                    if (known) await patchUserBilling(userId, planFields, webhookUser.billingAccountId);
 
                     await grantCredits({
                         uid: userId,
@@ -465,30 +468,16 @@ export async function POST(request: NextRequest) {
                         razorpaySubscriptionId: subscription.id,
                         expiresAt: periodEnd ?? null,
                         planAudit: { action: 'plan.activated', metadata: { plan: planMeta.plan } },
-                        userPatch: {
-                            planStatus: 'active',
-                            plan: planMeta.plan,
-                            planName: planMeta.planName,
-                            billingCycle: planMeta.billingCycle,
-                            creditsIncluded: planMeta.creditsIncluded,
-                            currency: planMeta.currency,
-                            razorpaySubscriptionId: subscription.id,
-                            cancelAtPeriodEnd: false,
-                            hasScheduledChanges: false,
-                            scheduledChangeAt: null,
-                            scheduledPlanId: null,
-                            scheduledPlanType: null,
-                            nextAllocationDate: initial.nextAllocationDate,
-                            ...(periodEnd && { currentPeriodEnd: periodEnd }),
-                            ...(instrument && { paymentMethod: instrument }),
-                        },
+                        ifDue: known,
+                        userPatch: { ...planFields, nextAllocationDate },
                     });
                 }
 
                 // Upgrade: cancel old at cycle end after the replacement is applied.
                 // Downgrade already cancelled on subscription.authenticated; helper is idempotent.
+                // A message that broke off after the grant comes again: the wallet runs on this plan already.
                 if (
-                    activatedDecision.apply &&
+                    (activatedDecision.apply || webhookUser.billing.razorpaySubscriptionId === subscription.id) &&
                     notes.replacing_subscription_id &&
                     notes.upgrade_flow === 'true'
                 ) {
@@ -499,24 +488,21 @@ export async function POST(request: NextRequest) {
                         `🔄 Plan-change activation: replacement ${subscription.id}, old ${oldSubId}`
                     );
 
-                    try {
-                        const outcome = await cancelReplacedSubscriptionAtCycleEnd({
-                            oldSubId,
-                            newSubId: subscription.id,
-                            billingAccountId: webhookUser.billingAccountId,
-                            willCancelAt,
-                        });
-                        await upsertRazorpaySubscription(sql, subscription.id, webhookUser.billingAccountId, {
-                            replacingSubscriptionId: oldSubId,
-                            willActivateAt: willCancelAt,
-                        });
-                        console.log(
-                            `✅ Old subscription ${oldSubId} cycle-end cancel → ${outcome} (${willCancelAt.toISOString()})`
-                        );
-                    } catch (error) {
-                        console.error(`❌ Failed to cancel old subscription ${oldSubId}:`, error);
-                        // Don't fail the webhook - log for manual review
-                    }
+                    // First the link: the daily timer finds the old plan by it when the cancel fails.
+                    await upsertRazorpaySubscription(sql, subscription.id, webhookUser.billingAccountId, {
+                        replacingSubscriptionId: oldSubId,
+                        willActivateAt: willCancelAt,
+                    });
+                    const outcome = await cancelReplacedPlan({
+                        oldSubId,
+                        newSubId: subscription.id,
+                        billingAccountId: webhookUser.billingAccountId,
+                        willCancelAt,
+                        moved: true,
+                    });
+                    console.log(
+                        `✅ Old subscription ${oldSubId} cancel → ${outcome} (${willCancelAt.toISOString()})`
+                    );
                 }
 
                 // Coupon usage (UserSubscription) and affiliate commission tracking
@@ -588,8 +574,9 @@ export async function POST(request: NextRequest) {
                         planMeta?.creditsIncluded,
                         userData.creditsIncluded
                     ),
-                    allocationBalance: userData.allocationBalance as number | undefined,
                     nextAllocationDate: userData.nextAllocationDate as Date | null | undefined,
+                    currentPeriodEnd: periodEnd ?? (userData.currentPeriodEnd as Date | null | undefined),
+                    billingCycle: planMeta?.billingCycle ?? (userData.billingCycle as string | null | undefined),
                 });
                 if (refreshPatch) {
                     await grantCredits({
@@ -598,6 +585,7 @@ export async function POST(request: NextRequest) {
                         amount: refreshPatch.allocationBalance,
                         reason: 'subscription.charged',
                         bucket: 'allocation',
+                        ifDue: true,
                         requestId: `sub_charged_${subscription.id}_${cycleNumber}`,
                         razorpaySubscriptionId: subscription.id,
                         expiresAt: periodEnd ?? null,
@@ -851,7 +839,12 @@ export async function POST(request: NextRequest) {
                 });
 
                 const completedUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
-                if (pointerDecision(userId, subscription.id, 'completed', completedUser.billing, subscription.notes).apply) {
+                // "Completed" means that no payment follows. For a yearly plan that can be right after its only
+                // one, so what is paid stays: without a refresh date beyond it, the plan ends with its period.
+                if (
+                    pointerDecision(userId, subscription.id, 'completed', completedUser.billing, subscription.notes).apply &&
+                    !isEntitled(completedUser.data)
+                ) {
                     const planStatus = planStatusForSubscriptionEvent('completed');
                     if (planStatus) {
                         await patchUserBilling(userId, { planStatus }, completedUser.billingAccountId, {
@@ -1072,6 +1065,12 @@ export async function POST(request: NextRequest) {
         }
 
         return NextResponse.json({ success: true });
+        };
+        try {
+            const answer = await handle();
+            // Razorpay sends a message again after any answer but 200: then it must count again.
+            await (answer.ok ? finishWebhookEventId : releaseWebhookEventId)(eventId);
+            return answer;
         } catch (handlerErr) {
             await releaseWebhookEventId(eventId);
             throw handlerErr;

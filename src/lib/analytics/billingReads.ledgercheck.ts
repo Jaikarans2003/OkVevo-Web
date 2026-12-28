@@ -22,6 +22,7 @@ const { loadCreditsHealth, lotExpirySchedule } = await import('@/lib/analytics/b
 const { listPayments, parsePaymentRequestId } = await import('@/lib/analytics/payments')
 const { upgradeIndividualToOrg } = await import('@/lib/orgs/upgrade')
 const { createChildOrg } = await import('@/lib/orgs/createChildOrg')
+const { addMonthsClamped } = await import('@/lib/billing/allocation')
 const { writeAuditLog } = await import('@/lib/orgs/auditLog')
 const { installFirebaseAuthMock, setFakeAuthUid } = await import('@/lib/billing/layer1Harness')
 
@@ -459,6 +460,16 @@ const personalCredits = await callRoute(
   creditsRoute, uid, 'http://localhost/api/billing/credits'
 )
 assert.equal(personalCredits.status, 200)
+
+/* --------------------------------------------------------------------------
+ * 6. Yearly plan: "this period" is the credit month, as on a monthly plan.
+ * ------------------------------------------------------------------------ */
+const yearlyEnd = addMonthsClamped(new Date(now.getTime() + 15 * DAY), 5)
+await sql`update billing_accounts set billing_cycle = 'yearly', current_period_end = ${yearlyEnd} where id = ${plainBilling!.id}`
+const yearOv = await callRoute(
+  overviewRoute, poUid, `http://localhost/api/orgs/${plainUp.orgPublicId}/overview`, plainUp.orgPublicId
+)
+assert.deepEqual(yearOv.json.usedThisPeriod, { credits: 100, delta: 60 })
 
 console.log('billingReads.ledgercheck: ok')
 await sql.end({ timeout: 1 })

@@ -3,15 +3,16 @@
  * mount on this job only). App Hosting never sees that secret. Never used
  * for generation. Postgres via DATABASE_URL (Secret Manager on this job).
  *
- * Media jobs (r6): final = min(max(formula, floor), hold) from billing-events.
+ * Media jobs priced from the price table: the bill before its discount against our cost (settleTableBill).
+ * Media jobs from before it: the bill at our markup, never above the charge.
  * No positive event after MEDIA_CAPTURE_TIMEOUT_MS ($0 events included — a later real bill can follow) → final at the hold + alert.
  * Other Fal jobs keep the creditsFromUsd capture and wait for a positive event.
  */
 import {
+  billFor,
   billingEventsFrom,
   captureCharge,
   captureLagMs,
-  eventCostUsd,
   MEDIA_CAPTURE_TIMEOUT_MS,
   pickEvent,
   type BillingEvent,
@@ -19,8 +20,7 @@ import {
 import { sql } from '../src/lib/db/client';
 import { captureCreditsOn } from '../src/lib/gateway/captureCredits';
 import { absorbStrayFalBills, captureLateBill } from '../src/lib/media/finish';
-import { finalizeMediaCapture, legacyMediaCredits, mediaCaptureInputs } from '../src/lib/media/jobs';
-import { driftExceedsThreshold } from '../src/lib/media/reconcileDrift';
+import { finalizeMediaCapture, legacyMediaCredits } from '../src/lib/media/jobs';
 import { sendOpsAlert } from '../src/lib/ops/alert';
 import { alertStore } from '../src/lib/ops/alertStore';
 
@@ -76,9 +76,10 @@ async function main() {
       process.exit(2);
     }
     const ev = pickEvent(events, requestId);
-    const costUsd = ev ? eventCostUsd(ev) : 0;
+    const bill = billFor(events, requestId);
+    const costUsd = bill.costUsd;
     const hold = Number(row.estimated_credits || 0);
-    const media = row.media_id && row.run_id ? await mediaCaptureInputs(row.id, costUsd) : null;
+    const media = row.media_id && row.run_id;
 
     if (!ev) {
       const zeroEvent = events.some((e) => e.request_id === requestId);
@@ -106,17 +107,10 @@ async function main() {
     }
 
     if (media) {
-      const outcome = await captureLateBill({ jobId: row.id, costUsd });
+      const outcome = await captureLateBill({ jobId: row.id, costUsd, events: bill.events });
       if (!outcome) continue;
-      if (media.quotedUsd != null && driftExceedsThreshold(media.quotedUsd, costUsd)) {
-        await alert('media-cost-drift', row.id, `${row.endpoint}: billed $${costUsd}, quoted $${media.quotedUsd}`);
-      }
-      if (outcome.kind !== 'capture') {
-        await alert(
-          outcome.kind === 'absorbed_cost_overage' ? 'fal-over-reserve' : 'fal-honoured-sale',
-          row.id,
-          `${row.endpoint}: billed ${costUsd} prices above the charge; ${outcome.kind}, absorbed ${outcome.absorbedCredits}`
-        );
+      if (outcome.kind === 'absorbed_cost_overage') {
+        await alert('fal-over-reserve', row.id, `${row.endpoint}: billed ${costUsd}, above the charge; absorbed ${outcome.absorbedCredits}`);
       }
       if (!outcome.skipped) captured += 1;
     } else {

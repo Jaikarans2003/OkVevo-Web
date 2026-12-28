@@ -275,6 +275,8 @@ const JOB_KEY_MAP: Record<string, string> = {
   holdExpiresAt: 'hold_expires_at',
   createdAt: 'created_at',
   dispatchedAt: 'dispatched_at',
+  resultErrorAt: 'result_error_at',
+  replyEndedAt: 'reply_ended_at',
   settledAt: 'settled_at',
   settledFalUsd: 'settled_fal_usd',
   requestedModel: 'requested_model',

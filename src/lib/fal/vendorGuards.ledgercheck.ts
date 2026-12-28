@@ -1,6 +1,6 @@
 /**
  * W0: fal's key only ever goes to fal hosts; Higgsfield jobs use Higgsfield's
- * own key and addresses; a NULL payload reads as "no payload yet".
+ * own key and addresses; reading a result never shows the vendor's own links.
  * Run: npx tsx src/lib/fal/vendorGuards.ledgercheck.ts
  */
 import assert from 'node:assert/strict'
@@ -100,52 +100,50 @@ assert.equal(await falQueueCancel('https://fal.ai/x'), 404)
 assert.equal(calls.filter((c) => c.auth === FAL_AUTH).length, 2, 'refused calls never reach fetch')
 falKeyOnlyOnFalHosts()
 
-// --- fal job charged with NULL payload: response fetches the file from fal. ---
-{
+// --- Reading a job that is ready at the vendor: its own key only, and no vendor link in our reply. ---
+for (const vendor of ['fal', 'higgsfield'] as const) {
   const { uid, billingId } = await user()
-  const id = `${uid}-fal`
-  const responseUrl = `https://queue.fal.run/m/requests/${id}`
-  routes = {
-    [responseUrl]: { images: [{ url: 'https://v3b.fal.media/out.png' }] },
-    [`${responseUrl}/status`]: { status: 'COMPLETED' },
-  }
+  const id = `${uid}-read`
+  const base = vendor === 'fal' ? `https://queue.fal.run/m/requests/${id}` : `https://api.higgsfield.ai/requests/${id}/status`
+  const statusUrl = vendor === 'fal' ? `${base}/status` : base
+  routes =
+    vendor === 'fal'
+      ? { [statusUrl]: { status: 'COMPLETED', response_url: base }, [base]: { images: [{ url: 'https://v3b.fal.media/out.png' }] } }
+      : { [statusUrl]: { status: 'completed', images: [{ url: 'https://cdn.test/hf.png' }] } }
   await insertJob(sql, id, uid, billingId, {
     ...jobBase,
-    status: 'settled',
-    falStatusUrl: `${responseUrl}/status`,
-    falResponseUrl: responseUrl,
+    status: 'submitted',
+    priceSnapshot: snapshotFor(vendor),
+    falRequestId: `req-${id}`,
+    falStatusUrl: statusUrl,
+    falResponseUrl: base,
   })
+  await insertJob(sql, `req-${id}`, uid, billingId, { ...jobBase, status: 'submitted', aliasOf: id })
   assert.equal((await readGatewayJob(id))?.payload, undefined, 'NULL payload reads as no payload')
+  const before = calls.length
   const res = await handleResponse(uid, id)
   assert.equal(res.status, 200)
-  assert.deepEqual(await res.json(), { images: [{ url: 'https://v3b.fal.media/out.png' }] })
-  assert.ok(calls.some((c) => c.url === responseUrl && c.auth === FAL_AUTH))
+  assert.deepEqual(await res.json(), { id: null }, 'files are on /media/jobs/:id, never here')
+  assert.equal((await readGatewayJob(id))?.status, 'settled')
+  const asked = calls.slice(before)
+  assert.ok(asked.length >= 1)
+  for (const c of asked) assert.equal(c.auth, vendor === 'fal' ? FAL_AUTH : HF_AUTH, `${c.url} got ${c.auth}`)
+  const st = await handleStatus(uid, id)
+  assert.equal((await st.json()).status, 'COMPLETED', 'a charged job is not "in progress" forever')
   falKeyOnlyOnFalHosts()
 }
 
-// --- Higgsfield job charged with NULL payload: asks Higgsfield's own status address. ---
+// --- A charged job without a saved result: a plain answer, no vendor asked. ---
 {
   const { uid, billingId } = await user()
-  const id = `${uid}-hf`
-  const statusUrl = `https://api.higgsfield.ai/requests/${id}/status`
-  const done = { status: 'completed', images: [{ url: 'https://cdn.test/hf.png' }] }
-  routes = { [statusUrl]: done }
-  await insertJob(sql, id, uid, billingId, {
-    ...jobBase,
-    status: 'settled',
-    priceSnapshot: hfSnapshot,
-    falStatusUrl: statusUrl,
-    falResponseUrl: statusUrl,
-  })
+  const id = `${uid}-gone`
+  await insertJob(sql, id, uid, billingId, { ...jobBase, status: 'settled', falStatusUrl: `https://queue.fal.run/m/requests/${id}/status` })
   const before = calls.length
-  const st = await handleStatus(uid, id)
-  assert.equal((await st.json()).status, 'COMPLETED', 'charged HF job is not "in progress" forever')
+  assert.equal((await (await handleStatus(uid, id)).json()).status, 'COMPLETED')
   const res = await handleResponse(uid, id)
-  assert.deepEqual(await res.json(), done)
-  const hfCalls = calls.slice(before)
-  assert.ok(hfCalls.length >= 2)
-  for (const c of hfCalls) assert.equal(c.auth, HF_AUTH, `HF address got ${c.auth}`)
-  falKeyOnlyOnFalHosts()
+  assert.equal(res.status, 410)
+  assert.equal((await res.json()).error.message, 'This file is no longer available.')
+  assert.equal(calls.length, before, 'no vendor is asked')
 }
 
 // --- Higgsfield cancel: Higgsfield's key and cancel address only; released once HF confirms. ---

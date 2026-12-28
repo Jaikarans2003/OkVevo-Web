@@ -23,19 +23,17 @@ const {
   creditTransactionExists,
 } = await import('@/lib/db/wallet');
 const { parseQueue } = await import('@/lib/fal/falQueue');
-const { falRejectedMessage } = await import('@/lib/fal/jobMachine');
 const {
   alertDailySpend,
   dispatchQueuedUsers,
   handleCancel,
   handleResponse,
   sweepStuckDispatching,
-  sweepSubmittedJob,
 } = await import('@/lib/fal/handleQueue');
+const { checkHold } = await import('@/lib/media/timer');
 const { RESERVED_ABANDONED_AFTER_MS } = await import('@/lib/fal/holdSweep');
 const {
   applyAmbiguous,
-  applyDefiniteRejection,
   cancelFalJob,
   claimQueuedToDispatching,
   handoffSlot,
@@ -183,42 +181,8 @@ async function fifoDuringFinish() {
   if (queue.running.includes(c)) assert.equal(queue.running.includes(d), false);
 }
 
-async function definiteAndAmbiguous() {
+async function ambiguousKeepsTheHold() {
   const uid = await user();
-  const first = await hold(uid);
-  assert.equal(await claimQueuedToDispatching(uid, first.runId, first.holdId), true);
-  assert.equal(await claimFalSubmit(uid, first.runId, first.holdId), 'claimed');
-  const requeued = await applyDefiniteRejection({
-    uid,
-    runId: first.runId,
-    holdId: first.holdId,
-    nowMs: Date.now(),
-    retryAfterMs: 5000,
-    rand: 0,
-  });
-  assert.equal(requeued.action, 'requeue');
-  const after = await readGatewayJob(first.holdId);
-  assert.equal(after?.status, 'queued');
-  assert.equal(await balance(uid), 900);
-  const queue = await queueFor(uid);
-  assert.equal(queue.queued[0], first.holdId);
-  assert.equal(queue.running.includes(first.holdId), false);
-  assert.equal(await claimFalSubmit(uid, first.runId, first.holdId), 'busy');
-
-  await updateJob(sql, first.holdId, { submitAttempts: 5 });
-  assert.equal(await claimQueuedToDispatching(uid, first.runId, first.holdId), true);
-  const givenUp = await applyDefiniteRejection({
-    uid,
-    runId: first.runId,
-    holdId: first.holdId,
-    nowMs: Date.now(),
-    retryAfterMs: null,
-    rand: 0.4,
-  });
-  assert.equal(givenUp.action, 'giveUp');
-  assert.equal((await readGatewayJob(first.holdId))?.status, 'released');
-  assert.equal(await balance(uid), 1000);
-
   const second = await hold(uid);
   assert.equal(await claimQueuedToDispatching(uid, second.runId, second.holdId), true);
   assert.equal((await applyAmbiguous(uid, second.runId, second.holdId)).ok, true);
@@ -270,28 +234,6 @@ async function unknownHandsOffSlot() {
   assert.equal(await releaseCredits(sent.holdId, { from: ['dispatching'], unsent: true }), false);
   assert.equal(await releaseCredits(unsent.holdId, { from: ['dispatching'], unsent: true }), true);
   assert.equal(await claimFalSubmit(uid, unsent.runId, unsent.holdId), 'busy');
-}
-
-/** 2: a non-retryable 4xx releases in full at once with its message. */
-async function rejectReleasesAtOnce() {
-  const uid = await user();
-  const h = await hold(uid);
-  assert.equal(await claimQueuedToDispatching(uid, h.runId, h.holdId), true);
-  assert.equal(await claimFalSubmit(uid, h.runId, h.holdId), 'claimed');
-  const out = await applyDefiniteRejection({
-    uid,
-    runId: h.runId,
-    holdId: h.holdId,
-    nowMs: Date.now(),
-    retryAfterMs: null,
-    rand: 0,
-    rejectMessage: falRejectedMessage(422),
-  });
-  assert.equal(out.action, 'giveUp');
-  const job = await readGatewayJob(h.holdId);
-  assert.equal(job?.status, 'released');
-  assert.equal(job?.clientMessage, falRejectedMessage(422));
-  assert.equal(await balance(uid), 1000);
 }
 
 /** 3: cancel during dispatch stops the submit claim; cancel after submit waits for Fal to confirm. */
@@ -531,7 +473,14 @@ async function sweepNeverChargesCancelled() {
       ).ok,
       true
     );
-    assert.equal(await sweepSubmittedJob(h.holdId, body), 'failed');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) =>
+      String(input) === 'https://queue.fal.run/status' ? Response.json(body) : new Response('', { status: 404 })) as typeof fetch;
+    try {
+      assert.equal(await checkHold(h.holdId), 'finished');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
     assert.equal((await readGatewayJob(h.holdId))?.status, 'released');
     assert.equal(await creditTransactionExists(sql, h.holdId), false);
     assert.equal(await balance(uid), 1000);
@@ -542,10 +491,9 @@ async function main() {
   for (let i = 0; i < 25; i++) await raceCancelAndDispatch();
   for (let i = 0; i < 15; i++) await raceSettleAndRelease();
   for (let i = 0; i < 20; i++) await fifoDuringFinish();
-  await definiteAndAmbiguous();
+  await ambiguousKeepsTheHold();
   await lapsedPlanReleasesQueue();
   await unknownHandsOffSlot();
-  await rejectReleasesAtOnce();
   await cancelPaths();
   await crashAfterReserve();
   await spendReadNeverBlocks();

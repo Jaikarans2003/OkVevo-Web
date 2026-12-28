@@ -267,6 +267,9 @@ async function adoptAttempt(a: AttemptRow): Promise<void> {
       falStatusUrl: a.status_url ?? '',
       falResponseUrl: a.response_url ?? a.status_url ?? '',
       falCancelUrl: a.cancel_url ?? '',
+      // A new vendor accepted the job: its own full time limit starts now.
+      dispatchedAt: new Date(),
+      resultErrorAt: null,
     })
     const billingAccountId = typeof job?.billingAccountId === 'string' ? job.billingAccountId : null
     if (billingAccountId && a.vendor_request_id && !(await lockJob(tx, a.vendor_request_id))) {
@@ -283,21 +286,19 @@ async function adoptAttempt(a: AttemptRow): Promise<void> {
              status_url: a.status_url,
              cancel_url: a.cancel_url,
              endpoint: a.vendor_model_id,
-             ...(q ? { tier_key: q.tierKey } : {}),
            } as never)},
            quoted_cost_usd = ${q?.vendorCostUsd ?? null},
            quoted_price_credits = ${q?.priceCredits ?? null},
-           cost_row_id = ${q?.costRowId ?? null}::uuid,
            settings_row_id = ${q?.settingsRowId ?? null}::uuid,
-           promotion_id = ${q?.promotionId ?? null}::uuid,
-           percent_off_applied = ${q?.percentOffApplied ?? 0},
+           price_lines = ${q?.price ? sql.json(q.price as never) : null},
            updated_at = now()
      where id = ${a.hold_id}
   `
 }
 
 export type AttemptResultAction =
-  | { action: 'settle'; contentBlocked: boolean }
+  /** `code`: why the last attempt failed. */
+  | { action: 'settle'; contentBlocked: boolean; code?: MediaErrorCode }
   | { action: 'ignore' }
   | { action: 'failed_over'; attempt: AttemptRow }
 
@@ -317,20 +318,21 @@ export async function resolveAttemptResult(
   if (!a) return { action: 'settle', contentBlocked: false }
   // A succeeded attempt is the producer: finishing it again is safe (one charge), and needed after a failed save.
   if (opts.ok && a.status === 'succeeded') return { action: 'settle', contentBlocked: false }
-  if (a.status !== 'submitted') return { action: 'ignore' }
+  // Already marked failed but the job is still open: the server stopped in between, so finish it.
+  const again = !opts.ok && a.status === 'failed'
+  if (a.status !== 'submitted' && !again) return { action: 'ignore' }
   if (opts.ok) {
     return (await markAttempt(a, 'submitted', { status: 'succeeded' }))
       ? { action: 'settle', contentBlocked: false }
       : { action: 'ignore' }
   }
-  const moderation =
-    vendors[opts.vendor].readError(null, opts.failureDetail).code === 'content_rejected' ||
-    isModerationFailure(opts.failureDetail)
+  const { code } = vendors[opts.vendor].readError(null, opts.failureDetail)
+  const moderation = code === 'content_rejected' || isModerationFailure(opts.failureDetail)
   const reason = classifyVendorFailure({ terminalFailed: true, contentModeration: moderation }).reason
-  if (!(await markAttempt(a, 'submitted', { status: 'failed', failureReason: reason }))) {
+  if (!again && !(await markAttempt(a, 'submitted', { status: 'failed', failureReason: reason }))) {
     return { action: 'ignore' }
   }
-  if (!moderation) recordRouteFailure(a.vendor, breakerModelId(a))
+  if (!moderation && !again) recordRouteFailure(a.vendor, breakerModelId(a))
   if (moderation && (await refusalStopsRun(a, opts.failureDetail))) {
     await abandonPlanned(a.hold_id)
     return { action: 'settle', contentBlocked: true }
@@ -340,7 +342,9 @@ export async function resolveAttemptResult(
     await adoptAttempt(next.attempt)
     return { action: 'failed_over', attempt: next.attempt }
   }
-  return { action: 'settle', contentBlocked: next.kind === 'exhausted' && next.contentBlocked }
+  // Another check is already sending the next try.
+  if (next.kind === 'busy') return { action: 'ignore' }
+  return { action: 'settle', contentBlocked: next.kind === 'exhausted' && next.contentBlocked, code: next.kind === 'rejected' ? next.code : code }
 }
 
 /** Commit lost after the vendor accepted: stop that attempt at the vendor. */

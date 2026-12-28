@@ -1,5 +1,5 @@
 /** Supplier names and hosts that must never reach a client reply. */
-const SUPPLIER = /(?<![a-z])fal(?![a-z])|higgsfield|hf:|cloudfront|amazonaws/gi
+const SUPPLIER = /(?<![a-z])fal(?![a-z])|higgsfield|hf:|openrouter|tavily|cloudfront|amazonaws/gi
 
 /** Every supplier name found in an API reply body (empty when clean). */
 export function supplierNamesIn(body: unknown): string[] {

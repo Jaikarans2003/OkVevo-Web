@@ -1,5 +1,4 @@
 import { cancelHiggsfield, estimateHiggsfield, higgsfieldStatus, submitHiggsfield } from '../higgsfieldClient'
-import { loadHiggsfieldMap, type HiggsfieldMapEntry } from '../higgsfieldMap'
 import { errorJson, vendorError } from '../errors'
 import { verifyHiggsfieldWebhook } from '../verifyHiggsfieldWebhook'
 
@@ -12,44 +11,39 @@ function stateOf(status: unknown): VendorResult['state'] {
   return s === 'completed' ? 'success' : FAILED.has(s) ? 'failed' : 'pending'
 }
 
-export const higgsfield: MediaVendor<HiggsfieldMapEntry[]> = {
+export const higgsfield: MediaVendor = {
   name: 'higgsfield',
+  estimates: { perCall: 1, pauseMs: 0 },
   resendSafe: true,
   quoteIsFinal: true,
-  billsSourceClip: true,
   falQueue: false,
   settleKey: 'hold',
-
-  async listModels() {
-    return loadHiggsfieldMap()
-  },
 
   async estimateCost(items) {
     const out: Array<VendorCost | null> = []
     for (const i of items) {
       const est = await estimateHiggsfield(i.model, i.args)
-      out.push(est && est.usd > 0 ? { costUsd: est.usd, listUsd: est.usd, percentDiscount: 0 } : null)
+      out.push(est && est.usd > 0 ? { costUsd: est.usd, listUsd: est.listUsd, percentDiscount: est.percentDiscount } : null)
     }
     return out
   },
 
-  holdUsd: () => null,
-  chargesUpTo: () => false,
   prepareArgs: (_model, args) => args,
   submit: submitHiggsfield,
 
   async getResult(statusUrl) {
-    const st = await higgsfieldStatus(statusUrl)
-    return { state: stateOf(st?.status), payload: st?.json }
+    const { http, status, json } = await higgsfieldStatus(statusUrl)
+    if (http === 401 || http === 403) return { state: 'pending', payload: json, trouble: 'key_refused' }
+    if (http === 404) return { state: 'failed', payload: json }
+    if (http < 200 || http >= 300) return { state: 'pending', payload: json }
+    return { state: stateOf(status), payload: json }
   },
 
   cancel: cancelHiggsfield,
 
   async cancelAndConfirm(cancelUrl, statusUrl) {
     await cancelHiggsfield(cancelUrl)
-    if (!statusUrl) return false
-    const st = await higgsfieldStatus(statusUrl)
-    return stateOf(st?.status) === 'failed'
+    return statusUrl ? (await higgsfield.getResult(statusUrl)).state === 'failed' : false
   },
 
   async readWebhook(headers, rawBody) {

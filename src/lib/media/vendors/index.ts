@@ -28,10 +28,19 @@ export type VendorSubmitFail = {
   body?: unknown
 }
 
-/** `upTo`: priced from the live unit price, not an exact estimate; the real bill is charged, never above it. */
-export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number; upTo?: true }
+export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number }
 
-export type VendorResult = { state: 'success' | 'failed' | 'pending'; payload: unknown }
+export type VendorResult = {
+  state: 'success' | 'failed' | 'pending'
+  /** The file on success; on failure the vendor's reason, for `readError(null, payload)`. */
+  payload: unknown
+  metrics?: unknown
+  /**
+   * Why it is still pending: our key was refused (alert), it finished but the result answers HTTP 5xx (2 minutes),
+   * or it finished well and the reply with the file arrived damaged (asked again until the job's limit, then as a late file).
+   */
+  trouble?: 'key_refused' | 'result_error' | 'result_unreadable'
+}
 
 export type VendorWebhook =
   | { ok: false; status: number; error: string }
@@ -45,29 +54,31 @@ export type VendorWebhook =
       metrics?: unknown
     }
 
-export type MediaVendor<Listing = unknown> = {
+export type MediaVendor = {
   name: Vendor
+  /** Requests per free-estimate call, and the pause the vendor needs between calls. */
+  estimates: { perCall: number; pauseMs: number }
+  /** What it charges per unit of its own, for models that have no free estimate. */
+  basePrice?(model: string): Promise<{ usd: number; unit: string } | null>
   /** Resubmitting the same job is safe (no double charge at the vendor). */
   resendSafe: boolean
   /** The live quote is the final charge. False: the real bill arrives later. */
   quoteIsFinal: boolean
-  /** Output length follows an uploaded source clip on routes without `duration`. */
-  billsSourceClip: boolean
   /** Status/response URLs speak fal's queue protocol: proxied as-is to the desktop and polled by fal-drift. */
   falQueue: boolean
   /** Settlement key: the gateway hold id, or the vendor request id (an alias of the hold). */
   settleKey: 'hold' | 'vendorRequest'
-  listModels(): Promise<Listing>
   /** One public-price estimate per item, in order; null = vendor gave no price. */
   estimateCost(items: Array<{ model: string; args: Record<string, unknown> }>): Promise<Array<VendorCost | null>>
-  /** Worst-case hold for routes billed after the run (per token); null = use the estimate. */
-  holdUsd(model: string, args: Record<string, unknown>): number | null
-  /** The charge shown before the run is an upper bound. */
-  chargesUpTo(model: string): boolean
   /** Vendor-specific request fixes applied before planning attempts. */
   prepareArgs(model: string, args: Record<string, unknown>): Record<string, unknown>
   /** `attemptKey` (run_id:attempt_n) rides on the webhook URL and is the vendor idempotency key where supported. */
   submit(model: string, args: Record<string, unknown>, attemptKey?: string): Promise<VendorSubmitOk | VendorSubmitFail>
+  /**
+   * The one place that decides what a vendor's answer means for a job:
+   * finished with a file = success; failed, refused or gone = failed; our key refused, busy or
+   * down = pending. Throws only on network trouble, which callers treat as pending.
+   */
   getResult(statusUrl: string): Promise<VendorResult>
   cancel(cancelUrl: string): Promise<void>
   /** Cancel, then true only once the vendor reports the job failed or cancelled. */

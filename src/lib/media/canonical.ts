@@ -1,6 +1,6 @@
 /**
- * OkVevo request → one route's vendor body, read from the route's stored vendor
- * schema (`vendor_input_schema.json_schema`; addendum 3 B/C). Values are converted to
+ * OkVevo request → one route's vendor body, read from the vendor model's own
+ * schema (addendum 3 B/C). Values are converted to
  * the vendor's own type and spelling; anything that cannot be translated is a field
  * problem in OkVevo names, never dropped. The finished body is checked with ajv
  * (including if/then) before any price or hold.
@@ -21,7 +21,7 @@ export type CanonicalMapResult =
   | { body: Record<string, unknown>; settings: Record<string, unknown> }
   | { fields: FieldProblem[] }
 
-const CONTROL_KEYS = new Set(['run_id', 'extra', 'approved_credits', 'client_ref'])
+const CONTROL_KEYS = new Set(['run_id', 'extra', 'approved_credits', 'client_ref', 'job', 'finish_draft'])
 
 /** OkVevo setting → vendor field names, first declared wins. */
 const TARGETS: Record<string, string[]> = {
@@ -32,7 +32,7 @@ const TARGETS: Record<string, string[]> = {
   num_outputs: ['num_images', 'batch_size', 'num_outputs'],
   duration: ['duration'],
   aspect_ratio: ['aspect_ratio'],
-  resolution: ['resolution'],
+  resolution: ['resolution', 'target_resolution'],
   generate_audio: ['generate_audio', 'enable_audio', 'with_audio', 'sound', 'audio', 'generate_audio_switch'],
   start_image: ['start_image_url', 'first_frame_url', 'image_url', 'input_image_url'],
   end_image: ['end_image_url', 'last_frame_url', 'last_image_url'],
@@ -41,11 +41,11 @@ const TARGETS: Record<string, string[]> = {
 
 const REF_FIELDS: Record<'image_refs' | 'video_refs' | 'audio_refs', { single: string[]; list: string[] }> = {
   image_refs: {
-    single: ['image_url', 'start_image_url', 'input_image_url'],
+    single: ['image_url', 'start_image_url', 'input_image_url', 'reference_image_url'],
     list: ['image_urls', 'reference_image_urls', 'input_image_urls'],
   },
   video_refs: { single: ['video_url'], list: ['video_urls', 'reference_video_urls'] },
-  audio_refs: { single: ['audio_url'], list: ['audio_urls'] },
+  audio_refs: { single: ['audio_url'], list: ['audio_urls', 'reference_audio_urls'] },
 }
 
 /** Settings whose vendor default is shown on the approval card and fixes the price tier. */
@@ -115,6 +115,9 @@ function nearest(got: unknown, allowed: unknown[]): unknown {
   return ranked[0]
 }
 
+/** Sides every model with a free picture size takes as a square (the tightest vendor limits: 655,360 to 2048 × 2048 pixels, steps of 32). */
+const SQUARE_SIDE = { min: 832, max: 2048, step: 32 }
+
 const round16 = (n: number) => Math.max(16, Math.round(n / 16) * 16)
 
 /** A sound field is an on/off switch; `audio` can also be an audio file. */
@@ -123,6 +126,10 @@ function isSwitch(props: Json, field: string, untyped: boolean): boolean {
   if (p.types.has('boolean') || p.enum?.some((e) => String(e).toLowerCase() in BOOL)) return true
   return untyped && field !== 'audio'
 }
+
+/** The on/off values a sound field takes: a model that always makes sound takes only `true`. */
+const switchValues = (p: Prop): boolean[] =>
+  p.enum?.length ? [true, false].filter((v) => p.enum!.some((e) => BOOL[String(e).toLowerCase()] === v)) : [true, false]
 
 const ajv = new Ajv({ allErrors: true, strict: false, logger: false })
 const validators = new Map<string, ValidateFunction | null>()
@@ -195,7 +202,7 @@ export function mapCanonicalArgs(
     }
     if (setting === 'generate_audio' && p.enum?.length) {
       const hit = p.enum.find((e) => BOOL[String(e).toLowerCase()] === value)
-      return hit !== undefined ? { ok: hit } : (notAllowed(setting, value, [true, false]), null)
+      return hit !== undefined ? { ok: hit } : (notAllowed(setting, value, switchValues(p)), null)
     }
     if (p.enum?.length) {
       const hit = p.enum.find((e) =>
@@ -235,6 +242,23 @@ export function mapCanonicalArgs(
     put('aspect_ratio', 'image_size', { width: round16(w), height: round16(h) })
   }
 
+  /** A free picture size needs both sides: the vendor would fill in the other one, at a price nobody saw. */
+  const wholeSize = (value: unknown) => {
+    const { sizeObject } = prop('image_size')
+    if (!sizeObject || !value || typeof value !== 'object' || Array.isArray(value)) return
+    const { width, height } = value as { width?: unknown; height?: unknown }
+    if (width != null && height != null) return
+    const { min, max, step } = SQUARE_SIDE
+    const side = Math.min(Math.max(Math.round((Number(width ?? height) || 1024) / step) * step, min), max, sizeObject.max)
+    problem({
+      field: 'extra.image_size',
+      reason: 'not_allowed',
+      got: value,
+      suggested: { width: side, height: side },
+      ask: `A picture size needs a width and a height. The nearest size that works is ${side} × ${side}.`,
+    })
+  }
+
   for (const key of Object.keys(args)) {
     if (CONTROL_KEYS.has(key)) continue
     if (!MEDIA_SETTING_KEYS.includes(key)) problem({ field: key, reason: 'not_supported', got: args[key] })
@@ -252,6 +276,8 @@ export function mapCanonicalArgs(
       if (v) put(setting, field, v.ok)
     } else if (setting === 'aspect_ratio' && has('image_size')) {
       sizeImage(value, scaled ? String(args.resolution) : undefined)
+    } else if (setting === 'num_outputs' && value === 1) {
+      // One is what a model without a count makes.
     } else {
       problem({ field: setting, reason: 'not_supported', got: value })
     }
@@ -269,7 +295,11 @@ export function mapCanonicalArgs(
     settings[key] = refs
     const singleField = known ? single.find((f) => has(f) && !(f in body)) : single[0]
     const listField = known ? list.find(has) : list[0]
-    if (refs.length === 1 && singleField) put(key, singleField, refs[0])
+    if (singleField && (refs.length === 1 || (listField && required.includes(singleField)))) {
+      // The clip or picture to work on first, the references after it.
+      put(key, singleField, refs[0])
+      if (refs.length > 1) put(key, listField!, refs.slice(1))
+    }
     else if (listField) put(key, listField, refs)
     else if (singleField) problem({ field: key, reason: 'not_allowed', got: refs.length, allowed: [1] })
     else problem({ field: key, reason: 'not_supported', got: refs })
@@ -285,6 +315,7 @@ export function mapCanonicalArgs(
         else {
           body[field] = value
           owner.set(field, `extra.${field}`)
+          if (field === 'image_size') wholeSize(value)
         }
       }
     }
@@ -346,6 +377,18 @@ export function mapCanonicalArgs(
   return { body, settings }
 }
 
+/** The OkVevo setting that fills a vendor field. */
+export function settingOf(field: string): string {
+  const hit = [...Object.entries(TARGETS), ...Object.entries(REF_FIELDS).map(([k, v]) => [k, [...v.single, ...v.list]] as const)].find(([, names]) => names.includes(field))
+  return hit ? hit[0] : `extra.${field}`
+}
+
+/** Every value a vendor field takes, when it is a list or a switch. */
+export function fieldValues(json: Json, field: string): unknown[] {
+  const p = describe((json.properties as Json | undefined)?.[field])
+  return p.enum ?? (p.types.has('boolean') ? [true, false] : [])
+}
+
 const SAMPLE_FILES: Record<string, unknown> = {
   start_image: SAMPLE_MEDIA.image,
   end_image: SAMPLE_MEDIA.image,
@@ -380,7 +423,7 @@ export function sampleRequest(schema: RouteSchema, type: 'image' | 'video', path
   return base
 }
 
-/** The request a route's list price is for: its default settings and default length. */
+/** Tests only: a model's request with nothing chosen, its default settings and length. */
 export function listedRequest(schema: RouteSchema, type: 'image' | 'video', path?: string) {
   return mapCanonicalArgs(sampleRequest(schema, type, path), schema, { type })
 }
@@ -406,13 +449,14 @@ function settingValues(json: Json): Array<[string, unknown]> {
   const resolution = first(TARGETS.resolution!) ?? first(['quality'])
   for (const v of resolution ? describe(props[resolution]).enum ?? [] : []) out.push(['resolution', v])
   if (TARGETS.generate_audio!.some((f) => f in props && isSwitch(props, f, false))) {
-    out.push(['generate_audio', true], ['generate_audio', false])
+    const field = TARGETS.generate_audio!.find((f) => f in props && isSwitch(props, f, false))!
+    for (const v of switchValues(describe(props[field]))) out.push(['generate_audio', v])
   }
   return out
 }
 
 /**
- * Hourly catalog check: the bare request and every allowed value of every setting must
+ * Tests only: the bare request and every allowed value of every setting must
  * translate and pass the vendor schema. Linked rules (needs_other) are questions, not failures.
  */
 export function checkEverySetting(schema: RouteSchema, type: 'image' | 'video'): string[] {
@@ -427,7 +471,10 @@ export function checkEverySetting(schema: RouteSchema, type: 'image' | 'video'):
   )
 }
 
-export type SettingInfo = { allowed?: unknown[]; min?: number; max?: number; default?: unknown; required?: true }
+export type SettingInfo = { allowed?: unknown[]; more?: number; min?: number; max?: number; default?: unknown; required?: true }
+
+/** Long value lists (over a thousand ready-made avatars) are cut; `more` says how many are left out. */
+const MAX_LISTED = 100
 
 /** One route's settings in OkVevo names: allowed values or limits, the default, required files. */
 function routeSettings(schema: RouteSchema, type: 'image' | 'video'): Record<string, SettingInfo> {
@@ -451,7 +498,7 @@ function routeSettings(schema: RouteSchema, type: 'image' | 'video'): Record<str
     if (setting === 'duration' && p.enum?.length) info.allowed = p.enum.map(secondsOf).filter((v) => v !== null)
     else if (setting === 'aspect_ratio' && field === 'image_size')
       info.allowed = [...new Set((p.enum ?? []).flatMap((e) => (typeof e === 'string' && PRESETS[e] ? [PRESETS[e]!.shape] : [])))]
-    else if (setting === 'generate_audio') info.allowed = [true, false]
+    else if (setting === 'generate_audio') info.allowed = switchValues(p)
     else if (p.enum?.length) info.allowed = p.enum
     if (!info.allowed && p.min != null) info.min = p.min
     if (!info.allowed && p.max != null) info.max = p.max
@@ -460,8 +507,22 @@ function routeSettings(schema: RouteSchema, type: 'image' | 'video'): Record<str
     out[setting] = info
   }
   for (const [setting, { single, list }] of Object.entries(REF_FIELDS)) {
-    if (!list.some((f) => f in props) && !single.some((f) => f in props && !claimed.has(f))) continue
-    out[setting] = setting in base ? { required: true } : {}
+    const free = [...list, ...single].filter((f) => f in props && !claimed.has(f))
+    for (const f of free) claimed.add(f)
+    if (free.length) out[setting] = setting in base ? { required: true } : {}
+  }
+  // Everything else the model takes, given in `extra`.
+  for (const field of json ? Object.keys(props).filter((f) => !claimed.has(f)) : []) {
+    const p = describe(props[field])
+    const d = (props[field] as Json | undefined)?.default
+    out[`extra.${field}`] = {
+      ...(p.enum?.length ? { allowed: p.enum.slice(0, MAX_LISTED) } : p.types.has('boolean') ? { allowed: [true, false] } : {}),
+      ...(p.enum && p.enum.length > MAX_LISTED ? { more: p.enum.length - MAX_LISTED } : {}),
+      ...(p.min != null ? { min: p.min } : {}),
+      ...(p.max != null ? { max: p.max } : {}),
+      ...(d != null ? { default: d } : {}),
+      ...(required.has(field) ? { required: true as const } : {}),
+    }
   }
   return out
 }
@@ -474,6 +535,7 @@ export function modelSettings(schemas: RouteSchema[], type: 'image' | 'video'): 
     for (const [setting, info] of Object.entries(r)) {
       const m = (merged[setting] ??= {})
       if (info.allowed) m.allowed = [...new Set([...(m.allowed ?? []), ...info.allowed])]
+      if (info.more) m.more = Math.max(m.more ?? 0, info.more)
       if (info.min != null) m.min = Math.min(m.min ?? Infinity, info.min)
       if (info.max != null) m.max = Math.max(m.max ?? -Infinity, info.max)
       if (m.default === undefined && info.default !== undefined) m.default = info.default

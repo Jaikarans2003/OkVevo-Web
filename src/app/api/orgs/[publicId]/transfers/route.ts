@@ -17,7 +17,7 @@ export const runtime = 'nodejs'
 type Ctx = { params: Promise<{ publicId: string }> }
 
 /**
- * GET /api/orgs/:publicId/transfers — admin+. Keyset-paged (`cursor`, `limit` <= 50).
+ * GET /api/orgs/:publicId/transfers — owner, or a site admin (read only). Keyset-paged (`cursor`, `limit` <= 50).
  * Super-org: outbound sends with repaid/added split; `to=<childPublicId>` filters one child.
  * Child org: received receipts with repaid/added split.
  */
@@ -40,7 +40,7 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   const authz = await authorizeOrg(sql, {
     userId: user.uid,
     orgPublicId: publicId,
-    need: 'owner',
+    need: 'read',
     email: user.email,
     emailVerified: user.emailVerified,
   })
@@ -49,6 +49,9 @@ export async function GET(req: NextRequest, ctx: Ctx) {
       { error: authz.code, code: authz.code },
       { status: authz.code === 'org_not_found' ? 404 : 403 }
     )
+  }
+  if (authz.role !== 'owner' && authz.role !== 'platform_admin') {
+    return NextResponse.json({ error: 'org_access_denied', code: 'org_access_denied' }, { status: 403 })
   }
 
   const billing = await getBillingByOrgId(sql, authz.org.id)
