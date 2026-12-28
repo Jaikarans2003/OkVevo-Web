@@ -5,7 +5,7 @@
  * Anything that cannot be measured is refused; nothing here guesses a price.
  */
 import type { FileFacts } from './measure'
-import type { PriceLine, Settings, Usage } from './priceJob'
+import { priceJob, type PriceLine, type Settings, type Usage } from './priceJob'
 import { tokenAmounts } from './tokenHold'
 
 export type { FileFacts }
@@ -368,11 +368,43 @@ export function usageAfter(o: { before: Usage; fixed: boolean; measure: Measure;
     amounts.output_frame = main.frames
   }
   const usage = at(o.reply, 'usage')
+  const read = new Set<string>()
   if (m.reply && usage) {
     for (const [meter, from] of Object.entries(m.reply)) {
       const v = typeof from === 'number' ? from : num(at(usage, from))
-      if (v !== undefined && meter in amounts) amounts[meter] = v
+      if (v === undefined || !(meter in amounts)) continue
+      amounts[meter] = v
+      read.add(meter)
     }
   }
-  return { settings: before.settings, amounts }
+  const margin = !o.fixed && m.margin && (seconds() ?? 0) > m.margin.over
+  const open = Object.keys(amounts).filter((k) => (TOKEN_METER.test(k) ? amounts[k]! > 0 && !read.has(k) : margin && k === 'output_second'))
+  return { settings: before.settings, amounts, ...(open.length ? { open } : {}) }
+}
+
+/** The amounts of a finished job that only the vendor's bill can tell. All that comes out of it, when its files could not be measured. */
+export const openMeters = (p: PriceRecord, final: Usage | undefined): string[] =>
+  final ? (final.open ?? []) : Object.keys(p.usage.amounts).filter((k) => TOKEN_METER.test(k) || (/^(output|billed)_/.test(k) && !(p.fixed && k.endsWith('_second'))))
+
+const BILL_UNIT = /^(?:([\d,.]+)\s*)?(k|m|thousand|million)?\s*(token|second|image|megapixel|pixel|frame)s?$/i
+const BIG: Record<string, number> = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6 }
+
+/**
+ * The job at our saved price for the use on the vendor's bill. Null when the bill does not name that
+ * one open amount in words we know, or the result is not between what we paid and the most it could be.
+ */
+export function costOfBilledUse(p: PriceRecord, final: Usage | undefined, bill: { quantity?: number | null; unit?: string | null }[], between: [paid: number, most: number]): number | null {
+  const [meter, second] = openMeters(p, final)
+  const unit = bill.length === 1 ? BILL_UNIT.exec(bill[0]!.unit?.trim() ?? '') : null
+  if (!meter || second || !unit || !(bill[0]!.quantity! > 0)) return null
+  const kind = unit[3]!.toLowerCase()
+  if (!meter.endsWith(kind.replace('mega', ''))) return null
+  const size = Number((unit[1] ?? '1').replaceAll(',', '')) * (BIG[unit[2]?.toLowerCase() ?? ''] ?? 1) * (kind === 'megapixel' ? (p.lines.find((l) => l.meter === meter)?.per ?? NaN) : 1)
+  const { settings, amounts } = final ?? p.usage
+  try {
+    const { costUsd } = priceJob(p.lines, { settings, amounts: { ...amounts, [meter]: bill[0]!.quantity! * size } }, p.settings)
+    return costUsd >= between[0] * 0.99 && costUsd <= between[1] * 1.01 ? costUsd : null
+  } catch {
+    return null
+  }
 }

@@ -13,6 +13,7 @@ function stateOf(status: unknown): VendorResult['state'] {
 
 export const higgsfield: MediaVendor = {
   name: 'higgsfield',
+  page: (model) => `https://open.higgsfield.ai/models/${model}/playground`,
   estimates: { perCall: 1, pauseMs: 0 },
   resendSafe: true,
   quoteIsFinal: true,

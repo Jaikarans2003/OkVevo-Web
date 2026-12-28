@@ -275,6 +275,9 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
   await check(j.id)
   return j
 }
+/** The vendor's free estimate for the same request: its full price, and what is left after `off` percent. */
+const says4 = (listUsd: number, off: number | null = 0, confidence: 'exact' | 'approximate' = 'exact') => async () => ({ listUsd, costUsd: off === null ? null : listUsd * (1 - off / 100), percentDiscount: off, confidence })
+const paid = async (id: string) => (await sql<{ usd: number | null; full: number | null }[]>`select g.captured_fal_usd::float8 as usd, m.settled_cost_usd::float8 as full from public.gateway_jobs g join public.media_jobs m on m.id = g.id where g.id = ${id}`)[0]!
 {
   const m = perSecond('fal', 'bill', 0.1)
   const model = await seedProduct(sql, `pt-bill-${stamp}`, [m])
@@ -288,10 +291,10 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
 
   const lower = await newUser()
   const b = await finished(lower, model)
-  await captureLateBill({ jobId: b.id, costUsd: 0.4 })
+  await captureLateBill({ jobId: b.id, costUsd: 0.4, estimate: says4(0.4) })
   assert.equal((await row(b.id)).credits, 800)
-  await money(lower, 'bill lower: the rest goes back', 800)
-  await captureLateBill({ jobId: b.id, costUsd: 0.4 })
+  await money(lower, 'the full price is lower than our saved cost: the rest goes back', 800)
+  await captureLateBill({ jobId: b.id, costUsd: 0.4, estimate: says4(0.4) })
   await money(lower, 'the same bill twice', 800)
   assert.equal(await problem(), null)
 
@@ -312,6 +315,98 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
   const d = await finished(nothing, model)
   await captureLateBill({ jobId: d.id, costUsd: 0 })
   await money(nothing, 'a bill of $0 never makes the job free', 1000)
+}
+// A vendor's sale is ours, never the user's. The bill as fal sends it: the sale price, and not a word about a sale.
+{
+  const { billFor, billingEventsFrom } = await import('@/lib/fal/capture')
+  const muse = (request_id: string) => ({ billing_events: [{ request_id, endpoint_id: 'meta/muse-video-2/text-to-video', timestamp: '2026-12-28T17:23:15.129878000Z', quantity: 4, output_units: 4, unit: 'seconds', unit_price: 0.04, percent_discount: 0, cost_subtotal: 0.16, cost_discount: 0, cost_total: 0.16, cost_estimate_nano_usd: 160000000 }], next_cursor: null, has_more: false })
+  const four = { args: { prompt: 'x', duration: 4 }, held: 0, files: [clip(4)] }
+  const capture = async (o: { saved: number; campaign?: number; id: string; estimate?: Parameters<typeof captureLateBill>[0]['estimate'] }) => {
+    const m = perSecond('fal', `muse-${o.id}`, o.saved)
+    const model = await seedProduct(sql, `pt-muse-${o.id}-${stamp}`, [m])
+    if (o.campaign) await seedPrice(sql, m, { meter: 'output_second', usd: o.saved, campaignCredits: campaignCredits({ percentOff: o.campaign }, { usd: o.saved }, await pricingSettings()) })
+    const uid = await newUser()
+    const j = await finished(uid, model, four)
+    const bill = billFor(billingEventsFrom(muse(j.vendorId)), j.vendorId)
+    assert.equal(bill.costUsd, 0.16)
+    const asked: unknown[] = []
+    await captureLateBill({ jobId: j.id, ...bill, estimate: o.estimate ?? (async (model, args) => (asked.push([model, args.duration]), says4(0.32, 50)())) })
+    return { uid, id: j.id, asked, model: m.path }
+  }
+  const one = await capture({ id: '01a2bdad', saved: 0.08 })
+  await money(one.uid, 'Muse Video 2, 4 s, vendor at 50% off', 640)
+  assert.deepEqual(one.asked, [[one.model, 4]], 'the estimate is asked for the request as it was sent')
+  assert.deepEqual(await paid(one.id), { usd: 0.16, full: 0.32 }, 'what we paid, next to the price before the sale')
+  const two = await capture({ id: '01a2bdb2', saved: 0.15 })
+  await money(two.uid, 'the same job, held at a saved cost that was too high', 640)
+  const three = await capture({ id: 'campaign', saved: 0.08, campaign: 50 })
+  await money(three.uid, 'our campaign of 50% comes off the full price, and only that: not 160, not 640', 320)
+  const four4 = await capture({ id: 'low', saved: 0.05 })
+  assert.deepEqual([(await row(four4.id)).credits, (await row(four4.id)).reason], [400, 'price_too_low'], 'a saved cost below the full price is ours to pay, sale or not')
+  // Real use differs from the request: the sale is taken out of the bill itself.
+  const five5 = await capture({ id: 'tokens', saved: 0.15, estimate: says4(0.9, 50, 'approximate') })
+  await money(five5.uid, 'an approximate estimate gives the discount, the bill gives the use', 640)
+}
+// A vendor without a bill: its price less the sale we last saw. No estimate, or an old one: not known.
+{
+  const m: SeedModel = { vendor: 'higgsfield', path: `ledger/pt-nobill-${stamp}`, lines: [{ meter: 'output_image', usd: 0.054 }] }
+  const model = await seedProduct(sql, `pt-nobill-${stamp}`, [m], 'image')
+  const run = async () => {
+    const uid = await newUser()
+    const j = await finished(uid, model, { args: { prompt: 'x' }, held: 0, files: [picture()] })
+    await money(uid, 'Seedream 5 Pro, vendor at 30% off', 108)
+    return (await paid(j.id)).usd
+  }
+  assert.equal(await run(), null)
+  await sql`update public.media_vendor_models set cost_check = '{"estimated": true}' where vendor_model_id = ${m.path}`
+  await sql`update public.media_prices set vendor_cost_now_usd = 0.054, vendor_discount_percent = 30, vendor_checked_at = now() where vendor_model_id = ${m.path}`
+  assert.equal(await run(), 0.0378)
+  await sql`update public.media_prices set vendor_discount_percent = null where vendor_model_id = ${m.path}`
+  assert.equal(await run(), null, 'the sale is not known')
+  await sql`update public.media_prices set vendor_discount_percent = 30, vendor_checked_at = now() - interval '2 days' where vendor_model_id = ${m.path}`
+  assert.equal(await run(), null, 'asked too long ago')
+}
+// The vendor gives no estimate: a lower bill may be a sale or our saved cost. Nothing back, and the model is marked.
+{
+  const m = perSecond('fal', 'unknown', 0.1)
+  const model = await seedProduct(sql, `pt-unknown-${stamp}`, [m])
+  const problem = async () => (await sql<{ p: { billed_usd: number; our_usd: number } | null }[]>`select price_problem as p from public.media_vendor_models where vendor_model_id = ${m.path}`)[0]!.p
+  for (const estimate of [async () => null, says4(0.4, null, 'approximate')]) {
+    const uid = await newUser()
+    const j = await finished(uid, model)
+    await captureLateBill({ jobId: j.id, costUsd: 0.25, estimate })
+    await money(uid, 'no estimate: a lower bill alone gives nothing back', 1000)
+    assert.deepEqual(await paid(j.id), { usd: 0.25, full: 0.5 })
+    assert.deepEqual([(await problem())?.billed_usd, (await problem())?.our_usd], [0.25, 0.5], 'marked for /admin')
+  }
+  const uid = await newUser()
+  const j = await finished(uid, model)
+  await captureLateBill({ jobId: j.id, costUsd: 0.5, estimate: async () => null })
+  assert.equal(await problem(), null, 'a bill that agrees takes the mark away')
+  // The estimate did not answer: nothing is decided, the next run asks again.
+  const wait = await newUser()
+  const w = await finished(wait, model)
+  await assert.rejects(captureLateBill({ jobId: w.id, costUsd: 0.25, estimate: async () => { throw new Error('busy') } }), /busy/)
+  assert.equal((await row(w.id)).settle, 'provisional')
+  await money(wait, 'not decided yet', 1000)
+
+  // Only the bill knows the use: that use at our saved price, never everything that was held.
+  const tokens = await seedProduct(sql, `pt-tokens-${stamp}`, [{ vendor: 'fal', path: `ledger/pt-tokens-${stamp}`, measure: { max: { output_token: 1_000_000 } }, lines: [{ meter: 'output_token', usd: 0.5, per: 1_000_000 }] }])
+  const use = async (quantity: number, unit: string, costUsd: number) => {
+    const who = await newUser()
+    const t = await finished(who, tokens, { args: { prompt: 'x' }, held: 0, files: [clip(5)] })
+    await captureLateBill({ jobId: t.id, costUsd, events: [{ quantity, unit, unit_price: costUsd / quantity }], estimate: async () => null })
+    return who
+  }
+  await money(await use(400, '1000 tokens', 0.1), '400,000 of 1,000,000 tokens, billed at a hidden 50% off', 400)
+  await money(await use(400_000, 'tokens', 0.2), 'the same without a sale', 400)
+  await money(await use(1, 'units', 0.15), 'a bill in units we cannot read: its amount', 300)
+  // Files that could not be measured: the seconds on the bill.
+  const who = await newUser()
+  const dub = await seedProduct(sql, `pt-dub-${stamp}`, [{ vendor: 'fal', path: `ledger/pt-dub-${stamp}`, job: 'edit', properties: { video_url: { type: 'string' } }, required: ['video_url'], measure: { seconds: 'video' }, lines: [{ meter: 'output_second', usd: 0.1 }] }])
+  const d = await finished(who, dub, { args: { prompt: 'x', video_refs: [await knownClip(5)] }, held: 0, files: [{ kind: 'video' }] })
+  await captureLateBill({ jobId: d.id, costUsd: 0.2, events: [{ quantity: 4, unit: 'seconds', unit_price: 0.05 }], estimate: async () => null })
+  await money(who, '4 of the 5 seconds held', 800)
 }
 // The file is longer than was held for, or cannot be measured: never above the hold.
 {
@@ -363,8 +458,8 @@ async function finished(uid: string, model: string, w: Pick<Way, 'args' | 'held'
   says.set(j.vendorId, j.result)
   await check(j.id)
   await money(runner, 'a running job keeps its price', 700)
-  await captureLateBill({ jobId: j.id, costUsd: 0.25 })
-  await money(runner, 'half the vendor bill: half the campaign price', 350)
+  await captureLateBill({ jobId: j.id, costUsd: 0.25, estimate: says4(0.25) })
+  await money(runner, 'half the full price: half the campaign price', 350)
   assert.throws(() => campaignCredits({ percentOff: 100 }, { usd: 0.1 }, s), /above 0/)
 
   assert.ok((await quote(uid, m.path, five.args)).status < 300, 'also by the vendor model path')

@@ -4,6 +4,8 @@
  * Docs: https://fal.ai/docs/platform-apis/v1/models/billing-events
  */
 
+import type { FalItemEstimate } from './estimate';
+
 /** Same as creditsFromUsd in pricing.ts. Inlined so the capture job never
  * loads App Hosting env. Selfcheck asserts equality with the shared helper. */
 export function falCreditsFromUsd(rawUsd: number): number {
@@ -15,9 +17,9 @@ export type BillingEvent = {
   request_id?: string;
   timestamp?: string;
   endpoint?: string;
-  /** USD before the vendor's discount; may arrive as a decimal string. Our prices never follow a vendor discount. */
+  /** USD, may arrive as a decimal string. Meant to be before the vendor's discount, but in a sale it is the sale price too. */
   cost_subtotal?: number | string | null;
-  /** USD after the discount. */
+  /** USD that we pay. */
   cost_total?: number | string | null;
   cost_estimate_nano_usd?: number | string | null;
   /** What was billed: these name the price line that is wrong. */
@@ -26,9 +28,9 @@ export type BillingEvent = {
   unit_price?: number | null;
 };
 
-/** Billed USD for one event: cost_subtotal, else cost_total, else cost_estimate_nano_usd / 1e9; 0 when absent. */
+/** What we pay for one event: cost_total, else cost_subtotal, else cost_estimate_nano_usd / 1e9; 0 when absent. */
 export function eventCostUsd(e: BillingEvent): number {
-  for (const v of [e.cost_subtotal, e.cost_total]) {
+  for (const v of [e.cost_total, e.cost_subtotal]) {
     const usd = Number(v);
     if (v != null && Number.isFinite(usd) && usd > 0) return usd;
   }
@@ -52,9 +54,26 @@ export function pickEvent(events: BillingEvent[], requestId: string): BillingEve
  * The whole bill of one request: a model with several price parts can send one event per part.
  * ponytail: takes the events there are; if parts ever arrive minutes apart, wait one more poll before the first total counts.
  */
-export function billFor(events: BillingEvent[], requestId: string): { costUsd: number; events: BillingEvent[] } {
+export function billFor(events: BillingEvent[], requestId: string): { costUsd: number; listUsd: number; events: BillingEvent[] } {
   const own = events.filter((e) => e.request_id === requestId && eventCostUsd(e) > 0);
-  return { costUsd: own.reduce((sum, e) => sum + eventCostUsd(e), 0), events: own };
+  const total = (of: (e: BillingEvent) => number) => own.reduce((sum, e) => sum + of(e), 0);
+  return { costUsd: total(eventCostUsd), listUsd: total((e) => Math.max(eventCostUsd(e), Number(e.cost_subtotal) || 0)), events: own };
+}
+
+/**
+ * The full price of a finished job, before the vendor's sale: the bill names only what we pay, the
+ * free estimate names the sale. Two ways to it: the bill with the discount taken out (right for
+ * tokens and part deliveries), and the estimate itself when the request alone sets the price (right
+ * when a sale began or ended since the job). They differ only then, and our own cost picks. Null: unknown.
+ * ponytail: for a job with an approximate estimate, a sale that ends before the bill is read counts as real; keep the discount with the job if that shows up.
+ */
+export function fullPriceUsd(o: { paidUsd: number; ours: number; estimate: FalItemEstimate | null }): number | null {
+  const e = o.estimate;
+  if (!e) return null;
+  const off = e.percentDiscount;
+  const found = off !== null && off < 100 ? [o.paidUsd / (1 - off / 100)] : [];
+  if (e.confidence === 'exact') found.push(Math.max(e.listUsd, o.paidUsd));
+  return found.sort((a, b) => Math.abs(a - o.ours) - Math.abs(b - o.ours))[0] ?? null;
 }
 
 /** Media job with no positive billing event this long after settle → final at the hold.

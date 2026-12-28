@@ -46,7 +46,7 @@ export async function listBillingTransactions(
     limit: PAGE_SIZE,
   })
   const items = lines.map((l): LedgerItem => {
-    const shown = customerModel({ requestedModel: l.requestedModel, model: l.model, provider: l.provider })
+    const shown = customerModel({ requestedModel: l.requestedModel, model: l.model, provider: l.provider, mediaType: l.mediaType })
     return {
       id: l.id,
       type: l.type,

@@ -28,7 +28,8 @@ export type VendorSubmitFail = {
   body?: unknown
 }
 
-export type VendorCost = { costUsd: number; listUsd: number; percentDiscount: number }
+/** `listUsd`: the full price. `percentDiscount`: its sale now, with `costUsd` left; null when the vendor does not say. */
+export type VendorCost = { costUsd: number | null; listUsd: number; percentDiscount: number | null }
 
 export type VendorResult = {
   state: 'success' | 'failed' | 'pending'
@@ -56,6 +57,8 @@ export type VendorWebhook =
 
 export type MediaVendor = {
   name: Vendor
+  /** The vendor's own page of a model, for /admin only. */
+  page(model: string): string
   /** Requests per free-estimate call, and the pause the vendor needs between calls. */
   estimates: { perCall: number; pauseMs: number }
   /** What it charges per unit of its own, for models that have no free estimate. */

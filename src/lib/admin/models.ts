@@ -11,7 +11,7 @@ import { EXAMPLE, exampleOf } from '@/lib/media/priceLoad'
 import type { PriceLine, Settings } from '@/lib/media/priceJob'
 import { campaignCredits, pricingSettings, type VendorModel } from '@/lib/media/products'
 import { pricedFields } from '@/lib/media/usage'
-import { probe, sampleBody } from '@/lib/media/vendorCosts'
+import { isHigher, lineKey, probe, sampleBody, type Seen } from '@/lib/media/vendorCosts'
 import { vendors, type Vendor } from '@/lib/media/vendors'
 
 /** What the admin typed cannot be used; the message is shown as it is. */
@@ -23,28 +23,34 @@ export class EditError extends Error {
 
 /** `unit`: only a special file reaches this line, so the example is one unit of it and not a whole job. */
 export type Example = { settings: Record<string, unknown>; costUsd: number; credits: number; normal: number; loss: number; unit?: true }
+/** red: we lose money on it now. yellow: the vendor's full price is above our saved cost, or a campaign is below it. blue: our saved cost is too high. grey: the vendor gives no estimate. */
+export type Flag = 'red' | 'yellow' | 'blue' | 'grey' | 'green'
 export type AdminLine = {
   id: string; meter: string; when: Record<string, string>; usd: number; per: number; campaignCredits: number | null; campaignEndsAt: string | null
-  /** The vendor's price now, before its own sale. */
-  now: { usd: number; percentOff: number; at: string } | null
+  /** The vendor now: its full price, its sale and what it bills us (null: it does not say), and since when. Null: it gives no estimate. */
+  now: { usd: number; percentOff: number | null; billed: number | null; at: string; saleSince: string | null; upSince: string | null } | null
+  flag: Flag
   changedBy: string; since: string
   /** Normal credits for the units of this line. */
   credits: number
   example: Example
 }
+export type CostChange = { meter: string; when: Record<string, string>; per: number; from: number; to: number; by: string; at: string }
 export type TestField = { name: string; values: (string | number | boolean)[]; default: unknown }
 export type AdminVendorModel = {
-  id: string; vendor: string; path: string; job: string; status: 'On' | 'Off' | 'No price' | 'Retired'; retiresAt: string | null; offAt: string | null; offBy: string | null
+  id: string; vendor: string; path: string; url: string; job: string; status: 'On' | 'Off' | 'No price' | 'Retired'; retiresAt: string | null; offAt: string | null; offBy: string | null
   alwaysAsk: boolean; priceProblem: { billed_usd: number; our_usd: number; at: string } | null
   check: { at: string; estimated: boolean; base: { usd: number; unit: string; first_usd: number } | null } | null
   source: string; limits: string[]; fields: TestField[]; takesFiles: boolean; lines: AdminLine[]
+  /** Every new vendor cost, newest first. */
+  changes: CostChange[]
 }
 export type AdminProduct = { id: string; name: string; type: 'image' | 'video'; models: AdminVendorModel[] }
 
-type LineRow = Omit<AdminLine, 'now' | 'credits' | 'example'> & {
+type LineRow = Omit<AdminLine, 'now' | 'flag' | 'credits' | 'example'> & {
   roundUp: boolean; included: number; min: number; source: string; now_usd: number | null; percent_off: number | null; checked_at: string | null
 }
-type ModelRow = Omit<VendorModel, 'lines'> & Pick<AdminVendorModel, 'id' | 'retiresAt' | 'offAt' | 'offBy' | 'priceProblem' | 'check'> & { name: string; type: 'image' | 'video'; retired: boolean; lines: LineRow[] | null }
+type ModelRow = Omit<VendorModel, 'lines'> & Pick<AdminVendorModel, 'id' | 'retiresAt' | 'offAt' | 'offBy' | 'priceProblem'> & { check: (NonNullable<AdminVendorModel['check']> & { seen?: Seen }) | null } & { name: string; type: 'image' | 'video'; retired: boolean; lines: LineRow[] | null }
 
 const running = (l: Pick<LineRow, 'campaignCredits' | 'campaignEndsAt'>) => l.campaignCredits != null && (!l.campaignEndsAt || Date.parse(l.campaignEndsAt) > Date.now())
 /** The line as the price code reads it; `normal`: as if it had no campaign. */
@@ -83,6 +89,30 @@ function lineExample(m: ModelRow, lines: LineRow[], line: LineRow, s: Settings):
 }
 const unitCredits = (usd: number, s: Settings) => Number((usd * s.markup * s.creditsPerUsd).toPrecision(10))
 
+/** The vendor now, next to our saved cost, and what that means for the everyday job of this line. */
+function vendorNow(m: ModelRow, l: LineRow, x: Example, s: Settings): Pick<AdminLine, 'now' | 'flag'> {
+  const asked = m.check?.estimated && l.now_usd != null
+  // No estimate: our saved cost is all we know of the vendor's full price.
+  const full = asked && l.usd > 0 ? (x.costUsd * l.now_usd!) / l.usd : x.costUsd
+  const left = 1 - (l.percent_off ?? 0) / 100
+  const pays = x.credits / s.creditsPerUsd
+  const up = isHigher(full, x.costUsd)
+  const flag: Flag =
+    asked && l.percent_off != null && isHigher(full * left, pays) ? 'red'
+    : up || (x.credits < x.normal && isHigher(full, pays)) ? 'yellow'
+    : isHigher(x.costUsd, full) ? 'blue'
+    : asked ? 'green' : 'grey'
+  if (!asked) return { flag, now: null }
+  const seen = m.check!.seen?.[lineKey(l)]
+  return {
+    flag,
+    now: {
+      usd: l.now_usd!, percentOff: l.percent_off, billed: l.percent_off == null ? null : Number((l.now_usd! * left).toPrecision(10)), at: l.checked_at!,
+      saleSince: l.percent_off ? (seen?.sale ?? l.checked_at) : null, upSince: up ? (seen?.up ?? l.checked_at) : null,
+    },
+  }
+}
+
 type Prop = { type?: string; minimum?: number; maximum?: number; default?: unknown; maxItems?: number }
 const range = (p: Prop | undefined) => (p?.type === 'integer' && p.minimum != null && p.maximum != null && p.maximum - p.minimum <= 60 ? Array.from({ length: p.maximum - p.minimum + 1 }, (_, i) => p.minimum! + i) : [])
 const TESTED = ['duration', 'resolution', 'aspect_ratio', 'image_size', 'num_images']
@@ -101,21 +131,34 @@ function describe(m: ModelRow, lines: LineRow[]): Pick<AdminVendorModel, 'limits
   return { limits, fields, takesFiles: Object.keys(props).some((f) => /image|video|audio/.test(f) && /url|refs/.test(f)) }
 }
 
+function withExample(m: ModelRow, lines: LineRow[], l: LineRow, s: Settings): Pick<AdminLine, 'example' | 'now' | 'flag'> {
+  const example = lineExample(m, lines, l, s)
+  return { example, ...vendorNow(m, l, example, s) }
+}
+
 export async function adminModels(): Promise<{ products: AdminProduct[]; settings: Settings }> {
-  const [rows, s] = await Promise.all([readModels(), pricingSettings()])
+  const [rows, s, changes] = await Promise.all([
+    readModels(),
+    pricingSettings(),
+    sql<(CostChange & { model: string })[]>`
+      select vendor || ' ' || vendor_model_id as model, meter, when_settings as when, per::float8 as per, before::float8 as from, cost_usd::float8 as to, changed_by as by, valid_from as at
+        from (select *, lag(cost_usd) over (partition by vendor, vendor_model_id, meter, when_settings order by valid_from, created_at) as before from public.media_prices) p
+       where before <> cost_usd
+       order by valid_from desc`,
+  ])
   const out = new Map<string, AdminProduct>()
   for (const m of rows) {
     const lines = m.lines ?? []
     const p = out.get(m.modelId) ?? { id: m.modelId, name: m.name, type: m.type, models: [] }
     out.set(p.id, p)
     p.models.push({
-      id: m.id, vendor: m.vendor, path: m.vendorModelId, job: m.job, retiresAt: m.retiresAt, offAt: m.offAt, offBy: m.offBy, alwaysAsk: m.alwaysAsk, priceProblem: m.priceProblem, check: m.check,
+      id: m.id, vendor: m.vendor, path: m.vendorModelId, url: vendors[m.vendor as Vendor].page(m.vendorModelId), job: m.job, retiresAt: m.retiresAt, offAt: m.offAt, offBy: m.offBy, alwaysAsk: m.alwaysAsk, priceProblem: m.priceProblem, check: m.check,
       status: m.retired ? 'Retired' : m.offAt ? 'Off' : lines.length ? 'On' : 'No price',
       source: lines[0]?.source ?? '', ...describe(m, lines),
+      changes: changes.filter((c) => c.model === `${m.vendor} ${m.vendorModelId}`).map(({ model: _model, ...c }) => c),
       lines: lines.map((l) => ({
         id: l.id, meter: l.meter, when: l.when, usd: l.usd, per: l.per, campaignCredits: running(l) ? l.campaignCredits : null, campaignEndsAt: running(l) ? l.campaignEndsAt : null,
-        now: l.now_usd == null ? null : { usd: l.now_usd, percentOff: l.percent_off ?? 0, at: l.checked_at! }, changedBy: l.changedBy, since: l.since,
-        credits: unitCredits(l.usd, s), example: lineExample(m, lines, l, s),
+        ...withExample(m, lines, l, s), changedBy: l.changedBy, since: l.since, credits: unitCredits(l.usd, s),
       })),
     })
   }
@@ -225,7 +268,7 @@ export async function switchModels(ids: unknown, on: unknown, by: string): Promi
   return rows.length
 }
 
-export type PriceTest = Example & { usage: Record<string, number>; live: { usd: number; percentOff: number; ours: number; sampleFiles: boolean } | null | undefined }
+export type PriceTest = Example & { usage: Record<string, number>; live: { usd: number; percentOff: number | null; ours: number; sampleFiles: boolean } | null | undefined }
 
 /** The price tester. `live` also asks the vendor's free estimate, for the same job with our sample files. */
 export async function testPrice(o: { id: string; settings: Record<string, unknown>; seconds?: number; width?: number; height?: number; live?: boolean }): Promise<PriceTest> {

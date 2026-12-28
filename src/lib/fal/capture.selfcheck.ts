@@ -16,6 +16,7 @@ import {
   captureLagMs,
   eventCostUsd,
   falCreditsFromUsd,
+  fullPriceUsd,
   MEDIA_CAPTURE_TIMEOUT_MS,
   pickEvent,
   shouldSetCapturedFalse,
@@ -47,12 +48,27 @@ assert.equal(pickEvent([{ request_id: 'abc', cost_total: -1 }], 'abc'), null);
 assert.equal(eventCostUsd({ cost_total: '0.25' }), 0.25);
 assert.equal(eventCostUsd({ cost_estimate_nano_usd: '70000000' }), 0.07);
 assert.equal(eventCostUsd({ cost_total: '0', cost_estimate_nano_usd: 0 }), 0);
-// A vendor sale never changes our price: the cost before the discount counts.
-assert.equal(eventCostUsd({ cost_subtotal: 0.5, cost_total: 0.35 }), 0.5);
-assert.equal(eventCostUsd({ cost_subtotal: null, cost_total: 0.35 }), 0.35);
+// The bill is what we pay. If it ever names the price before a sale, that is kept next to it.
+assert.equal(eventCostUsd({ cost_subtotal: 0.5, cost_total: 0.35 }), 0.35);
+assert.equal(eventCostUsd({ cost_subtotal: 0.35, cost_total: null }), 0.35);
+const shown = billFor([{ request_id: 'a', cost_subtotal: 0.5, cost_total: 0.35 }], 'a');
+assert.deepEqual([shown.costUsd, shown.listUsd], [0.35, 0.5]);
 // One request can be billed in parts.
-assert.deepEqual(billFor([{ request_id: 'a', cost_subtotal: 0.4 }, { request_id: 'b', cost_subtotal: 9 }, { request_id: 'a', cost_subtotal: 0.25 }, { request_id: 'a', cost_subtotal: 0 }], 'a').costUsd, 0.65);
+const parts = billFor([{ request_id: 'a', cost_total: 0.4 }, { request_id: 'b', cost_total: 9 }, { request_id: 'a', cost_total: 0.25 }, { request_id: 'a', cost_total: 0 }], 'a');
+assert.deepEqual([parts.costUsd, parts.listUsd], [0.65, 0.65]);
 assert.equal(billFor([], 'a').costUsd, 0);
+// The price before a sale, from fal's free estimate. Its bill says $0.16 and nothing about the sale.
+const say = (listUsd: number, percentDiscount: number | null, confidence: 'exact' | 'approximate' = 'exact') => ({ costUsd: null, listUsd, percentDiscount, confidence });
+const full = (ours: number, estimate: Parameters<typeof fullPriceUsd>[0]['estimate'], paidUsd = 0.16) => fullPriceUsd({ paidUsd, ours, estimate });
+assert.equal(full(0.32, say(0.32, 50)), 0.32);
+assert.equal(full(0.6, say(0.32, 50)), 0.32);
+assert.equal(full(0.32, say(0.32, 0)), 0.32, 'the sale ended before we asked');
+assert.equal(full(0.32, say(0.32, 50), 0.32), 0.32, 'the sale began after the job');
+assert.equal(full(0.24, say(0.32, 50), 0.12), 0.24, 'three of four pictures came: the bill counts them');
+assert.equal(full(0.6, say(0.9, 50, 'approximate')), 0.32, 'tokens: the discount of the estimate, the use of the bill');
+assert.equal(full(0.32, say(0.32, null)), 0.32, 'discount unknown, full price exact');
+assert.equal(full(0.32, say(0.32, null, 'approximate')), null);
+assert.equal(full(0.32, null), null);
 assert.ok(pickEvent([{ request_id: 'abc', cost_total: '0.4' }], 'abc'));
 
 assert.equal(shouldSetCapturedFalse({ provider: 'fal', status: 'settled' }), true);
@@ -74,6 +90,7 @@ const jobSrc = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'sc
 assert.ok(jobSrc.includes('g.captured = false'), 'capture job must query uncaptured rows');
 assert.ok(!jobSrc.includes('firebase-admin'), 'capture job reads Postgres, not Firestore');
 assert.ok(jobSrc.includes("coalesce(m.vendor, 'fal') = 'fal'"), 'Higgsfield jobs never enter Fal capture');
+assert.ok(jobSrc.includes('estimate'), 'capture job must ask the price before a vendor sale');
 assert.ok(jobSrc.includes('captureCreditsOn'), 'capture job must re-read the job via captureCreditsOn');
 assert.ok(jobSrc.includes('billingEventsFrom(await res.json())'), 'capture job must parse billing_events');
 // The image runs dist/capture.mjs; an argv-name guard silently skipped main() there.

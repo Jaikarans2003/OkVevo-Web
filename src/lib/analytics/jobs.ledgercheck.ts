@@ -114,6 +114,44 @@ assert.equal(line!.modelLabel, 'Auto · Cost-effective')
 assert.equal(Object.hasOwn(line!, 'provider'), false)
 assert.equal(Object.hasOwn(line!, 'cost_usd'), false)
 
+// A finished chat shows what it cost (5), not what was held (78). A stopped one that cost nothing shows 0.
+const chatId = `chat5-${stamp}`
+const freeId = `chat0-${stamp}`
+const openId = `chatopen-${stamp}`
+await insertJob(sql, chatId, uid, billing!.id, { orgId: up.orgId, provider: 'openrouter', status: 'settled', estimatedCredits: 78, actualCredits: 5 })
+await insertJob(sql, freeId, uid, billing!.id, { orgId: up.orgId, provider: 'openrouter', status: 'released', estimatedCredits: 78 })
+await insertJob(sql, openId, uid, billing!.id, { orgId: up.orgId, provider: 'openrouter', status: 'submitted', estimatedCredits: 78 })
+{
+  const { items } = await listOrgJobs(sql, { orgId: up.orgId, limit: 20 })
+  assert.deepEqual([chatId, freeId, openId].map((x) => items.find((i) => i.id === x)?.credits), [5, 0, 78], 'charged, free, still held')
+  const { jobsCsv } = await import('@/lib/analytics/jobs')
+  assert.match(jobsCsv(items.filter((i) => i.id === chatId)), /"?settled"?,"?5"?,/, 'the same in the CSV')
+}
+
+// Picture or video comes from the product, for every model, also ones no list knows.
+{
+  const { seedProduct } = await import('@/lib/media/priceTable.fixture')
+  const { listBillingTransactions } = await import('@/lib/api/billingTransactions')
+  const { queryUsage, parseUsageParams } = await import('@/lib/analytics/usage')
+  for (const [type, label] of [['image', 'Image'], ['video', 'Video']] as const) {
+    const path = `maker/new-${type}-${stamp}`
+    const model = await seedProduct(sql, `new-${type}-${stamp}`, [{ vendor: 'higgsfield', path, lines: [{ meter: 'request', usd: 0.054 }] }], type)
+    const job = `made-${type}-${stamp}`
+    await insertJob(sql, job, uid, billing!.id, { orgId: up.orgId, provider: 'fal', status: 'settled', endpoint: path, estimatedCredits: 108, settledCredits: 108 })
+    await sql`insert into public.media_jobs (id, run_id, user_id, billing_account_id, model_id, state) values (${job}, ${job}, ${uid}, ${billing!.id}, ${model}, 'completed')`
+    await insertCreditTransaction(sql, `txn-${job}`, billing!.id, { user_id: uid, org_id: up.orgId, type: 'debit', bucket: 'allocation', amount: 108, provider: 'fal', model: path, request_id: job })
+    const other = label === 'Image' ? 'Video' : 'Image'
+    const listed = async (jobType: 'Image' | 'Video'): Promise<string | undefined> => (await listOrgJobs(sql, { orgId: up.orgId, jobType, limit: 20 })).items.find((i) => i.id === job)?.jobType
+    assert.deepEqual([await listed(label), await listed(other)], [label, undefined], `${type}: jobs and their filter`)
+    assert.equal((await listOrgCredits(sql, { orgId: up.orgId, limit: 20 })).items.find((i) => i.requestId === job)?.jobType, label, `${type}: company credits`)
+    assert.equal((await listBillingTransactions(billing!.id, null)).items.find((i) => i.requestId === job)?.jobType, label, `${type}: billing history`)
+    const asked = parseUsageParams(new URLSearchParams({ group_by: 'job_type' }))
+    assert.ok(asked.ok)
+    const usage = await queryUsage(sql, asked.params, { kind: 'wallet', billingAccountId: billing!.id }, null)
+    assert.ok(usage.ok && usage.result.series.some((r) => r.key === label && r.credits === 108), `${type}: usage by type`)
+  }
+}
+
 // Org-billed Fal image: commitFalSubmitted stamps the hold wallet on the alias;
 // Jobs lists the hold once and never the alias.
 const { commitFalSubmitted, falRunDocId, insertIdemRow } = await import('@/lib/gateway/debit')

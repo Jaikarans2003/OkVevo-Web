@@ -238,7 +238,9 @@ export async function finalizeMediaCapture(o: {
   jobId: string
   runId: string
   credits: number
+  /** The vendor's full price; `paidUsd`: what is left of it after the vendor's sale. */
   costUsd: number | null
+  paidUsd?: number
   kind: string
   /** Billed above the charge: what OkVevo pays, never a ledger row. */
   absorbed?: { credits: number; usd: number; reason: string }
@@ -261,7 +263,7 @@ export async function finalizeMediaCapture(o: {
     runId: o.runId,
     jobId: o.jobId,
     credits: o.credits,
-    falUsd: o.costUsd,
+    falUsd: o.paidUsd ?? o.costUsd,
     kind: o.kind,
   })
 }

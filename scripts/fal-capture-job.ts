@@ -3,7 +3,8 @@
  * mount on this job only). App Hosting never sees that secret. Never used
  * for generation. Postgres via DATABASE_URL (Secret Manager on this job).
  *
- * Media jobs priced from the price table: the bill before its discount against our cost (settleTableBill).
+ * Media jobs priced from the price table: the vendor's full price against our cost (settleTableBill). The bill
+ * hides a sale, so fal's free estimate is asked for the same request, with the same key.
  * Media jobs from before it: the bill at our markup, never above the charge.
  * No positive event after MEDIA_CAPTURE_TIMEOUT_MS ($0 events included — a later real bill can follow) → final at the hold + alert.
  * Other Fal jobs keep the creditsFromUsd capture and wait for a positive event.
@@ -17,6 +18,7 @@ import {
   pickEvent,
   type BillingEvent,
 } from '../src/lib/fal/capture';
+import { askFalEstimates } from '../src/lib/fal/estimate';
 import { sql } from '../src/lib/db/client';
 import { captureCreditsOn } from '../src/lib/gateway/captureCredits';
 import { absorbStrayFalBills, captureLateBill } from '../src/lib/media/finish';
@@ -36,14 +38,18 @@ type Row = {
   run_id: string | null;
 };
 
-async function fetchEvents(requestId: string, startIso: string): Promise<{ status: number; events: BillingEvent[] }> {
+function billingKey(): string {
   const key = process.env.FAL_BILLING_KEY?.trim();
   if (!key) throw new Error('FAL_BILLING_KEY missing');
+  return key;
+}
+
+async function fetchEvents(requestId: string, startIso: string): Promise<{ status: number; events: BillingEvent[] }> {
   const url = new URL('https://api.fal.ai/v1/models/billing-events');
   url.searchParams.set('request_id', requestId);
   url.searchParams.set('start', startIso);
   url.searchParams.set('limit', '20');
-  const res = await fetch(url, { headers: { Authorization: `Key ${key}` } });
+  const res = await fetch(url, { headers: { Authorization: `Key ${billingKey()}` } });
   if (res.status !== 200) return { status: res.status, events: [] };
   return { status: 200, events: billingEventsFrom(await res.json()) };
 }
@@ -80,16 +86,16 @@ async function main() {
     const costUsd = bill.costUsd;
     const hold = Number(row.estimated_credits || 0);
     const media = row.media_id && row.run_id;
+    const late = Date.now() - settledAt > MEDIA_CAPTURE_TIMEOUT_MS;
 
     if (!ev) {
       const zeroEvent = events.some((e) => e.request_id === requestId);
-      const late = Date.now() - settledAt > MEDIA_CAPTURE_TIMEOUT_MS;
       if (!media || !late) {
         pending += 1;
         continue;
       }
       const charged = Number(row.settled_credits ?? hold);
-      const result = await captureCreditsOn({ requestId: row.id, falUsd: 0, falCredits: charged });
+      const result = await captureCreditsOn({ requestId: row.id, falUsd: zeroEvent ? 0 : null, falCredits: charged });
       await finalizeMediaCapture({
         jobId: row.id,
         runId: row.run_id!,
@@ -107,7 +113,25 @@ async function main() {
     }
 
     if (media) {
-      const outcome = await captureLateBill({ jobId: row.id, costUsd, events: bill.events });
+      let unanswered = false;
+      const estimate = (model: string, input: Record<string, unknown>) =>
+        askFalEstimates(billingKey(), [{ endpoint: model, input }]).then(
+          ([e]) => e ?? null,
+          (err) => {
+            // Past the limit the job is settled without it; before, the next run asks again.
+            if (late) return null;
+            unanswered = true;
+            throw err;
+          }
+        );
+      const outcome = await captureLateBill({ jobId: row.id, ...bill, estimate }).catch((err) => {
+        if (unanswered) return 'later' as const;
+        throw err;
+      });
+      if (outcome === 'later') {
+        pending += 1;
+        continue;
+      }
       if (!outcome) continue;
       if (outcome.kind === 'absorbed_cost_overage') {
         await alert('fal-over-reserve', row.id, `${row.endpoint}: billed ${costUsd}, above the charge; absorbed ${outcome.absorbedCredits}`);

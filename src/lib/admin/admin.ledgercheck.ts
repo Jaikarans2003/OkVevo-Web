@@ -134,6 +134,10 @@ assert.deepEqual((await findLedgerMismatches(sql)).length, 0, 'the sample itself
     assert.equal(r.company, e.company ? d.companies[e.company].name : null, what)
     if (e.state !== 'running') near(r.vendor_cost, e.costUsd, `${what} vendor cost`)
     else assert.deepEqual([r.vendor_cost, r.estimate], [null, e.held], what)
+    // What we paid: the bill. A media job without one yet shows nothing.
+    const paid = e.paidUsd ?? (e.id.startsWith('smp-') || e.state === 'failed' ? e.costUsd : null)
+    if (paid === null) assert.equal(r.paid, null, `${what} no bill yet`)
+    else near(r.paid, paid, `${what} we paid`)
     if (e.id.startsWith('smp-')) assert.equal(r.model, e.model)
   }
   assert.equal(one(rows, d.events.find((e) => e.state === 'failed' && !e.id.startsWith('smp-'))!.id).reason !== null, true, 'a failed job says why')
@@ -176,7 +180,7 @@ assert.deepEqual((await findLedgerMismatches(sql)).length, 0, 'the sample itself
   assert.deepEqual(added(now.jobs, before.jobs), { running: 1, failed_24h: 2, failed_7d: 2, done_7d: in7.filter((e) => e.state === 'completed').length })
   const month = d.events.filter((e) => e.hoursAgo < 30 * 24)
   const credits = month.reduce((n, e) => n + e.charged - e.refunded, 0)
-  assert.deepEqual(added(now.margin, before.margin), { credits, usd: Number((credits / 1000).toFixed(9)), cost_usd: Number(month.reduce((n, e) => n + e.costUsd, 0).toFixed(9)) })
+  assert.deepEqual(added(now.margin, before.margin), { credits, usd: Number((credits / 1000).toFixed(9)), cost_usd: Number(month.reduce((n, e) => n + (e.paidUsd ?? e.costUsd), 0).toFixed(9)) }, 'the margin counts what we paid')
   const plan = (o: typeof now, p: string) => o.plans.find((x) => x.plan === p) ?? { people: 0, companies: 0 }
   assert.deepEqual(['Max', 'Pro', 'Starter'].map((p) => [plan(now, p).people - plan(before, p).people, plan(now, p).companies - plan(before, p).companies]), [[0, 1], [1, 0], [1, 0]])
   const hema = (await getBillingByUserId(sql, d.uid('hema')))!.id

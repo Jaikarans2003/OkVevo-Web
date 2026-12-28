@@ -204,6 +204,56 @@ const alerts = async (condition: string, about: string) => (await sql`select 1 f
   assert.deepEqual([(await cron()).status, (await cron('wrong')).status, (await cron('ledgercheck-cron')).status], [401, 401, 200])
 }
 
+// --- A colour for every price, the vendor's sale next to it, the page of the vendor, my changes ---
+{
+  const hue = `prices-hue-${stamp}`
+  const names = ['ok', 'up', 'high', 'losing', 'campaign', 'unknown', 'unsure'] as const
+  const at = (n: string) => `prices/hue-${n}-${stamp}`
+  await seedProduct(sql, hue, names.map((n) => ({ vendor: n === 'high' ? ('higgsfield' as const) : ('fal' as const), path: at(n), properties: seconds, lines: [{ meter: 'output_second', usd: 0.1 }] })))
+  const one = async (n: string) => (await models(hue)).find((m) => m.path === at(n))!
+  const sale = async (n: string, percentOff: number) => changePrices(readEdit({ lines: [(await one(n)).lines[0]!.id], campaign: { percentOff } }), 'boss@okvevo.test')
+  // Everyday job: 5 seconds, $0.50 at our saved cost, 1,000 credits = $1.
+  const answers: Record<string, VendorCost | null> = {
+    [at('ok')]: { listUsd: 0.501, costUsd: 0.2505, percentDiscount: 50 }, [at('up')]: { listUsd: 0.6, costUsd: 0.6, percentDiscount: 0 }, [at('high')]: { listUsd: 0.4, costUsd: 0.4, percentDiscount: 0 },
+    [at('losing')]: { listUsd: 0.5, costUsd: 0.45, percentDiscount: 10 }, [at('campaign')]: { listUsd: 0.5, costUsd: 0.25, percentDiscount: 50 }, [at('unknown')]: null, [at('unsure')]: { listUsd: 0.5, costUsd: null, percentDiscount: null },
+  }
+  listed = (p) => answers[p] ?? null
+  base = { usd: 0.05, unit: 'seconds' }
+  await sale('losing', 60) // $0.40 for a job that we are billed $0.45 for
+  await sale('campaign', 60) // $0.40: fine at $0.25, a loss at $0.50
+  const check = () => Promise.all(names.map((n) => checkVendorCosts({ path: at(n) })))
+  await check()
+  const flags = async () => Object.fromEntries(await Promise.all(names.map(async (n) => [n, (await one(n)).lines[0]!.flag])))
+  assert.deepEqual(await flags(), { ok: 'green', up: 'yellow', high: 'blue', losing: 'red', campaign: 'yellow', unknown: 'grey', unsure: 'green' })
+  const now = async (n: string) => (await one(n)).lines[0]!.now
+  assert.deepEqual([(await now('ok'))!.usd, (await now('ok'))!.percentOff, (await now('ok'))!.billed], [0.1, 50, 0.05], 'full price, sale, what we are billed')
+  assert.deepEqual([(await now('up'))!.usd, (await now('up'))!.saleSince], [0.12, null])
+  assert.deepEqual([(await now('unsure'))!.usd, (await now('unsure'))!.percentOff, (await now('unsure'))!.billed], [0.1, null, null], 'the vendor cannot say its discount: unknown, not 0')
+  assert.equal(await now('unknown'), null, 'no estimate: unknown, never a guess')
+  // The dates stay from check to check, and go when the sale or the rise ends.
+  const [sold, rose] = [(await now('ok'))!.saleSince, (await now('up'))!.upSince]
+  assert.ok(sold && rose)
+  await new Promise((r) => setTimeout(r, 20))
+  await check()
+  assert.deepEqual([(await now('ok'))!.saleSince, (await now('up'))!.upSince], [sold, rose], 'the date we first saw it')
+  answers[at('ok')] = { listUsd: 0.5, costUsd: 0.5, percentDiscount: 0 }
+  await check()
+  assert.deepEqual([(await now('ok'))!.percentOff, (await now('ok'))!.saleSince], [0, null], 'over: the label goes')
+  // The estimate is gone: the old answer is no answer.
+  answers[at('up')] = null
+  await check()
+  assert.deepEqual([(await one('up')).lines[0]!.flag, await now('up')], ['grey', null])
+  assert.equal(await alerts('media-vendor-cost-up', (await one('ok')).lines[0]!.id), 0, 'a sale sends no alert')
+
+  assert.deepEqual([(await one('ok')).url, (await one('high')).url], [`https://fal.ai/models/${at('ok')}`, `https://open.higgsfield.ai/models/${at('high')}/playground`])
+  await changePrices(readEdit({ lines: [(await one('high')).lines[0]!.id], usd: 0.08 }), 'boss@okvevo.test')
+  const high = await one('high')
+  assert.equal(high.lines[0]!.flag, 'green', 'the new cost is the vendor price')
+  assert.deepEqual(high.changes.map((c) => [c.meter, c.from, c.to, c.by]), [['output_second', 0.1, 0.08, 'boss@okvevo.test']])
+  assert.ok(Date.now() - Date.parse(high.changes[0]!.at) < 60_000)
+  assert.deepEqual((await one('losing')).changes, [], 'a campaign is no new cost')
+}
+
 // --- The price tester ---
 {
   const a = await model(paths.a)

@@ -1,7 +1,7 @@
 /** The first page of /admin, and the credits per day of one person or company. Days are days in India. */
 import { sql } from '@/lib/db/client'
 
-import { jobCost, jobLedger, jobs, net, usedPeriods } from './tables'
+import { jobCost, jobLedger, jobPaid, jobs, net, usedPeriods } from './tables'
 
 export type Day = { day: string; credits: number }
 export type Overview = {
@@ -59,7 +59,7 @@ export async function overview(): Promise<Overview> {
     sql<Overview['margin'][]>`
       select coalesce(sum(x.charged), 0)::float8 as credits, coalesce(sum(x.charged), 0)::float8 / (select credits_per_usd from public.media_pricing_settings where valid_from <= now() and (valid_to is null or valid_to > now()) order by valid_from desc limit 1) as usd,
              coalesce(sum(x.cost), 0)::float8 as cost_usd
-        from (select l.charged, ${jobCost()} as cost
+        from (select l.charged, coalesce(${jobPaid()}, ${jobCost()}) as cost
                 from public.gateway_jobs g left join public.media_jobs m on m.id = g.id left join lateral (${jobLedger()}) l on true
                where g.alias_of is null and g.created_at >= now() - interval '30 days') x`,
     creditsPerDay(),

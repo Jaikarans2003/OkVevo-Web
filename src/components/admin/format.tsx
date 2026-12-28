@@ -50,11 +50,11 @@ export function ExampleText({ x }: { x: Example }) {
 }
 export const lineName = (l: Pick<AdminLine, 'meter' | 'when'>, per?: number) => [unit(l.meter, per), settingsText(l.when)].filter(Boolean).join(' · ')
 
-export function CopyText({ text, className }: { text: string; className?: string }) {
+export function CopyText({ text, href, className }: { text: string; /** Opens in a new tab. */ href?: string; className?: string }) {
   const [done, setDone] = useState(false)
   return (
     <span className={cn('inline-flex max-w-[260px] items-center gap-1', className)}>
-      <span className="truncate" title={text}>{text}</span>
+      {href ? <a href={href} target="_blank" rel="noopener noreferrer" title={`${text}, opens in a new tab`} className="truncate underline underline-offset-2">{text}</a> : <span className="truncate" title={text}>{text}</span>}
       <button
         type="button" aria-label={`Copy ${text}`} className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
         onClick={(e) => {

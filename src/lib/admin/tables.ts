@@ -59,7 +59,7 @@ const paidBy = (by: 'user_id' | 'billing_account_id') => sql`
    group by 1`
 
 /**
- * What one gateway job cost us, in USD. A media job: the vendor's bill, else our price table for
+ * What one gateway job costs at the vendor's full price, in USD. A media job: from its bill, else our price table for
  * the finished files, else the quote; a failed one only what we absorbed. Chat and search: the
  * bill, once per request (a charge can be split over several ledger rows).
  */
@@ -72,6 +72,11 @@ export const jobCost = () => sql`
          end
        else coalesce(g.captured_fal_usd, l.price_usd, 0) + coalesce(g.resend_cost_usd, 0)
   end`
+/** What we really paid for it: the vendor's bill, after its sale. Null for a media job without a bill yet. */
+export const jobPaid = () => sql`
+  case when m.state = 'completed' then g.captured_fal_usd
+                                       + coalesce((select sum(a.billed_usd) from public.media_job_attempts a where a.hold_id = m.id and a.status in ('abandoned', 'failed')), 0)
+       else ${jobCost()} end`
 /** The ledger of one job. */
 export const jobLedger = () => sql`
   select sum(${net()})::float8 as charged, max(t.price_usd) filter (where t.type = 'debit') as price_usd, max(t.model) as model
@@ -91,6 +96,7 @@ export const jobs = () => sql`
          coalesce(m.quoted_price_credits, g.estimated_credits)::float8 as estimate,
          coalesce(l.charged, 0) as charged,
          (${jobCost()})::float8 as vendor_cost,
+         (${jobPaid()})::float8 as paid,
          case when m.state in ('completed', 'failed') then m.state
               when g.cancel_requested and g.status = 'released' then 'stopped'
               when g.status = 'settled' then 'completed'
@@ -286,8 +292,9 @@ export const TABLES: Record<string, Table> = {
     filters: { kind: ['Chat', 'Search', 'Image', 'Video', 'Media'], state: ['waiting', 'running', 'completed', 'failed', 'stopped'], user_id: [], org_id: [] },
     cols: [
       col('created_at', 'Time', 'date'), col('user_label', 'User', 'copy'), col('company', 'Company'), col('kind', 'Kind'), col('model', 'Model'), col('settings', 'Settings', 'settings', { sort: false }),
-      col('estimate', 'Estimate', 'number'), col('charged', 'Charged', 'number', { hint: 'Charges minus refunds in the ledger.' }), col('vendor_cost', 'Vendor cost', 'usd'),
-      col('state', 'State', 'status'), col('reason', 'Reason', 'long'), col('vendor', 'Vendor'), col('vendor_model', "Vendor's model"), col('absorbed', 'We paid', 'number', { hint: 'Credits that were not charged to the user.' }), col('id', 'Job ID', 'copy'),
+      col('estimate', 'Estimate', 'number'), col('charged', 'Charged', 'number', { hint: 'Charges minus refunds in the ledger.' }), col('vendor_cost', 'Vendor cost', 'usd', { hint: "The vendor's full price, before its sale." }),
+      col('paid', 'We paid', 'usd', { hint: "After the vendor's sale: its bill, or its price less the sale we last saw when it sends no bill. Empty: not known." }),
+      col('state', 'State', 'status'), col('reason', 'Reason', 'long'), col('vendor', 'Vendor'), col('vendor_model', "Vendor's model"), col('absorbed', 'Not charged', 'number', { hint: 'Credits above the price shown that the user did not pay.' }), col('id', 'Job ID', 'copy'),
     ],
   },
   payments: {

@@ -1,6 +1,6 @@
 import { decodeCursor, encodeCursor } from '@/lib/analytics/cursor'
 import { csvCell, csvLine } from '@/lib/analytics/csv'
-import { customerLabelSql, jobTypeCaseSql } from '@/lib/analytics/jobTypeSql'
+import { customerLabelSql, jobTypeCaseSql, mediaTypeSql } from '@/lib/analytics/jobTypeSql'
 import { notAliasJob } from '@/lib/analytics/jobScope'
 import { releaseReasonWording } from '@/lib/analytics/releaseReasonCopy'
 import type { DbHandle } from '@/lib/db/wallet'
@@ -135,7 +135,9 @@ export async function listOrgJobs(
   const shownKey = db`coalesce(nullif(requested_model, ''), nullif(endpoint, ''), '')`
   const rows = await db`
     select id, created_at, user_id, requested_model, endpoint, provider, status,
-           coalesce(settled_credits, estimated_credits, 0)::int as credits,
+           -- Charged when it is over, held while it runs.
+           (case status when 'released' then 0 when 'settled' then coalesce(settled_credits, actual_credits, estimated_credits, 0) else coalesce(estimated_credits, 0) end)::int as credits,
+           ${mediaTypeSql(db, db`gateway_jobs.id`)} as media_type,
            release_reason
     from gateway_jobs
     where ${scopeFrag}
@@ -162,6 +164,7 @@ export async function listOrgJobs(
       requestedModel: requested,
       model: billedModel,
       provider: (row.provider as string | null) ?? null,
+      mediaType: (row.media_type as string | null) ?? null,
     })
     const created = row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at)
     return {
