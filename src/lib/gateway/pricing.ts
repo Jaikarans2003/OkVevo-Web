@@ -26,8 +26,15 @@ export const ROUTER_RESERVE_FALLBACK_MODEL = 'anthropic/claude-opus-5';
 export type Rates = {
   promptPerToken: number;
   completionPerToken: number;
-  /** The longest reply in tokens: of any priced model (`max`), and what all of them take (`min`). Missing: not known. */
+  /** The longest reply in tokens after this prompt: of any priced model (`max`), and what all of them take (`min`). Missing: not known. */
   reply?: { min: number; max: number };
+};
+
+/** One model of the public list. `dearer`: prices from a prompt length on, or at some hours (`from` 0). */
+type Listed = Rates & {
+  dearer: Array<{ from: number; promptPerToken: number; completionPerToken: number }>;
+  longestReply: number;
+  context: number;
 };
 
 // ponytail: last-resort if even opus-5 lookup fails. Ceiling, not a price quote.
@@ -36,7 +43,7 @@ const HARD_RESERVE_RATES: Rates = {
   completionPerToken: 75e-6,
 };
 
-let cache: { at: number; byId: Map<string, Rates> } | null = null;
+let cache: { at: number; byId: Map<string, Listed> } | null = null;
 
 export function isRouterAliasModel(model: string): boolean {
   return ROUTER_ALIAS_MODELS.has(model.trim());
@@ -104,19 +111,40 @@ type CatalogRow = {
   id?: unknown;
   pricing?: unknown;
   context_length?: unknown;
-  top_provider?: { max_completion_tokens?: unknown } | null;
+  top_provider?: { max_completion_tokens?: unknown; context_length?: unknown } | null;
 };
 
-function parseRates(row: CatalogRow | undefined): Rates | null {
+function parseRates(row: CatalogRow | undefined): Listed | null {
   if (!row?.pricing || typeof row.pricing !== 'object') return null;
-  const p = row.pricing as { prompt?: unknown; completion?: unknown };
+  const p = row.pricing as { prompt?: unknown; completion?: unknown; overrides?: unknown };
   const promptPerToken = Number(p.prompt);
   const completionPerToken = Number(p.completion);
   if (!Number.isFinite(promptPerToken) || !Number.isFinite(completionPerToken)) {
     return null;
   }
-  const longest = Number(row.top_provider?.max_completion_tokens) || Number(row.context_length);
-  return { promptPerToken, completionPerToken, ...(longest > 0 ? { reply: { min: longest, max: longest } } : {}) };
+  const overrides = Array.isArray(p.overrides) ? (p.overrides as Array<Record<string, unknown>>) : [];
+  return {
+    promptPerToken,
+    completionPerToken,
+    dearer: overrides
+      .map((o) => ({ from: Number(o.min_prompt_tokens) || 0, promptPerToken: Number(o.prompt), completionPerToken: Number(o.completion) }))
+      .filter(hasPositiveRates),
+    longestReply: Number(row.top_provider?.max_completion_tokens) || Infinity,
+    context: Math.min(Number(row.context_length) || Infinity, Number(row.top_provider?.context_length) || Infinity),
+  };
+}
+
+/** The highest price this prompt can have, and how long the reply after it can get. */
+function forPrompt(model: Listed, promptTokens: number): Rates {
+  const due = [model, ...model.dearer.filter((d) => d.from <= promptTokens)];
+  const room = model.context - promptTokens;
+  const longest = Math.min(model.longestReply, room);
+  return {
+    promptPerToken: Math.max(...due.map((d) => d.promptPerToken)),
+    completionPerToken: Math.max(...due.map((d) => d.completionPerToken)),
+    // Prompt tokens are an estimate: half the room is asked for at most, so a longer prompt still fits.
+    ...(longest > 0 && longest < Infinity ? { reply: { min: Math.min(model.longestReply, Math.ceil(room / 2)), max: longest } } : {}),
+  };
 }
 
 function splitAuthorSlug(model: string): { author: string; slug: string } | null {
@@ -135,7 +163,7 @@ function orHeaders(): HeadersInit {
   return headers;
 }
 
-async function fetchOneModel(model: string): Promise<Rates | null> {
+async function fetchOneModel(model: string): Promise<Listed | null> {
   const parts = splitAuthorSlug(model);
   if (!parts) return null;
   const url = `${MODELS_URL}/${encodeURIComponent(parts.author)}/${encodeURIComponent(parts.slug)}`;
@@ -149,8 +177,8 @@ async function fetchOneModel(model: string): Promise<Rates | null> {
   }
 }
 
-async function fetchAllModels(): Promise<Map<string, Rates>> {
-  const byId = new Map<string, Rates>();
+async function fetchAllModels(): Promise<Map<string, Listed>> {
+  const byId = new Map<string, Listed>();
   try {
     const res = await fetch(MODELS_URL, { headers: orHeaders(), cache: 'no-store' });
     if (!res.ok) return byId;
@@ -166,7 +194,13 @@ async function fetchAllModels(): Promise<Map<string, Rates>> {
   return byId;
 }
 
-export async function lookupModelRates(model: string): Promise<Rates | null> {
+/** Catalog rates; with `promptTokens` the highest that a prompt of this length can have. */
+export async function lookupModelRates(model: string, promptTokens?: number): Promise<Rates | null> {
+  const listed = await lookupListed(model);
+  return listed && promptTokens !== undefined ? forPrompt(listed, promptTokens) : listed;
+}
+
+async function lookupListed(model: string): Promise<Listed | null> {
   const id = model.trim();
   if (!id) return null;
   const now = Date.now();
@@ -194,31 +228,30 @@ export async function lookupModelRates(model: string): Promise<Rates | null> {
  * Always returns positive rates — falls back to opus-5, then a hard ceiling.
  */
 export async function lookupMaxRatesAmongModels(
-  modelIds: string[]
+  modelIds: string[],
+  promptTokens?: number
 ): Promise<Rates> {
   let maxPrompt = 0;
   let maxCompletion = 0;
-  const lengths: Array<Rates['reply']> = [];
+  const lengths: Array<NonNullable<Rates['reply']>> = [];
   for (const raw of modelIds) {
     const id = raw.trim();
     if (!id || isRouterAliasModel(id)) continue;
-    const rates = await lookupModelRates(id);
+    const rates = await lookupModelRates(id, promptTokens);
     if (!hasPositiveRates(rates)) continue;
     maxPrompt = Math.max(maxPrompt, rates.promptPerToken);
     maxCompletion = Math.max(maxCompletion, rates.completionPerToken);
-    lengths.push(rates.reply);
+    // None: the prompt does not fit this model, so it does not answer.
+    if (rates.reply) lengths.push(rates.reply);
   }
   if (maxPrompt > 0 || maxCompletion > 0) {
-    const known = lengths.filter((l) => l !== undefined);
     return {
       promptPerToken: maxPrompt,
       completionPerToken: maxCompletion,
-      ...(known.length === lengths.length
-        ? { reply: { min: Math.min(...known.map((l) => l.min)), max: Math.max(...known.map((l) => l.max)) } }
-        : {}),
+      ...(lengths.length ? { reply: { min: Math.min(...lengths.map((l) => l.min)), max: Math.max(...lengths.map((l) => l.max)) } } : {}),
     };
   }
-  const fallback = await lookupModelRates(ROUTER_RESERVE_FALLBACK_MODEL);
+  const fallback = await lookupModelRates(ROUTER_RESERVE_FALLBACK_MODEL, promptTokens);
   if (hasPositiveRates(fallback)) return fallback;
   return HARD_RESERVE_RATES;
 }
@@ -233,13 +266,14 @@ export async function resolveChatReserveRates(opts: {
   model: string;
   allowedModels: string[];
   fallbackModels?: string[];
+  promptTokens?: number;
 }): Promise<Rates | null> {
   const id = opts.model.trim();
   if (!id) return null;
   if (isRouterAliasModel(id)) {
-    return lookupMaxRatesAmongModels(opts.allowedModels);
+    return lookupMaxRatesAmongModels(opts.allowedModels, opts.promptTokens);
   }
-  const own = await lookupModelRates(id);
+  const own = await lookupModelRates(id, opts.promptTokens);
   const others = (opts.fallbackModels ?? []).map((m) => (isRouterAliasModel(m) ? ROUTER_RESERVE_FALLBACK_MODEL : m));
-  return hasPositiveRates(own) && others.length ? lookupMaxRatesAmongModels([id, ...others]) : own;
+  return hasPositiveRates(own) && others.length ? lookupMaxRatesAmongModels([id, ...others], opts.promptTokens) : own;
 }

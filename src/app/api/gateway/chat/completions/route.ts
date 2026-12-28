@@ -53,6 +53,11 @@ const DEFAULT_MAX_TOKENS = 4096;
 const MAX_TOKENS_CLAMP = 8192;
 /** No model writes more: the longest reply when the model list does not say. */
 const UNKNOWN_REPLY_TOKENS = 1_000_000;
+/**
+ * Held on top for extras: $0.05 of ours, twice the usual web search ($0.02 for 5 results).
+ * ponytail: one flat amount; many searches or a long scanned file cost more, and near the end of a balance we absorb that.
+ */
+const EXTRAS_CREDITS = 100;
 const RELEASED_POLL_MS = 2_000;
 /** Below this a lowered reply is too short to be useful: refuse with the Section E 402 instead. */
 const MIN_REPLY_TOKENS = 256;
@@ -129,6 +134,17 @@ function allowedModelsFromBody(body: unknown): string[] {
   return out;
 }
 
+/** Something that costs a flat fee on top of the tokens: web search, reading files. Choosing a model does not. */
+function hasExtras(body: unknown): boolean {
+  const o = (body ?? {}) as { plugins?: unknown; tools?: unknown; web_search_options?: unknown };
+  const list = (v: unknown) => (Array.isArray(v) ? (v as Array<{ id?: unknown; type?: unknown } | null>) : []);
+  return (
+    o.web_search_options != null ||
+    list(o.plugins).some((p) => !/router/.test(String(p?.id))) ||
+    list(o.tools).some((t) => t?.type !== undefined && t?.type !== 'function')
+  );
+}
+
 const FILE_PARTS = new Set(['image_url', 'input_audio', 'file', 'video_url']);
 
 /** Prompt tokens from the request's text, about 4 characters a token, at least PROMPT_PAD_TOKENS.
@@ -152,18 +168,22 @@ function estimateChatCredits(opts: {
   promptPerToken: number;
   completionPerToken: number;
   promptTokens: number;
+  extraCredits: number;
   maxTokens: number;
 }): number {
-  return creditsFromTokens({
-    promptTokens: opts.promptTokens,
-    completionTokens: opts.maxTokens,
-    promptPerToken: opts.promptPerToken,
-    completionPerToken: opts.completionPerToken,
-  }).credits;
+  return (
+    opts.extraCredits +
+    creditsFromTokens({
+      promptTokens: opts.promptTokens,
+      completionTokens: opts.maxTokens,
+      promptPerToken: opts.promptPerToken,
+      completionPerToken: opts.completionPerToken,
+    }).credits
+  );
 }
 
 /** Largest reply length (≤ maxTokens) whose hold fits `available` credits. */
-function affordableMaxTokens(rates: { promptPerToken: number; completionPerToken: number; promptTokens: number }, maxTokens: number, available: number): number {
+function affordableMaxTokens(rates: Omit<Parameters<typeof estimateChatCredits>[0], 'maxTokens'>, maxTokens: number, available: number): number {
   let lo = 0;
   let hi = maxTokens;
   while (lo < hi) {
@@ -219,11 +239,13 @@ export async function POST(request: NextRequest) {
     return openaiError(400, 'model is required', 'invalid_request_error', 'invalid_request');
   }
   const stream = wantsStream(parsed);
+  const promptTokens = promptTokensFromBody(parsed);
   timer.mark('read_ms');
   const rates = await resolveChatReserveRates({
     model,
     allowedModels: allowedModelsFromBody(parsed),
     fallbackModels: fallbackModelsFromBody(parsed),
+    promptTokens,
   });
   timer.mark('prices_ms');
 
@@ -237,13 +259,8 @@ export async function POST(request: NextRequest) {
 
   const asked = askedTokens(parsed);
   const maxTokens = Math.min(asked ?? DEFAULT_MAX_TOKENS, MAX_TOKENS_CLAMP);
-  const promptTokens = promptTokensFromBody(parsed);
-  let estimated = estimateChatCredits({
-    promptPerToken: rates.promptPerToken,
-    completionPerToken: rates.completionPerToken,
-    promptTokens,
-    maxTokens,
-  });
+  const prices = { ...rates, promptTokens, extraCredits: hasExtras(parsed) ? EXTRAS_CREDITS : 0 };
+  let estimated = estimateChatCredits({ ...prices, maxTokens });
   const requestId = crypto.randomUUID();
   // A resend is the exact same streaming request (model, limits, messages); stream_options don't count.
   // Only streaming replies are released by a resend: they stop once released, a non-streaming one can't.
@@ -276,9 +293,9 @@ export async function POST(request: NextRequest) {
       // Available credits below the hold (out, or partly held by running jobs): hold what is there, for a shorter reply.
       const available =
         err instanceof InsufficientCreditsError || err instanceof InFlightBudgetError ? (err.shortfall?.available ?? 0) : 0;
-      const lowered = available > 0 ? affordableMaxTokens({ ...rates, promptTokens }, maxTokens, available) : 0;
+      const lowered = available > 0 ? affordableMaxTokens(prices, maxTokens, available) : 0;
       if (lowered < MIN_REPLY_TOKENS) throw err;
-      estimated = estimateChatCredits({ ...rates, promptTokens, maxTokens: lowered });
+      estimated = estimateChatCredits({ ...prices, maxTokens: lowered });
       left = await reserve(estimated);
     }
   } catch (err) {
@@ -298,8 +315,8 @@ export async function POST(request: NextRequest) {
   // The hold covers MAX_TOKENS_CLAMP tokens at most; a longer reply is paid from the balance when it ends.
   // So the reply may not get longer than hold and balance can pay, nor than the model allows.
   // ponytail: replies running side by side count the same balance; what is then missing is absorbed, never below zero. A hold for the whole reply would block every second reply.
-  const longest = asked ?? rates.reply?.max ?? UNKNOWN_REPLY_TOKENS;
-  const payable = affordableMaxTokens({ ...rates, promptTokens }, longest, estimated + left);
+  const longest = Math.min(asked ?? Infinity, rates.reply?.max ?? UNKNOWN_REPLY_TOKENS);
+  const payable = affordableMaxTokens(prices, longest, estimated + left);
   if (payable < longest) {
     const max_tokens = Math.min(payable, rates.reply?.min ?? MAX_TOKENS_CLAMP);
     rawBody = JSON.stringify({ ...(parsed as object), max_tokens, max_completion_tokens: undefined });

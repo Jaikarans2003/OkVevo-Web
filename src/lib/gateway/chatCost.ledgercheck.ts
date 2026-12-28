@@ -30,6 +30,12 @@ const pricing = { prompt: '0.000001', completion: '0.000002' }
 const ZERO = `ledger/zero-${stamp}:free`
 const LONG = `ledger/long-${stamp}`
 const longPricing = { prompt: '0.000001', completion: '0.00002' }
+// As in the public model list of 28 December 2026: a dearer price for long prompts; a reply limit that leaves no room for the prompt.
+const TIERED = `ledger/tiered-${stamp}`
+const tiered = { id: TIERED, context_length: 1_050_000, top_provider: { max_completion_tokens: 128_000 },
+  pricing: { prompt: '0.000002', completion: '0.00001', overrides: [{ min_prompt_tokens: 272_000, prompt: '0.000004', completion: '0.000015' }] } }
+const TIGHT = `ledger/tight-${stamp}`
+const tight = { id: TIGHT, context_length: 163_840, top_provider: { max_completion_tokens: 147_456 }, pricing: { prompt: '0.00000026', completion: '0.00000038' } }
 const zeroPricing = { prompt: '0', completion: '0', request: '0.1' }
 
 type Upstream = { chunks: string[]; fail?: boolean; until?: Promise<void>; json?: unknown }
@@ -43,7 +49,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.startsWith('https://openrouter.ai/api/v1/models')) {
     if (!url.endsWith('/models')) return new Response('not found', { status: 404 })
     const top_provider = { max_completion_tokens: 100_000 }
-    return Response.json({ data: [{ id: MODEL, pricing, top_provider }, { id: LONG, pricing: longPricing, top_provider }, { id: ZERO, pricing: zeroPricing }] })
+    return Response.json({ data: [{ id: MODEL, pricing, top_provider }, { id: LONG, pricing: longPricing, top_provider }, { id: ZERO, pricing: zeroPricing }, tiered, tight] })
   }
   if (url.startsWith('https://openrouter.ai/api/v1/generation?id=')) {
     const id = decodeURIComponent(url.split('id=')[1]!)
@@ -334,7 +340,7 @@ const nearEnd = async (credits: number, extra: Record<string, unknown> = {}) => 
   const uid = await user(credits)
   assert.equal((await chat(uid, { model: LONG, ...extra })).status, 200)
   const rows = await sql<{ amount: number; absorbed: number }[]>`select amount, absorbed from public.credit_transactions where user_id = ${uid} and type = 'debit'`
-  assert.equal(rows.reduce((n, r) => n + r.absorbed, 0), 0, `${credits} credits, ${JSON.stringify(extra)}: we pay nothing`)
+  assert.equal(rows.reduce((n, r) => n + r.absorbed, 0), 0, `${credits} credits, ${JSON.stringify(extra).slice(0, 80)}: we pay nothing`)
   assert.equal(await balance(uid), credits - rows.reduce((n, r) => n + r.amount, 0))
   assert.ok((await balance(uid)) >= 0, 'never below zero')
   return sentBodies.at(-1)!
@@ -345,8 +351,37 @@ assert.deepEqual([asked.max_tokens, asked.max_completion_tokens], [24_795, undef
 assert.equal((await nearEnd(1_000, { max_tokens: 10, max_completion_tokens: 50_000 })).max_tokens, 24_795, 'two lengths: the longer one counts')
 assert.equal((await nearEnd(1_000, { max_tokens: 10_000 })).max_tokens, 10_000, 'affordable: sent as asked')
 assert.equal((await nearEnd(10_000)).max_tokens, undefined, 'enough for the longest reply: nothing added')
-assert.equal((await nearEnd(10_000, { max_tokens: 500_000 })).max_tokens, 100_000, "never above the model's own maximum")
+assert.equal((await nearEnd(10_000, { max_tokens: 500_000 })).max_tokens, 500_000, 'enough for the longest reply: sent as asked')
 assert.equal((await nearEnd(1_000, { model: MODEL, models: [LONG] })).max_tokens, 24_795, 'a dearer fallback model counts')
+
+const tokens = (n: number) => [{ role: 'user', content: 'abcd'.repeat(n) }]
+// A long prompt has the dearer price: 300,000 tokens × $0.000004 = 2,400 of the 3,000 credits.
+upstream = {
+  get chunks() {
+    const n = Math.min(Number(sentBodies.at(-1)!.max_tokens ?? Infinity), 128_000)
+    return reply(`gen-tier-${stamp}`, { prompt_tokens: 300_000, completion_tokens: n, cost: 300_000 * 4e-6 + n * 1.5e-5 })
+  },
+}
+const longPrompt = Number((await nearEnd(3_000, { model: TIERED, messages: tokens(300_000) })).max_tokens)
+assert.ok(longPrompt > 15_000 && longPrompt <= 20_000, `600 credits are left for the reply (got ${longPrompt})`)
+// The added length leaves room for the prompt, also when the prompt is longer than we count.
+upstream = { chunks: reply(`gen-tight-${stamp}`, { prompt_tokens: 40_000, completion_tokens: 10, cost: 0.0104 }) }
+const tightAsk = { model: TIGHT, messages: tokens(40_000) }
+assert.equal((await nearEnd(125, tightAsk)).max_tokens, undefined, 'the balance pays for all the room that is left: nothing added')
+const room = Number((await nearEnd(100, tightAsk)).max_tokens)
+assert.ok(room > 50_000 && room + 1.5 * 40_000 < 163_840, `prompt and reply fit the model (got ${room})`)
+// Extras with a flat fee (web search) are held too, so they are paid at the end of a balance.
+upstream = {
+  get chunks() {
+    const n = Math.min(Number(sentBodies.at(-1)!.max_tokens ?? Infinity), 100_000)
+    return reply(`gen-web-${stamp}`, { prompt_tokens: 4096, completion_tokens: n, cost: 0.02 + 4096 * 1e-6 + n * 2e-5 })
+  },
+}
+await nearEnd(300, { plugins: [{ id: 'web' }] })
+const router = await user(10_000)
+upstream = { chunks: reply(`gen-router-${stamp}`, { prompt_tokens: 10, completion_tokens: 5 }) }
+await chat(router, { plugins: [{ id: 'auto-router', allowed_models: [MODEL] }] })
+assert.equal(await holdOf(router), 25, 'choosing a model costs nothing extra')
 
 // Too little for a useful reply: the Section E 402.
 const e = await user(9)
