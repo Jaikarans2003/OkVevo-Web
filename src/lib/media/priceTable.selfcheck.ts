@@ -58,7 +58,9 @@ const refused = (fn: () => unknown, field: string | undefined) => assert.throws(
   const talk = model([line('output_second', 0.02)], { seconds: 'speech' })
   assert.equal(run(talk, { prompt: 'x'.repeat(80) }, { made: [clip(6)] }).held, 400, '80 letters: at most 10 s of slow speech')
   const margin = model([line('output_second', 0.01)], { seconds: 'audio', margin: { over: 20, times: 1.2 } })
-  assert.equal(run(margin, {}, { files: [{ kind: 'audio', field: 'audio_url', seconds: 100 }], made: [clip(100)] }).held, 2400, 'overlapping parts are held on top')
+  const long = run(margin, {}, { files: [{ kind: 'audio', field: 'audio_url', seconds: 100 }], made: [clip(100)] })
+  assert.deepEqual([long.held, long.charged], [2400, 2400], 'the vendor bills overlapping parts: held and charged; the late bill gives back what is too much')
+  assert.equal(run(margin, {}, { files: [{ kind: 'audio', field: 'audio_url', seconds: 100 }], made: [clip(20)] }).charged, 400, 'a file that needed no parts: no extra')
 
   // Output seconds plus the longer of the input clips and the output.
   const billed = model([line('billed_second', 0.03)])

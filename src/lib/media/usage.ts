@@ -35,7 +35,7 @@ export type Measure = {
   round?: 'up' | 'nearest'
   min_seconds?: number
   max_seconds?: number
-  /** Held on top for clips longer than `over` seconds (vendors that bill overlapping parts). */
+  /** On top for clips longer than `over` seconds, held and charged (vendors that bill overlapping parts); the late bill refunds the rest. */
   margin?: { over: number; times: number }
   /** The vendor bills the length measured before the run, not the finished file's. */
   fixed?: true
@@ -133,6 +133,8 @@ function roundSeconds(s: number, m: Measure): number {
   if (m.round === 'nearest') s = Math.max(1, Math.round(s))
   return Math.max(s, m.min_seconds ?? 0)
 }
+
+const withMargin = (s: number, m: Measure) => (m.margin && s > m.margin.over ? s * m.margin.times : s)
 
 /** Whole seconds to order for an edit that states no length; undefined when the model needs none. */
 export function clipDuration(a: Args, m: Measure, files: FileFacts[]): number | undefined {
@@ -287,7 +289,7 @@ export function usageBefore(o: {
   const out = () => {
     const s = outputSeconds(a, m, files, draft)
     if (!fixed) upTo = true
-    return m.margin && s > m.margin.over ? s * m.margin.times : s
+    return withMargin(s, m)
   }
   const n = outputCount(a, m, files)
   const amounts: Record<string, number> = {}
@@ -347,7 +349,7 @@ export function usageAfter(o: { before: Usage; fixed: boolean; measure: Measure;
   const main = videos[0] ?? outputs[0]
   const seconds = (): number | null => {
     const s = sum(videos.map((f) => f.seconds ?? 0))
-    return s > 0 ? roundSeconds(s, { ...m, max_seconds: undefined }) : null
+    return s > 0 ? withMargin(roundSeconds(s, { ...m, max_seconds: undefined }), m) : null
   }
   if ('output_image' in amounts) amounts.output_image = Math.min(outputs.length, amounts.output_image!)
   if (!o.fixed) {
