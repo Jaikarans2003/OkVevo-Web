@@ -175,6 +175,13 @@ export async function checkJob(job: TimerJob, nowMs = Date.now()): Promise<Check
   }
   if (result.trouble === 'key_refused') await alert('media-key-refused', vendor.name, `${vendor.name} refuses our key; its jobs wait until their time limit, then credits go back`)
   if (result.trouble === 'result_error' && nowMs - (await resultErrorSince(job.id)) > RESULT_ERROR_MS) result = { state: 'failed', payload: result.payload }
+  // The file exists. Remembered as a success, so deliverLateFiles goes on asking after the limit.
+  if (result.trouble === 'result_unreadable' && live) {
+    await sql`
+      update public.media_job_attempts set result_state = 'success', result_at = coalesce(result_at, now())
+       where hold_id = ${live.hold_id} and attempt_n = ${live.attempt_n} and result_state is distinct from 'success'
+    `
+  }
   if (result.state === 'pending') return late ? giveUp(job, hold, attempts, `not finished after ${minutes}`) : 'pending'
   const firstSeen = live
     ? (await sql<{ at: Date }[]>`

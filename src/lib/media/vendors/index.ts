@@ -35,8 +35,11 @@ export type VendorResult = {
   /** The file on success; on failure the vendor's reason, for `readError(null, payload)`. */
   payload: unknown
   metrics?: unknown
-  /** Why it is still pending: our key was refused (alert), or it finished but the result answers HTTP 5xx (2 minutes). */
-  trouble?: 'key_refused' | 'result_error'
+  /**
+   * Why it is still pending: our key was refused (alert), it finished but the result answers HTTP 5xx (2 minutes),
+   * or it finished well and the reply with the file arrived damaged (asked again until the job's limit, then as a late file).
+   */
+  trouble?: 'key_refused' | 'result_error' | 'result_unreadable'
 }
 
 export type VendorWebhook =

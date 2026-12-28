@@ -280,13 +280,14 @@ function assertFalHost(url: string): void {
   }
 }
 
-export async function falQueueGet(url: string): Promise<{ status: number; json: unknown }> {
+/** `unreadable`: HTTP 2xx with a body that broke off or is not JSON. It says nothing about the job: ask again. */
+export async function falQueueGet(url: string): Promise<{ status: number; json: unknown; unreadable: boolean }> {
   assertFalHost(url);
   const key = falServerKey();
   if (!key) throw new Error('FAL_KEY missing');
   const res = await fetch(url, { headers: falHeaders(key), cache: 'no-store', signal: AbortSignal.timeout(20_000) });
-  const json = await res.json().catch(() => ({}));
-  return { status: res.status, json };
+  const json = await res.json().catch(() => undefined);
+  return { status: res.status, json: json === undefined ? {} : json, unreadable: res.ok && json === undefined };
 }
 
 export async function falQueueCancel(url: string): Promise<number> {

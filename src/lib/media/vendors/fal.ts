@@ -79,6 +79,7 @@ export const fal: MediaVendor = {
     // A refused job is COMPLETED too: only its result address, next to the status, says so.
     const st = res.json as { response_url?: string; metrics?: unknown }
     const got = await falQueueGet(st.response_url || statusUrl.replace(/\/status$/, ''))
+    if (got.unreadable) return { state: 'pending', payload: got.json, trouble: 'result_unreadable' }
     if (got.status >= 200 && got.status < 300) return { state: 'success', payload: got.json, ...(st.metrics !== undefined && { metrics: st.metrics }) }
     if (keyRefused(got.status)) return { state: 'pending', payload: got.json, trouble: 'key_refused' }
     if (got.status === 408 || got.status === 429) return { state: 'pending', payload: got.json }

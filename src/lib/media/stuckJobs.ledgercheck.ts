@@ -42,7 +42,7 @@ const FAL = 'https://queue.fal.run'
 const HF = 'https://api.higgsfield.ai'
 
 // --- Fakes: vendor HTTP by exact address, storage, signed links. -----------------------------
-type Reply = { http?: number; json?: unknown } | Error
+type Reply = { http?: number; json?: unknown; raw?: string } | Error
 let replies: Record<string, Reply> = {}
 const asked: string[] = []
 let submits = 0
@@ -54,6 +54,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.endsWith('/jwks.json')) return Response.json({ keys: [publicKey.export({ format: 'jwk' })] })
   const r = replies[url]
   if (r instanceof Error) throw r
+  if (r?.raw !== undefined) return new Response(r.raw, { status: r.http ?? 200 })
   if (r) return Response.json(r.json ?? {}, { status: r.http ?? 200 })
   // Accept any submit: the next waiting job really goes out.
   if (method === 'POST' && url.startsWith(`${FAL}/ledger/`)) {
@@ -369,6 +370,34 @@ test('finished, result 5xx, then the file inside 2 minutes: done', async () => {
   finished(j, { json: R.FAL_IMAGE })
   await check(j, 1.5 * MIN)
   await isDone(j)
+})
+const DAMAGED = [JSON.stringify(R.FAL_IMAGE).slice(0, -9), '<html>Bad gateway</html>', '']
+test('finished, but the reply is damaged: asked again until it can be read, then done', async () => {
+  for (const raw of DAMAGED) {
+    const j = await start(picture)
+    finished(j, { raw })
+    await handleStatus(j.uid, j.holdId)
+    await isHeld(j, 'first damaged reply')
+    await check(j, 10 * MIN)
+    await isHeld(j, 'the file exists: longer than the 2 minutes of a 5xx')
+    finished(j, { json: R.FAL_IMAGE })
+    await check(j, 11 * MIN)
+    await isDone(j)
+  }
+})
+test('finished, the reply stays damaged past the limit: credits back, and the file still comes, free', async () => {
+  const j = await start(picture)
+  finished(j, { raw: DAMAGED[0] })
+  await check(j)
+  await check(j, 16 * MIN)
+  await isFailed(j, /too long/i)
+  assert.equal(await deliverLateFiles(), 0, 'still damaged')
+  finished(j, { json: R.FAL_IMAGE })
+  assert.equal(await deliverLateFiles(), 1)
+  assert.equal((await waitJob(j.uid, j.holdId, 0))?.state, 'completed')
+  assert.equal(await wallet(j.uid), 5000, 'free')
+  assert.equal(await debits(j.holdId), 0)
+  await ledgerClean(j.uid)
 })
 test('401 and 403 (our key): Karan is alerted, kept until the limit, then returned', async () => {
   for (const [modelId, on, http] of [[picture, 'status', 401], [picture, 'result', 403], [hfPicture, 'status', 401], [hfPicture, 'status', 403]] as const) {
