@@ -8,9 +8,8 @@
  *
  * Needs RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET of the same place as the database.
  */
-import Razorpay from 'razorpay'
-
 import { readPastPayments, recordPayment, type PaymentLists } from '../src/lib/billing/payments'
+import { razorpayClient } from '../src/lib/billing/razorpayClient'
 import { sql } from '../src/lib/db/client'
 import { isLocalDatabaseUrl } from '../src/lib/db/localOnly'
 
@@ -21,7 +20,7 @@ async function main() {
   }
   const { RAZORPAY_KEY_ID: key_id, RAZORPAY_KEY_SECRET: key_secret } = process.env
   if (!key_id || !key_secret) throw new Error('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are not set')
-  const all = await readPastPayments(new Razorpay({ key_id, key_secret }) as unknown as PaymentLists, apply ? recordPayment : undefined)
+  const all = await readPastPayments(razorpayClient({ key_id, key_secret }) as unknown as PaymentLists, apply ? recordPayment : undefined)
   const sums = new Map<string, { n: number; minor: number }>()
   for (const { payment, status } of all) {
     const key = `${status} ${payment.currency}`

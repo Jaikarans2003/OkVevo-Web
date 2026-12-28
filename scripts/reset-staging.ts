@@ -20,7 +20,6 @@
  *   5. Ledger invariant = 0
  */
 
-import Razorpay from 'razorpay'
 
 const STAGING_SUPABASE_REF = 'wnbaxrmnnnfmrquwgsac'
 const STAGING_SUPABASE_HOST = `db.${STAGING_SUPABASE_REF}.supabase.co`
@@ -285,7 +284,8 @@ async function main() {
   } while (pageToken)
 
   // Razorpay active test subscriptions (from our DB pointers + API status)
-  const razorpay = new Razorpay({ key_id: razorpayKeyId, key_secret: razorpayKeySecret })
+  const { razorpayClient } = await import('../src/lib/billing/razorpayClient.ts')
+  const razorpay = razorpayClient({ key_id: razorpayKeyId, key_secret: razorpayKeySecret })
   const subRows = await sql`
     select id, status
     from razorpay_subscriptions

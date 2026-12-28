@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Razorpay from 'razorpay';
+import { razorpayClient } from '@/lib/billing/razorpayClient';
 import {
     RAZORPAY_CONFIG,
     getPlanDetailsByPeriod,
@@ -130,10 +130,7 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        const razorpay = new Razorpay({
-            key_id: RAZORPAY_CONFIG.keyId,
-            key_secret: RAZORPAY_CONFIG.keySecret,
-        });
+        const razorpay = razorpayClient();
 
         const planDetails = getPlanDetailsByPeriod(
             planType as SelfServePlanType,
