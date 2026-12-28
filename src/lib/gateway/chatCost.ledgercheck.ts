@@ -28,6 +28,8 @@ const MODEL = `ledger/chat-${stamp}`
 const pricing = { prompt: '0.000001', completion: '0.000002' }
 // No token price, yet a bill: extras (a paid fallback model, a plugin), or a price per request.
 const ZERO = `ledger/zero-${stamp}:free`
+const LONG = `ledger/long-${stamp}`
+const longPricing = { prompt: '0.000001', completion: '0.00002' }
 const zeroPricing = { prompt: '0', completion: '0', request: '0.1' }
 
 type Upstream = { chunks: string[]; fail?: boolean; until?: Promise<void>; json?: unknown }
@@ -40,7 +42,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input)
   if (url.startsWith('https://openrouter.ai/api/v1/models')) {
     if (!url.endsWith('/models')) return new Response('not found', { status: 404 })
-    return Response.json({ data: [{ id: MODEL, pricing }, { id: ZERO, pricing: zeroPricing }] })
+    const top_provider = { max_completion_tokens: 100_000 }
+    return Response.json({ data: [{ id: MODEL, pricing, top_provider }, { id: LONG, pricing: longPricing, top_provider }, { id: ZERO, pricing: zeroPricing }] })
   }
   if (url.startsWith('https://openrouter.ai/api/v1/generation?id=')) {
     const id = decodeURIComponent(url.split('id=')[1]!)
@@ -318,6 +321,32 @@ assert.equal((await chat(d)).status, 200, '20 credits still chats')
 const lowered = Number(sentBodies.at(-1)!.max_tokens)
 assert.ok(lowered > 0 && lowered <= 2952, `max_tokens lowered to what 20 credits cover (got ${lowered})`)
 assert.equal(await balance(d), 20 - 1)
+
+// --- a long reply near the end of a balance: never longer than hold and balance can pay ---
+// The hold covers 8,192 tokens at most; the model writes on until it is told to stop, here at 100,000.
+upstream = {
+  get chunks() {
+    const tokens = Math.min(Number(sentBodies.at(-1)!.max_tokens ?? Infinity), 100_000)
+    return reply(`gen-near-end-${sentBodies.length}-${stamp}`, { prompt_tokens: 4096, completion_tokens: tokens, cost: 4096 * 1e-6 + tokens * 2e-5 })
+  },
+}
+const nearEnd = async (credits: number, extra: Record<string, unknown> = {}) => {
+  const uid = await user(credits)
+  assert.equal((await chat(uid, { model: LONG, ...extra })).status, 200)
+  const rows = await sql<{ amount: number; absorbed: number }[]>`select amount, absorbed from public.credit_transactions where user_id = ${uid} and type = 'debit'`
+  assert.equal(rows.reduce((n, r) => n + r.absorbed, 0), 0, `${credits} credits, ${JSON.stringify(extra)}: we pay nothing`)
+  assert.equal(await balance(uid), credits - rows.reduce((n, r) => n + r.amount, 0))
+  assert.ok((await balance(uid)) >= 0, 'never below zero')
+  return sentBodies.at(-1)!
+}
+assert.equal((await nearEnd(1_000)).max_tokens, 24_795, 'nothing asked: as long as 1,000 credits pay for, far above the hold')
+const asked = await nearEnd(1_000, { max_completion_tokens: 50_000 })
+assert.deepEqual([asked.max_tokens, asked.max_completion_tokens], [24_795, undefined], 'asked for more than the balance pays')
+assert.equal((await nearEnd(1_000, { max_tokens: 10, max_completion_tokens: 50_000 })).max_tokens, 24_795, 'two lengths: the longer one counts')
+assert.equal((await nearEnd(1_000, { max_tokens: 10_000 })).max_tokens, 10_000, 'affordable: sent as asked')
+assert.equal((await nearEnd(10_000)).max_tokens, undefined, 'enough for the longest reply: nothing added')
+assert.equal((await nearEnd(10_000, { max_tokens: 500_000 })).max_tokens, 100_000, "never above the model's own maximum")
+assert.equal((await nearEnd(1_000, { model: MODEL, models: [LONG] })).max_tokens, 24_795, 'a dearer fallback model counts')
 
 // Too little for a useful reply: the Section E 402.
 const e = await user(9)

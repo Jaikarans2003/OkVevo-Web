@@ -414,6 +414,10 @@ export async function releaseResentReplies(uid: string, requestId: string, reque
   if (freed) await releaseCredits(freed, { from: ['reserved'], patch: { releaseReason: 'resent' } });
 }
 
+/** What a wallet can still spend, over every bucket. */
+const spendable = (b: ReturnType<typeof readBalances>, creditLimit: number) =>
+  b.allocationBalance + b.topUpBalance + (b.sponsoredBalance ?? 0) + creditLimit;
+
 /**
  * Section E amounts for the paying wallet: what it has now, what running jobs
  * hold, and what is on its way back (unconfirmed submits waiting for release).
@@ -436,7 +440,7 @@ async function walletShortfall(
   const unknown = rows.filter((r) => r.status === 'unknown');
   return creditShortfall({
     needed,
-    available: balances.allocationBalance + balances.topUpBalance + (balances.sponsoredBalance ?? 0) + creditLimit,
+    available: spendable(balances, creditLimit),
     held: rows.filter((r) => r.status !== 'unknown').reduce((a, r) => a + r.held, 0),
     refund: unknown.reduce((a, r) => a + r.held, 0),
     reference: unknown[0]?.id,
@@ -471,6 +475,7 @@ export async function creditShortfallFor(opts: {
 /**
  * Decrement buckets (FIFO) and write gateway_jobs/{requestId} as reserved.
  * Spend gate: entitled (active + before currentPeriodEnd). No grace.
+ * Returns what the paying wallet can still spend after this hold.
  */
 export async function reserveCredits(opts: {
   uid: string;
@@ -482,11 +487,11 @@ export async function reserveCredits(opts: {
   endCustomerRef?: string | null;
   email?: string | null;
   emailVerified?: boolean;
-}): Promise<void> {
+}): Promise<number> {
   const { uid, requestId, provider, estimatedCredits, extra } = opts;
   if (!uid || !requestId) throw new Error('uid and requestId required');
 
-  await withTx(async (tx) => {
+  return withTx(async (tx) => {
     const spend = readSpendForHold(extra);
     const paying = await resolvePayingWallet(tx, {
       userId: uid,
@@ -521,7 +526,7 @@ export async function reserveCredits(opts: {
       creditLimit
     );
     if (!result.ok) {
-      if (result.reason === 'duplicate') return;
+      if (result.reason === 'duplicate') return spendable(balances, creditLimit);
       const shortfall = await walletShortfall(tx, billing.id, balances, creditLimit, estimatedCredits);
       if (shortfall.kind === 'refund_pending' || shortfall.kind === 'credits_held') {
         throw new InFlightBudgetError(shortfall);
@@ -548,6 +553,7 @@ export async function reserveCredits(opts: {
       ...(holdExpiresAt ? { holdExpiresAt } : {}),
       ...(extra ?? {}),
     });
+    return spendable(result.balances, creditLimit);
   });
 }
 

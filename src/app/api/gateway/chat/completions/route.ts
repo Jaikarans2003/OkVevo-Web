@@ -51,8 +51,10 @@ const OPENROUTER_CHAT = 'https://openrouter.ai/api/v1/chat/completions';
 const PROMPT_PAD_TOKENS = 4096;
 const DEFAULT_MAX_TOKENS = 4096;
 const MAX_TOKENS_CLAMP = 8192;
-/** Below this a lowered reply is too short to be useful: refuse with the Section E 402 instead. */
+/** No model writes more: the longest reply when the model list does not say. */
+const UNKNOWN_REPLY_TOKENS = 1_000_000;
 const RELEASED_POLL_MS = 2_000;
+/** Below this a lowered reply is too short to be useful: refuse with the Section E 402 instead. */
 const MIN_REPLY_TOKENS = 256;
 
 let firstOnThisServer = true;
@@ -96,12 +98,18 @@ function wantsStream(body: unknown): boolean {
   return Boolean((body as { stream?: unknown }).stream);
 }
 
-function completionBudget(body: unknown): number {
-  if (!body || typeof body !== 'object') return DEFAULT_MAX_TOKENS;
+/** The reply length the request asks for, if it does; the longer one when both names are given. */
+function askedTokens(body: unknown): number | undefined {
+  if (!body || typeof body !== 'object') return undefined;
   const o = body as { max_tokens?: unknown; max_completion_tokens?: unknown };
-  const n = Number(o.max_tokens ?? o.max_completion_tokens);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_TOKENS;
-  return Math.min(Math.floor(n), MAX_TOKENS_CLAMP);
+  const given = [o.max_tokens, o.max_completion_tokens].map((v) => Math.floor(Number(v))).filter((n) => Number.isFinite(n) && n > 0);
+  return given.length ? Math.max(...given) : undefined;
+}
+
+/** Fallback models OpenRouter may answer with instead (`models`). */
+function fallbackModelsFromBody(body: unknown): string[] {
+  const models = (body as { models?: unknown } | null)?.models;
+  return Array.isArray(models) ? models.filter((m): m is string => typeof m === 'string' && m.trim() !== '') : [];
 }
 
 /** Collect plugins[].allowed_models from an OpenRouter chat body. */
@@ -215,6 +223,7 @@ export async function POST(request: NextRequest) {
   const rates = await resolveChatReserveRates({
     model,
     allowedModels: allowedModelsFromBody(parsed),
+    fallbackModels: fallbackModelsFromBody(parsed),
   });
   timer.mark('prices_ms');
 
@@ -226,7 +235,8 @@ export async function POST(request: NextRequest) {
     return openaiError(404, 'model not found', 'invalid_request_error', 'model_not_found');
   }
 
-  const maxTokens = completionBudget(parsed);
+  const asked = askedTokens(parsed);
+  const maxTokens = Math.min(asked ?? DEFAULT_MAX_TOKENS, MAX_TOKENS_CLAMP);
   const promptTokens = promptTokensFromBody(parsed);
   let estimated = estimateChatCredits({
     promptPerToken: rates.promptPerToken,
@@ -258,18 +268,18 @@ export async function POST(request: NextRequest) {
       email,
       emailVerified,
     });
+  let left: number;
   try {
     try {
-      await reserve(estimated);
+      left = await reserve(estimated);
     } catch (err) {
-      // Available credits below the hold (out, or partly held by running jobs): lower this call's max_tokens to fit.
+      // Available credits below the hold (out, or partly held by running jobs): hold what is there, for a shorter reply.
       const available =
         err instanceof InsufficientCreditsError || err instanceof InFlightBudgetError ? (err.shortfall?.available ?? 0) : 0;
       const lowered = available > 0 ? affordableMaxTokens({ ...rates, promptTokens }, maxTokens, available) : 0;
       if (lowered < MIN_REPLY_TOKENS) throw err;
       estimated = estimateChatCredits({ ...rates, promptTokens, maxTokens: lowered });
-      rawBody = JSON.stringify({ ...(parsed as object), max_tokens: lowered, max_completion_tokens: undefined });
-      await reserve(estimated);
+      left = await reserve(estimated);
     }
   } catch (err) {
     if (err instanceof OrgAccessDeniedError) {
@@ -284,6 +294,16 @@ export async function POST(request: NextRequest) {
     throw err;
   }
   if (requestHash) await releaseResentReplies(uid, requestId, requestHash);
+
+  // The hold covers MAX_TOKENS_CLAMP tokens at most; a longer reply is paid from the balance when it ends.
+  // So the reply may not get longer than hold and balance can pay, nor than the model allows.
+  // ponytail: replies running side by side count the same balance; what is then missing is absorbed, never below zero. A hold for the whole reply would block every second reply.
+  const longest = asked ?? rates.reply?.max ?? UNKNOWN_REPLY_TOKENS;
+  const payable = affordableMaxTokens({ ...rates, promptTokens }, longest, estimated + left);
+  if (payable < longest) {
+    const max_tokens = Math.min(payable, rates.reply?.min ?? MAX_TOKENS_CLAMP);
+    rawBody = JSON.stringify({ ...(parsed as object), max_tokens, max_completion_tokens: undefined });
+  }
 
   timer.mark('db_ms');
 
