@@ -32,7 +32,6 @@ import {
 import {
   creditsFromTokens,
   hasPositiveRates,
-  isRouterAliasModel,
   resolveChatReserveRates,
 } from '@/lib/gateway/pricing';
 import {
@@ -212,7 +211,6 @@ export async function POST(request: NextRequest) {
     return openaiError(400, 'model is required', 'invalid_request_error', 'invalid_request');
   }
   const stream = wantsStream(parsed);
-  const routerAlias = isRouterAliasModel(model);
   timer.mark('read_ms');
   const rates = await resolveChatReserveRates({
     model,
@@ -221,9 +219,10 @@ export async function POST(request: NextRequest) {
   timer.mark('prices_ms');
 
   // Missing catalog row is not a balance failure (402 would bench the key
-  // for an hour). Free catalog 0/0 still passes. Router aliases always get a
-  // positive ceiling from resolveChatReserveRates.
-  if (!rates || (routerAlias && !hasPositiveRates(rates))) {
+  // for an hour). No token price is refused too: such a model still bills us, per
+  // request or for extras (fallback models, plugins, files), and the picker has none.
+  // Router aliases always get a positive ceiling from resolveChatReserveRates.
+  if (!hasPositiveRates(rates)) {
     return openaiError(404, 'model not found', 'invalid_request_error', 'model_not_found');
   }
 
@@ -241,59 +240,50 @@ export async function POST(request: NextRequest) {
   const { stream_options: _streamOptions, ...sameRequest } = parsed as Record<string, unknown>;
   const requestHash = stream ? createHash('sha256').update(JSON.stringify(sameRequest)).digest('hex') : undefined;
 
-  // Router aliases must always reserve (positive ceiling rates). Free catalog
-  // models still skip when estimated === 0.
-  const mustMeter = routerAlias || estimated > 0;
-  if (mustMeter) {
-    if (estimated <= 0) {
-      // Defensive: alias path should never produce 0 with hasPositiveRates.
-      return openaiError(502, 'upstream unavailable', 'server_error', 'internal_error');
-    }
-    const reserve = (estimatedCredits: number) =>
-      reserveCredits({
-        uid,
-        requestId,
-        provider: 'openrouter',
-        estimatedCredits,
-        extra: {
+  const reserve = (estimatedCredits: number) =>
+    reserveCredits({
+      uid,
+      requestId,
+      provider: 'openrouter',
+      estimatedCredits,
+      extra: {
+        model,
+        requestedModel:
+          acceptedRequestedModel(request.headers.get('x-okvevo-requested-model'), model) ??
           model,
-          requestedModel:
-            acceptedRequestedModel(request.headers.get('x-okvevo-requested-model'), model) ??
-            model,
-          requestHash,
-        },
-        orgPublicId,
-        endCustomerRef,
-        email,
-        emailVerified,
-      });
+        requestHash,
+      },
+      orgPublicId,
+      endCustomerRef,
+      email,
+      emailVerified,
+    });
+  try {
     try {
-      try {
-        await reserve(estimated);
-      } catch (err) {
-        // Available credits below the hold (out, or partly held by running jobs): lower this call's max_tokens to fit.
-        const available =
-          err instanceof InsufficientCreditsError || err instanceof InFlightBudgetError ? (err.shortfall?.available ?? 0) : 0;
-        const lowered = available > 0 ? affordableMaxTokens({ ...rates, promptTokens }, maxTokens, available) : 0;
-        if (lowered < MIN_REPLY_TOKENS) throw err;
-        estimated = estimateChatCredits({ ...rates, promptTokens, maxTokens: lowered });
-        rawBody = JSON.stringify({ ...(parsed as object), max_tokens: lowered, max_completion_tokens: undefined });
-        await reserve(estimated);
-      }
+      await reserve(estimated);
     } catch (err) {
-      if (err instanceof OrgAccessDeniedError) {
-        return openaiError(403, err.code, err.code, err.code);
-      }
-      if (err instanceof PlanNotActiveError) {
-        return openaiError(403, 'plan not active', 'plan_not_active', 'plan_not_active');
-      }
-      if (err instanceof PlanConcurrencyError) return planConcurrencyResponse();
-      if (err instanceof InFlightBudgetError) return inFlightBudgetResponse(undefined, err.shortfall?.message);
-      if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
-      throw err;
+      // Available credits below the hold (out, or partly held by running jobs): lower this call's max_tokens to fit.
+      const available =
+        err instanceof InsufficientCreditsError || err instanceof InFlightBudgetError ? (err.shortfall?.available ?? 0) : 0;
+      const lowered = available > 0 ? affordableMaxTokens({ ...rates, promptTokens }, maxTokens, available) : 0;
+      if (lowered < MIN_REPLY_TOKENS) throw err;
+      estimated = estimateChatCredits({ ...rates, promptTokens, maxTokens: lowered });
+      rawBody = JSON.stringify({ ...(parsed as object), max_tokens: lowered, max_completion_tokens: undefined });
+      await reserve(estimated);
     }
-    if (requestHash) await releaseResentReplies(uid, requestId, requestHash);
+  } catch (err) {
+    if (err instanceof OrgAccessDeniedError) {
+      return openaiError(403, err.code, err.code, err.code);
+    }
+    if (err instanceof PlanNotActiveError) {
+      return openaiError(403, 'plan not active', 'plan_not_active', 'plan_not_active');
+    }
+    if (err instanceof PlanConcurrencyError) return planConcurrencyResponse();
+    if (err instanceof InFlightBudgetError) return inFlightBudgetResponse(undefined, err.shortfall?.message);
+    if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
+    throw err;
   }
+  if (requestHash) await releaseResentReplies(uid, requestId, requestHash);
 
   timer.mark('db_ms');
 
@@ -316,7 +306,7 @@ export async function POST(request: NextRequest) {
     if (!stream || !upstream.body || !upstream.ok) text = await upstream.text();
   } catch (err) {
     console.error('gateway: openrouter fetch failed', err);
-    if (mustMeter) await releaseCredits(requestId);
+    await releaseCredits(requestId);
     return openaiError(502, 'upstream unavailable', 'server_error', 'internal_error');
   }
 
@@ -325,15 +315,13 @@ export async function POST(request: NextRequest) {
     if (!upstream.ok) text = withoutSupplier(text);
     const scan: UsageScan = {};
     absorbJsonBody(scan, text);
-    if (mustMeter) {
-      await settleCompletedChat({
-        uid,
-        requestId,
-        model,
-        scan,
-        upstreamOk: upstream.ok,
-      });
-    }
+    await settleCompletedChat({
+      uid,
+      requestId,
+      model,
+      scan,
+      upstreamOk: upstream.ok,
+    });
     return new Response(publicReply(text), {
       status: upstream.status,
       headers: {
@@ -353,15 +341,13 @@ export async function POST(request: NextRequest) {
   const out = new ReadableStream<Uint8Array>({
     async start(controller) {
       // ponytail: one status read every 2 s per streaming reply; a resend may release this hold, and then the reply stops (at most ~2 s more is free).
-      const released = mustMeter
-        ? setInterval(() => {
-            void sql<{ status: string }[]>`select status from gateway_jobs where id = ${requestId}`
-              .then(([job]) => {
-                if (job && job.status !== 'reserved') void reader.cancel();
-              })
-              .catch((e) => console.error('gateway: release check failed', e));
-          }, RELEASED_POLL_MS)
-        : undefined;
+      const released = setInterval(() => {
+        void sql<{ status: string }[]>`select status from gateway_jobs where id = ${requestId}`
+          .then(([job]) => {
+            if (job && job.status !== 'reserved') void reader.cancel();
+          })
+          .catch((e) => console.error('gateway: release check failed', e));
+      }, RELEASED_POLL_MS);
       try {
         for (;;) {
           const { done, value } = await reader.read();
@@ -371,7 +357,7 @@ export async function POST(request: NextRequest) {
             const lines = feedSseBytes(scan, carry, value, decoder);
             if (lines) controller.enqueue(encoder.encode(lines));
             if (waiting && scan.started) timer.done({ request_id: requestId, model, stream, started: true });
-            if (mustMeter && scan.id && !savedGenerationId) {
+            if (scan.id && !savedGenerationId) {
               savedGenerationId = true;
               // Only needed if the reply stops; a failed write must not cut the reply.
               await updateJob(sql, requestId, { generationId: scan.id }).catch((e) => console.error('gateway: generation id not saved', e));
@@ -380,14 +366,10 @@ export async function POST(request: NextRequest) {
         }
         const last = finishSse(scan, carry);
         if (last) controller.enqueue(encoder.encode(last));
-        if (mustMeter) {
-          await settleCompletedChat({ uid, requestId, model, scan, upstreamOk: true });
-        }
+        await settleCompletedChat({ uid, requestId, model, scan, upstreamOk: true });
       } catch (err) {
         console.error('gateway: stream read failed', err);
-        if (mustMeter) {
-          await settleCompletedChat({ uid, requestId, model, scan, upstreamOk: true });
-        }
+        await settleCompletedChat({ uid, requestId, model, scan, upstreamOk: true });
       } finally {
         clearInterval(released);
         if (!scan.started) timer.done({ request_id: requestId, model, stream, started: false });

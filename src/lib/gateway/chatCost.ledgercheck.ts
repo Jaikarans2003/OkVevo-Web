@@ -26,6 +26,9 @@ const stamp = Date.now().toString(16)
 const MODEL = `ledger/chat-${stamp}`
 // 1e-6 / 2e-6 USD per token: the hold (4,096 + 4,096 tokens) is 25 credits.
 const pricing = { prompt: '0.000001', completion: '0.000002' }
+// No token price, yet a bill: extras (a paid fallback model, a plugin), or a price per request.
+const ZERO = `ledger/zero-${stamp}:free`
+const zeroPricing = { prompt: '0', completion: '0', request: '0.1' }
 
 type Upstream = { chunks: string[]; fail?: boolean; until?: Promise<void>; json?: unknown }
 let upstream: Upstream = { chunks: [] }
@@ -36,7 +39,8 @@ auth.verifyIdToken = (async (token: string) => ({ uid: token })) as typeof auth.
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input)
   if (url.startsWith('https://openrouter.ai/api/v1/models')) {
-    return Response.json(url.endsWith('/models') ? { data: [{ id: MODEL, pricing }] } : { data: { pricing } })
+    if (!url.endsWith('/models')) return new Response('not found', { status: 404 })
+    return Response.json({ data: [{ id: MODEL, pricing }, { id: ZERO, pricing: zeroPricing }] })
   }
   if (url.startsWith('https://openrouter.ai/api/v1/generation?id=')) {
     const id = decodeURIComponent(url.split('id=')[1]!)
@@ -112,6 +116,17 @@ assert.deepEqual(await debits(a), [8], 'usage.cost 0.004 × 2 = 8 credits (token
 upstream = { chunks: reply(`gen-a2-${stamp}`, { prompt_tokens: 100, completion_tokens: 50 }) }
 await chat(a)
 assert.deepEqual((await debits(a)).sort(), [1, 8], 'no cost field: token math as before')
+
+// --- a model with no token price never runs unmetered: refused, nothing sent --
+const z = await user(10_000)
+for (const extra of [{ models: [MODEL] }, { plugins: [{ id: 'web' }] }, {}]) {
+  const before = sentBodies.length
+  const res = await chat(z, { model: ZERO, ...extra })
+  assert.equal(res.status, 404, `refused with ${JSON.stringify(extra)}`)
+  assert.equal(res.json!.error.code, 'model_not_found')
+  assert.equal(sentBodies.length, before, 'nothing sent')
+}
+assert.equal((await sql`select 1 from gateway_jobs where user_id = ${z}`).length, 0, 'no hold')
 
 // --- a stopped reply is charged from the generation record, once -------------
 const b = await user(10_000)

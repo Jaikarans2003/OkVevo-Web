@@ -204,7 +204,7 @@ export async function lookupMaxRatesAmongModels(
 /**
  * Rates used to reserve a chat hold.
  * Router aliases: never catalog 0/0 — max(allowed_models) or opus-5 ceiling.
- * Normal models: catalog rates as-is (including free 0/0).
+ * Normal models: catalog rates as-is (0/0 is refused by the chat route).
  */
 export async function resolveChatReserveRates(opts: {
   model: string;
