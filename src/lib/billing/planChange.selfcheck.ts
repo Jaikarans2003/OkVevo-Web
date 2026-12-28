@@ -80,6 +80,10 @@ assert.equal(
 assert.equal(subscriptionUpdatedRequestId('sub_abc', 'nope'), 'sub_updated_sub_abc_0');
 
 const root = path.join(import.meta.dirname, '../..');
+// The Billing page says the same as the Change plan window, for every way of paying.
+const billingPage = readFileSync(path.join(root, 'components/billing/AccountBillingActions.tsx'), 'utf8');
+assert.match(billingPage, /planChangeCopy\('now'\)/);
+assert.doesNotMatch(billingPage, /prorated/i);
 const updateRoute = readFileSync(
   path.join(root, 'app/api/razorpay/update-subscription/route.ts'),
   'utf8'
