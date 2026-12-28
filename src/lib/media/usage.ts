@@ -170,6 +170,7 @@ function outputSize(a: Args, m: Measure, files: FileFacts[]): [number, number] {
   if (s && typeof s === 'object') {
     const [w, h] = [num(s.width), num(s.height)]
     if (w && h) return [w, h]
+    throw new UsageError('A picture size needs a width and a height.', 'extra.image_size')
   }
   return (typeof s === 'string' && PRESET_SIZES[s]) || sizeOf(source)
 }

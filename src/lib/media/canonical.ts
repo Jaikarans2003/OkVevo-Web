@@ -115,6 +115,9 @@ function nearest(got: unknown, allowed: unknown[]): unknown {
   return ranked[0]
 }
 
+/** Sides every model with a free picture size takes as a square (the tightest vendor limits: 655,360 to 2048 × 2048 pixels, steps of 32). */
+const SQUARE_SIDE = { min: 832, max: 2048, step: 32 }
+
 const round16 = (n: number) => Math.max(16, Math.round(n / 16) * 16)
 
 /** A sound field is an on/off switch; `audio` can also be an audio file. */
@@ -239,6 +242,23 @@ export function mapCanonicalArgs(
     put('aspect_ratio', 'image_size', { width: round16(w), height: round16(h) })
   }
 
+  /** A free picture size needs both sides: the vendor would fill in the other one, at a price nobody saw. */
+  const wholeSize = (value: unknown) => {
+    const { sizeObject } = prop('image_size')
+    if (!sizeObject || !value || typeof value !== 'object' || Array.isArray(value)) return
+    const { width, height } = value as { width?: unknown; height?: unknown }
+    if (width != null && height != null) return
+    const { min, max, step } = SQUARE_SIDE
+    const side = Math.min(Math.max(Math.round((Number(width ?? height) || 1024) / step) * step, min), max, sizeObject.max)
+    problem({
+      field: 'extra.image_size',
+      reason: 'not_allowed',
+      got: value,
+      suggested: { width: side, height: side },
+      ask: `A picture size needs a width and a height. The nearest size that works is ${side} × ${side}.`,
+    })
+  }
+
   for (const key of Object.keys(args)) {
     if (CONTROL_KEYS.has(key)) continue
     if (!MEDIA_SETTING_KEYS.includes(key)) problem({ field: key, reason: 'not_supported', got: args[key] })
@@ -295,6 +315,7 @@ export function mapCanonicalArgs(
         else {
           body[field] = value
           owner.set(field, `extra.${field}`)
+          if (field === 'image_size') wholeSize(value)
         }
       }
     }

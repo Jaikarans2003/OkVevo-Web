@@ -196,6 +196,14 @@ assert.equal(body(mapCanonicalArgs({ prompt: 'p', aspect_ratio: 'uhd', resolutio
 assert.equal(problems(mapCanonicalArgs({ prompt: 'p', extra: { fps: 24 } }, veo31))[0]?.field, 'extra.fps')
 assert.equal(body(mapCanonicalArgs({ prompt: 'p', duration: veoLen[0]!.suggested }, veo31)).duration, '4s')
 
+// A picture size with one side is refused, never filled in; the suggestion sent back unchanged works.
+for (const [size, side] of [[{ width: 1000 }, 992], [{ height: 1920 }, 1920], [{ width: 9000, height: null }, 2048], [{ width: 100 }, 832], [{}, 1024]] as const) {
+  const [half] = problems(mapCanonicalArgs({ prompt: 'p', extra: { image_size: size } }, gptImage2))
+  assert.deepEqual([half?.field, half?.reason, half?.got, half?.suggested], ['extra.image_size', 'not_allowed', size, { width: side, height: side }], JSON.stringify(size))
+  assert.match(half!.ask!, new RegExp(`width and a height.*${side} × ${side}`))
+  assert.deepEqual(body(mapCanonicalArgs({ prompt: 'p', extra: { image_size: half!.suggested } }, gptImage2)).image_size, half!.suggested)
+}
+
 // Sound named `audio` / `generate_audio_switch` (16 fal models); an audio file field is not sound.
 assert.equal(body(mapCanonicalArgs({ prompt: 'p', generate_audio: false }, js({ properties: { prompt: {}, audio: { type: 'boolean' } } }))).audio, false)
 assert.equal(

@@ -99,6 +99,7 @@ const refused = (fn: () => unknown, field: string | undefined) => assert.throws(
   assert.equal(cost(mib, 1920, 1080), cost(mib, 1080, 1920), 'portrait costs the same as landscape')
   assert.equal(cost(mib, 1920, 1080), 159)
   assert.equal(cost(model([line('output_pixel', 0.04, { per: 1_048_576, roundUp: true })]), 1920, 1080), 160, 'whole megapixels only')
+  refused(() => priceOf(mib, { image_size: { width: 4096 } }, [picture(512, 512)], undefined, S), 'extra.image_size')
   assert.equal(run(mib, { image_size: 'square_hd' }, { made: [picture(512, 512)] }).charged, 20, 'charged by the picture that arrived')
 
   const above = model([line('output_image', 0.03, { when: { size: 'up to 2k' } }), line('output_image', 0.09, { when: { size: 'above 2k' } })], {
