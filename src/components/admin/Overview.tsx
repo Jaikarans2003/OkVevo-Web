@@ -2,20 +2,19 @@
 
 import { useQuery } from '@tanstack/react-query'
 
-import { ErrorNote } from '@/components/portal/dashboard/org/dashboard-parts'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { Overview as Data } from '@/lib/admin/overview'
 
 import { adminJson } from './client'
 import { int } from './format'
-import { Box, DayChart, Figures } from './parts'
+import { Box, DayChart, Figures, LoadError } from './parts'
 
 const dollars = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 const people = (n: number, one: string, many: string) => (n ? [`${int(n)} ${n === 1 ? one : many}`] : [])
 
 export default function Overview() {
   const q = useQuery({ queryKey: ['admin', 'overview'], queryFn: () => adminJson<Data>('overview') })
-  if (q.isError) return <ErrorNote error={q.error} />
+  if (q.isError) return <LoadError q={q} />
   if (!q.data) return <div className="grid gap-4 lg:grid-cols-2">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-32" />)}</div>
   const { counts, plans, jobs, credits, margin, models } = q.data
   const most = models[0]?.credits ?? 1

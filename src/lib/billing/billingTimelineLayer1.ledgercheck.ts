@@ -35,6 +35,8 @@ const {
   installFirebaseAuthMock,
   resetRazorpayCalls,
   razorpayCalls,
+  setRazorpayResponder,
+  resetRazorpayResponder,
   setClock,
   restoreClock,
   postWebhook,
@@ -797,6 +799,102 @@ scenario('out-of-order: charged before activated converges to the same final sta
 
   const grants = await grantRows(id)
   assert.equal(grants.length, 1, 'the stale charged event must not have granted anything')
+})
+
+// ---------------------------------------------------------------------------
+// 14. Razorpay says "Too many requests" (429)
+// ---------------------------------------------------------------------------
+const BUSY = 'The payment service is busy. Please try again in a minute.'
+/** Razorpay refuses the first `times` calls. The waits in between are noted and skipped. */
+async function refusing(times: number, statusCode: number, work: () => Promise<void>): Promise<number[]> {
+  const waits: number[] = []
+  const realTimeout = globalThis.setTimeout
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+    const wait = [1000, 2000, 4000].includes(ms ?? 0)
+    if (wait) waits.push(ms!)
+    return realTimeout(fn, wait ? 0 : ms, ...(rest as []))
+  }) as typeof setTimeout
+  resetRazorpayCalls()
+  setRazorpayResponder((call) => {
+    if (razorpayCalls.length <= times) throw { statusCode, error: { code: 'BAD_REQUEST_ERROR', description: 'Too many requests' } }
+    return { id: `rzp_after_wait_${call.url}`, short_url: 'https://rzp.io/mock', status: 'active' }
+  })
+  try {
+    await work()
+  } finally {
+    globalThis.setTimeout = realTimeout
+    resetRazorpayResponder()
+  }
+  return waits
+}
+
+const PAYMENT_ROUTES = {
+  'create-subscription': [async () => (await import('@/app/api/razorpay/create-subscription/route')).POST, { planType: 'starter', currency: 'INR' }],
+  'upgrade-upi': [async () => (await import('@/app/api/razorpay/upgrade-upi/route')).POST, { newPlanType: 'pro', newBillingPeriod: 'monthly' }],
+  'cancel-subscription': [async () => (await import('@/app/api/razorpay/cancel-subscription/route')).POST, {}],
+  'create-payment-link': [async () => (await import('@/app/api/razorpay/create-payment-link/route')).POST, { amountUsd: 10 }],
+} as const
+for (const [route, [load, body]] of Object.entries(PAYMENT_ROUTES)) {
+  scenario(`too many requests, ${route}: asks again after 1, 2 and 4 seconds, then says the service is busy`, async () => {
+    const person = async () => {
+      const id = uid('busy')
+      if (route === 'create-subscription') await ensureUserAndBilling(sql, id)
+      else
+        await seedBilling(id, {
+          plan: 'starter', planStatus: 'active', billingCycle: 'monthly', currency: 'INR', razorpaySubscriptionId: `sub_${id}`, paymentMethod: 'card',
+          creditsIncluded: CREDITS.starter, currentPeriodEnd: new Date(Date.now() + MONTH * 1000),
+        })
+      return id
+    }
+    const handler = await load()
+
+    const lucky = await person()
+    let waits = await refusing(2, 429, async () => {
+      const { status, json } = await callBillingRoute(handler, lucky, body)
+      assert.equal(status, 200, JSON.stringify(json))
+    })
+    assert.deepEqual([waits, razorpayCalls.length], [[1000, 2000], 3], 'the third try goes through')
+
+    const unlucky = await person()
+    waits = await refusing(99, 429, async () => {
+      const { status, json } = await callBillingRoute(handler, unlucky, body)
+      assert.ok(status >= 400)
+      assert.equal(json.error, BUSY)
+    })
+    assert.deepEqual([waits, razorpayCalls.length], [[1000, 2000, 4000], 4], 'three more tries, then it stops')
+    assert.equal((await getBillingByUserId(sql, unlucky))?.cancelAtPeriodEnd ?? false, false, 'nothing was cancelled')
+
+    waits = await refusing(99, 500, async () => {
+      const { status, json } = await callBillingRoute(handler, unlucky, body)
+      assert.ok(status >= 400)
+      assert.notEqual(json.error, BUSY)
+    })
+    assert.deepEqual([waits, razorpayCalls.length], [[], 1], 'any other error is never asked again')
+  })
+}
+
+scenario('too many requests while an old plan is cancelled: one round of tries, for the end of the cycle only', async () => {
+  const { cancelReplacedPlan } = await import('@/lib/billing/replacedPlan')
+  const { cancelSubscriptionAtPeriodEndAfterCommit } = await import('@/lib/billing/cancelSubscriptionAtPeriodEnd')
+  const id = uid('busy-old')
+  await ensureUserAndBilling(sql, id)
+  const billingAccountId = (await getBillingByUserId(sql, id))!.id
+  let waits = await refusing(99, 429, async () => {
+    assert.equal(await cancelReplacedPlan({ oldSubId: `sub_${id}`, newSubId: `sub_${id}_new`, billingAccountId, willCancelAt: new Date(), moved: true }), 'failed')
+  })
+  assert.deepEqual([waits.length, razorpayCalls.length], [3, 4])
+  assert.ok(razorpayCalls.every((c) => (c.data as { cancel_at_cycle_end?: unknown }).cancel_at_cycle_end === 1), 'never ended at once')
+  waits = await refusing(99, 429, async () => {
+    const r = await cancelSubscriptionAtPeriodEndAfterCommit({ billingAccountId, razorpaySubscriptionId: `sub_${id}_2`, reason: 'busy-check' })
+    assert.equal(r.alerted, true)
+  })
+  assert.deepEqual([waits.length, razorpayCalls.length], [3, 4])
+})
+
+scenario('every Razorpay call of the website goes through the one shared client', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const files = execFileSync('grep', ['-rlE', 'new Razorpay\\(', 'src', 'scripts', '--include=*.ts'], { encoding: 'utf8' }).trim().split('\n')
+  assert.deepEqual(files.filter((f) => !/check\.ts$|layer1Harness\.ts$/.test(f)), ['src/lib/billing/razorpayClient.ts'])
 })
 
 // ---------------------------------------------------------------------------

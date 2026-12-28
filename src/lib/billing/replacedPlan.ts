@@ -2,9 +2,7 @@
  * The plan a customer left must not be charged again: Razorpay is told to end it once the new plan is
  * confirmed. When that fails there is an alert, and the daily credit timer tries again.
  */
-import Razorpay from 'razorpay'
-
-import { RAZORPAY_CONFIG } from '@/config/razorpay'
+import { isRazorpayBusy, razorpayClient } from '@/lib/billing/razorpayClient'
 import { razorpayErrorDescription } from '@/lib/billing/userSoT'
 import { sql } from '@/lib/db/client'
 import { getRazorpaySubscription, upsertRazorpaySubscription } from '@/lib/db/wallet'
@@ -24,10 +22,11 @@ export async function cancelReplacedPlan(o: {
   const old = await getRazorpaySubscription(sql, o.oldSubId)
   if (old?.cancelAtCycleEnd || ENDED.includes(String(old?.status))) return 'already'
   try {
-    const { subscriptions } = new Razorpay({ key_id: RAZORPAY_CONFIG.keyId, key_secret: RAZORPAY_CONFIG.keySecret })
+    const { subscriptions } = razorpayClient()
     try {
       await subscriptions.cancel(o.oldSubId, 1)
     } catch (err) {
+      if (isRazorpayBusy(err)) throw err
       // Razorpay refuses "at the end of the cycle" when no cycle runs (failed renewal) and in the last cycle (yearly).
       // Once the wallet runs on the new plan, ending the old one now takes nothing away.
       if (o.moved) await subscriptions.cancel(o.oldSubId, false)

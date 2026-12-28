@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Razorpay from 'razorpay';
+import { isRazorpayBusy, razorpayClient } from '@/lib/billing/razorpayClient';
 import { sql } from '@/lib/db/client';
 import { withTx } from '@/lib/db/tx';
 import { updateBillingById } from '@/lib/db/wallet';
 import { writeAuditLog } from '@/lib/orgs/auditLog';
-import { RAZORPAY_CONFIG } from '@/config/razorpay';
 import { uidFromIdToken } from '@/lib/gateway/auth';
 import { isCancellablePlanStatus, loadBillingSoTByAccountId } from '@/lib/billing/userSoT';
 import {
@@ -71,10 +70,7 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        const razorpay = new Razorpay({
-            key_id: RAZORPAY_CONFIG.keyId,
-            key_secret: RAZORPAY_CONFIG.keySecret,
-        });
+        const razorpay = razorpayClient();
 
         const cancelledSubscription = await razorpay.subscriptions.cancel(
             subscriptionId,
@@ -111,10 +107,10 @@ export async function POST(request: NextRequest) {
     } catch (error: any) {
         console.error('Error cancelling subscription:', error);
 
-        if (error.statusCode === 400) {
+        if (error.statusCode === 400 || isRazorpayBusy(error)) {
             return NextResponse.json(
                 { error: error.error?.description || 'Invalid request to Razorpay' },
-                { status: 400 }
+                { status: error.statusCode }
             );
         }
 

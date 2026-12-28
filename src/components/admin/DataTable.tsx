@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 
 import { adminJson, downloadCsv } from './client'
 import { Cell, int, isNumber, words } from './format'
+import { LoadError } from './parts'
 
 export type Row = Record<string, unknown> & { id: string }
 const PAGE = 50
@@ -84,7 +85,7 @@ export function DataTable({ name, fixed = {}, hide = [], onRow, expand, action, 
           </Button>
         </div>
       )}
-      {list.isError ? <ErrorNote error={list.error} /> : null}
+      {list.isError ? <LoadError q={list} /> : null}
       {csv instanceof Error ? <ErrorNote error={csv} /> : null}
 
       <div className={cn('overflow-auto rounded-lg border bg-card', small ? 'max-h-[45vh]' : 'max-h-[calc(100dvh-220px)]')} tabIndex={0} role="region" aria-label={`Table: ${words(name)}`}>
