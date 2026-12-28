@@ -24,7 +24,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --origin)
       ORIGIN="${2:?--origin needs a value}"
-      ORIGIN="${ORIGIN%/}"
       shift 2
       ;;
     --location)
@@ -55,12 +54,15 @@ if [[ "$PROJECT" != okvevo-testing ]] && (( ! INFRA_ONLY )); then
   echo "Refused: a full run deploys the staging website. For $PROJECT add --infra-only; its website is deployed by GitHub Actions." >&2
   exit 1
 fi
-# The timers carry the project's own secret: they must call the project's own website.
-if [[ "$PROJECT" == text2video-16cbf && "$ORIGIN" != https://www.okvevo.com ]] ||
-   [[ "$PROJECT" != text2video-16cbf && "$ORIGIN" == https://www.okvevo.com ]]; then
-  echo "Refused: $ORIGIN is not the website of $PROJECT. Set --origin." >&2
-  exit 1
-fi
+# The timers carry the project's own secret: they must call the project's own website, spelled exactly like this.
+case "$PROJECT $ORIGIN" in
+  "okvevo-testing https://okvevo-web--okvevo-testing.us-central1.hosted.app") ;;
+  "text2video-16cbf https://www.okvevo.com") ;;
+  *)
+    echo "Refused: '$ORIGIN' is not the exact address of the website of '$PROJECT'. Set --project and --origin as in --help." >&2
+    exit 1
+    ;;
+esac
 
 if (( ! INFRA_ONLY )); then
   if [[ ! -f "$SECRETS" ]]; then

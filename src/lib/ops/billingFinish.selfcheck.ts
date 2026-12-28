@@ -52,6 +52,22 @@ refused('production without --infra-only', '--project', PROD, '--origin', LIVE);
 refused('production timers aimed at the default address (staging)', '--project', PROD, '--infra-only');
 refused('production timers aimed at staging', '--project', PROD, '--origin', TESTING, '--infra-only');
 refused('staging timers aimed at the live website', '--project', 'okvevo-testing', '--origin', LIVE, '--infra-only');
+// Only the exact address of each project: every other spelling of the live website still reaches the live website.
+for (const other of [
+  'https://okvevo.com',
+  'https://WWW.okvevo.com',
+  'https://www.okvevo.com:443',
+  'https://www.okvevo.com/',
+  'http://www.okvevo.com',
+  'https://okvevo-web--text2video-16cbf.us-central1.hosted.app',
+  'https://example.com',
+]) {
+  refused(`staging timers aimed at ${other}`, '--project', 'okvevo-testing', '--origin', other, '--infra-only');
+  refused(`production timers aimed at ${other}`, '--project', PROD, '--origin', other, '--infra-only');
+}
+refused('staging, full run, aimed at the live website', '--origin', 'https://okvevo.com');
+refused('a project we do not know', '--project', 'okvevo-other', '--infra-only');
+refused('a project we do not know, live website', '--project', 'okvevo-other', '--origin', LIVE, '--infra-only');
 
 const prod = run('--project', PROD, '--origin', LIVE, '--infra-only');
 assert.equal(prod.status, 0, prod.text);
