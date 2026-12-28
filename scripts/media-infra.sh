@@ -93,6 +93,16 @@ gcloud config set project "$PROJECT" >/dev/null
 TOKEN="$(gcloud auth print-access-token)"
 [[ -n "$TOKEN" ]] || { echo "gcloud auth print-access-token empty — sign in" >&2; exit 1; }
 
+# True when it is there, false when Google says it is not. Any other answer stops.
+exists() {
+  local err
+  err="$("$@" 2>&1 >/dev/null)" && return 0
+  grep -qE 'NOT_FOUND|Cannot find' <<<"$err" && return 1
+  echo "STOP: could not be read, so it is not known whether it is there: $*" >&2
+  tail -1 <<<"$err" >&2
+  exit 1
+}
+
 # Reads through gsutil or stops: deletion rules must never be written on a guess.
 read_gsutil() {
   local out err st=0
@@ -235,60 +245,47 @@ print(json.dumps({"rule": rules}, indent=2))
 }
 
 # --- storage rules: repo vs deployed ---
+# Prints the live rules, nothing when this storage has none, and fails when Google does not answer.
 fetch_deployed_storage_rules() {
   # Firebase names the Storage release `firebase.storage/<bucket>`, not
   # `cloud.storage`. Fall back to cloud.storage for older projects.
   local list ruleset
-  list="$(curl -sS -H "Authorization: Bearer ${TOKEN}" \
+  list="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" \
     -H "x-goog-user-project: ${PROJECT}" \
-    "https://firebaserules.googleapis.com/v1/projects/${PROJECT}/releases")"
-  ruleset="$(PROJECT="$PROJECT" BUCKET="$BUCKET" python3 -c '
-import json, os, sys
-data = json.loads(sys.stdin.read() or "{}")
-bucket = os.environ.get("BUCKET") or ""
-releases = data.get("releases") or []
-want = [
-    f"projects/{os.environ.get("PROJECT","")}/releases/firebase.storage/{bucket}",
-    f"projects/{os.environ.get("PROJECT","")}/releases/cloud.storage",
-]
-by_name = {r.get("name"): r for r in releases}
-for name in want:
-    if name in by_name:
-        print(by_name[name].get("rulesetName") or "")
-        raise SystemExit
-for r in releases:
-    n = r.get("name") or ""
-    if "firebase.storage" in n or n.endswith("/cloud.storage"):
-        print(r.get("rulesetName") or "")
-        raise SystemExit
-' <<<"$list")"
+    "https://firebaserules.googleapis.com/v1/projects/${PROJECT}/releases")" || return 1
+  ruleset="$(python3 -c '
+import json, sys
+project, bucket = sys.argv[1:]
+by_name = {r["name"]: r["rulesetName"] for r in json.load(sys.stdin).get("releases") or []}
+base = "projects/" + project + "/releases/"
+print(by_name.get(base + "firebase.storage/" + bucket) or by_name.get(base + "cloud.storage") or "")
+' "$PROJECT" "$BUCKET" <<<"$list")" || return 1
   if [[ -z "$ruleset" ]]; then
-    echo ""
     return 0
   fi
   echo "storage release ruleset=$ruleset" >&2
-  curl -sS -H "Authorization: Bearer ${TOKEN}" \
+  curl -fsS -H "Authorization: Bearer ${TOKEN}" \
     -H "x-goog-user-project: ${PROJECT}" \
     "https://firebaserules.googleapis.com/v1/${ruleset}" \
-    | python3 -c 'import json,sys
-d=json.load(sys.stdin)
-files=(d.get("source") or {}).get("files") or []
-print(files[0]["content"] if files else "")'
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["source"]["files"][0]["content"])'
 }
 
-rules_paths() {
-  python3 - <<'PY'
+# Match paths of the live rules that the repo does not have.
+extra_rules_paths() {
+  python3 -c '
 import re, sys
-text = sys.stdin.read()
-for m in re.finditer(r"match\s+/([^{\n]+)", text):
-    print(m.group(1).strip())
-PY
+paths = lambda text: set(re.findall(r"match\s+((?:/(?:\{[^}\s]*\}|[^\s{/])+)+)", text))
+print("\n".join(sorted(paths(sys.argv[2]) - paths(sys.argv[1]))))
+' "$1" "$2"
 }
 
 storage_rules_step() {
   local repo deployed
   repo="$(cat "$ROOT/storage.rules")"
-  deployed="$(fetch_deployed_storage_rules || true)"
+  if ! deployed="$(fetch_deployed_storage_rules)"; then
+    echo "STOP: the live Storage rules of gs://${BUCKET} could not be read, so they are not overwritten" >&2
+    exit 1
+  fi
   if [[ -z "$deployed" ]]; then
     log "deployed storage rules: NONE (no cloud.storage release)"
   fi
@@ -300,7 +297,7 @@ storage_rules_step() {
   diff -u <(printf '%s\n' "$deployed") <(printf '%s\n' "$repo") || true
   echo "----- end diff -----"
   local extra
-  extra="$(comm -13 <(printf '%s\n' "$repo" | rules_paths | sort -u) <(printf '%s\n' "$deployed" | rules_paths | sort -u) || true)"
+  extra="$(extra_rules_paths "$repo" "$deployed")" || exit 1
   if [[ -n "$extra" ]]; then
     echo "STOP: deployed Storage rules have match paths not in the repo:" >&2
     echo "$extra" >&2
@@ -346,7 +343,7 @@ for ch in data.get("notificationChannels") or []:
     if ch.get("type") == "email" and labels.get("email_address") == email:
         print(ch.get("name", ""))
         break
-' "$MONITORING_EMAIL")"
+' "$MONITORING_EMAIL")" || { echo "STOP: the alert email addresses could not be read, so none is added" >&2; return 1; }
   if [[ -n "$existing" ]]; then
     printf '%s' "$existing"
     return 0
@@ -424,7 +421,7 @@ ensure_policy() {
   local file existing
   file="$(mktemp)"
   write_policy "$file" "$title" "$channel" "$kind"
-  existing="$(policy_name "$title" || true)"
+  existing="$(policy_name "$title")" || { echo "STOP: the alerts could not be read, so none is added: $title" >&2; exit 1; }
   if [[ -n "$existing" ]]; then
     gcloud monitoring policies update "$existing" --project="$PROJECT" --policy-from-file="$file"
   else
@@ -564,7 +561,7 @@ print("\n".join(sorted(accessors)))
   local uri
   uri="https://${LOCATION}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${PROJECT}/jobs/${CAPTURE_JOB}:run"
   local legacy=0
-  if gcloud scheduler jobs describe "$CAPTURE_LEGACY_SCHEDULER" --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
+  if exists gcloud scheduler jobs describe "$CAPTURE_LEGACY_SCHEDULER" --project="$PROJECT" --location="$LOCATION"; then
     legacy=1
     run gcloud scheduler jobs pause "$CAPTURE_LEGACY_SCHEDULER" --project="$PROJECT" --location="$LOCATION" --quiet
   fi
@@ -607,10 +604,10 @@ if [[ "$MODE" == "rollback" ]]; then
   log "rollback does not revert storage.rules (deny-all on drama-inputs/ is safer to keep)"
   log "rollback does not delete okvevo-media-cost-drift (owned by ops-billing-finish.sh)"
   log "rollback does not delete FAL_BILLING_KEY"
-  if gcloud scheduler jobs describe "$CAPTURE_SCHEDULER" --project="$PROJECT" --location="$LOCATION" >/dev/null 2>&1; then
+  if exists gcloud scheduler jobs describe "$CAPTURE_SCHEDULER" --project="$PROJECT" --location="$LOCATION"; then
     run gcloud scheduler jobs delete "$CAPTURE_SCHEDULER" --project="$PROJECT" --location="$LOCATION" --quiet
   fi
-  if gcloud run jobs describe "$CAPTURE_JOB" --project="$PROJECT" --region="$LOCATION" >/dev/null 2>&1; then
+  if exists gcloud run jobs describe "$CAPTURE_JOB" --project="$PROJECT" --region="$LOCATION"; then
     run gcloud run jobs delete "$CAPTURE_JOB" --project="$PROJECT" --region="$LOCATION" --quiet
   fi
   log "done rollback"
