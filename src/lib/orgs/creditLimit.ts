@@ -13,17 +13,12 @@ export async function computeCreditLimit(
   billingAccountId: string,
   now: Date = new Date()
 ): Promise<number> {
-  const modeRows = await db`
-    select access_mode from billing_accounts where id = ${billingAccountId}
-  `
-  if (modeRows[0]?.access_mode !== 'prepaid') return 0
-
   const since = monthStartUtc(now)
   // 2b-a: 1.5% floor is on sponsored inflows only (top_up never goes negative).
   const rows = await db`
     select coalesce(sum(amount), 0)::int as s
     from credit_transactions
-    where billing_account_id = ${billingAccountId}
+    where billing_account_id = (select id from billing_accounts where id = ${billingAccountId} and access_mode = 'prepaid')
       and type in ('transfer_in', 'debt_recovery')
       and bucket = 'sponsored'
       and created_at >= ${since}
