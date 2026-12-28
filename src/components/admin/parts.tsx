@@ -34,6 +34,16 @@ export function Box({ title, right, children }: { title: string; right?: ReactNo
   )
 }
 
+/** What a page shows when it could not be loaded. */
+export function LoadError({ q }: { q: { error: unknown; refetch: () => unknown } }) {
+  return (
+    <div className="grid justify-items-start gap-3">
+      <ErrorNote error={q.error} />
+      <Button variant="outline" size="sm" onClick={() => void q.refetch()}>Try again</Button>
+    </div>
+  )
+}
+
 export function Figures({ title, items }: { title: string; items: { label: string; value: ReactNode; note?: string }[] }) {
   return (
     <Box title={title}>
@@ -66,7 +76,7 @@ export function DayChart({ who = {} }: { who?: Record<string, string> }) {
         </Select>
       }
     >
-      {usage.isError ? <ErrorNote error={usage.error} /> : !data ? <Skeleton className="h-[220px]" /> : (
+      {usage.isError ? <LoadError q={usage} /> : !data ? <Skeleton className="h-[220px]" /> : (
         <>
           <ChartContainer config={{ credits: { label: 'Credits', color: 'hsl(var(--chart-1))' } }} className="aspect-auto h-[220px] w-full">
             <LineChart data={data} margin={{ left: 0, right: 12, top: 8 }} accessibilityLayer>

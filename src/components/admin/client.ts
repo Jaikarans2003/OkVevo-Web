@@ -19,19 +19,36 @@ async function signInToken(): Promise<string | undefined> {
   return auth.currentUser?.getIdToken()
 }
 
-export async function adminFetch(path: string, body?: unknown): Promise<Response> {
+async function send(path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const token = await signInToken()
   const res = await fetch(`/api/admin/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal,
   })
   if (res.ok) return res
   const said = (await res.json().catch(() => null)) as { error?: string } | null
   if (said?.error) throw new Error(said.error)
   throw new Error(res.status === 404 && !(token && body === undefined) ? 'Sign in with an admin account to do this.' : `This did not work (${res.status}). Try again.`)
 }
-export const adminJson = async <T,>(path: string, body?: unknown): Promise<T> => (await adminFetch(path, body)).json() as Promise<T>
+export const adminFetch = (path: string, body?: unknown) => send(path, body)
+
+export class TooSlow extends Error {}
+/** A page that is not there by then shows an error, not grey boxes for ever. */
+export const limits = { loadMs: 20_000 }
+
+/** Reading (no body) has the time limit; a change or a check that was asked for may take longer. */
+export async function adminJson<T>(path: string, body?: unknown): Promise<T> {
+  if (body !== undefined) return (await send(path, body)).json() as Promise<T>
+  const stop = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, no) => {
+    timer = setTimeout(() => { no(new TooSlow('This took too long.')); stop.abort() }, limits.loadMs)
+  })
+  const load = send(path, undefined, stop.signal).then((r) => r.json() as Promise<T>)
+  return Promise.race([load, late]).finally(() => clearTimeout(timer))
+}
 
 export async function downloadCsv(name: string, q: URLSearchParams): Promise<void> {
   const all = new URLSearchParams(q)

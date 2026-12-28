@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 
 import { adminJson } from './client'
 import { CopyText, day, ExampleText, lineName, num, RED, settingsText, State, time, usd, words } from './format'
-import { Confirm } from './parts'
+import { Confirm, LoadError } from './parts'
 import { EditPrice, TestPrice, type Edit } from './PriceDialogs'
 
 const dearer = (l: AdminLine) => !!l.now && l.now.usd > l.usd
@@ -166,7 +166,7 @@ export default function Models() {
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [edit, setEdit] = useState<Edit | null>(null)
   const [test, setTest] = useState<{ name: string; model: AdminVendorModel } | null>(null)
-  if (list.isError) return <ErrorNote error={list.error} />
+  if (list.isError) return <LoadError q={list} />
   const all = list.data?.products
   const shown = all?.filter((p) => (type === 'all' || p.type === type) && SHOW[state]!(p) && (!search || [p.name, p.id, ...p.models.flatMap((m) => [m.path, m.vendor])].join(' ').toLowerCase().includes(search)))
   const toggle = (id: string) => setOpen((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n })

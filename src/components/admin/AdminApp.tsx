@@ -10,7 +10,7 @@ import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger,
 } from '@/components/ui/sidebar'
 
-import { adminJson, useSignedIn } from './client'
+import { adminJson, TooSlow, useSignedIn } from './client'
 import { DataTable, type Row } from './DataTable'
 import Models from './Models'
 import Overview from './Overview'
@@ -130,6 +130,6 @@ function Shell() {
 }
 
 export default function AdminApp() {
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } }))
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: (n, e) => n < 1 && !(e instanceof TooSlow) } } }))
   return <QueryClientProvider client={client}><Shell /></QueryClientProvider>
 }
