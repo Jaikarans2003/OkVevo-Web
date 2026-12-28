@@ -93,20 +93,47 @@ gcloud config set project "$PROJECT" >/dev/null
 TOKEN="$(gcloud auth print-access-token)"
 [[ -n "$TOKEN" ]] || { echo "gcloud auth print-access-token empty — sign in" >&2; exit 1; }
 
-discover_bucket() {
-  local b
-  for b in "${PROJECT}.firebasestorage.app" "${PROJECT}.appspot.com"; do
-    if gsutil ls -b "gs://${b}" >/dev/null 2>&1; then
-      echo "$b"
-      return 0
-    fi
-  done
-  b="$(gcloud storage buckets list --project="$PROJECT" --format='value(name)' 2>/dev/null | head -1 || true)"
-  [[ -n "$b" ]] && echo "$b"
+# Reads through gsutil or stops: deletion rules must never be written on a guess.
+read_gsutil() {
+  local out err st=0
+  err="$(mktemp)"
+  out="$(gsutil "$@" 2>"$err")" || st=1
+  if (( st )) && ! grep -q BucketNotFoundException "$err"; then
+    st=2
+    echo "STOP: gsutil $* could not be read, so nothing is written to any storage. gsutil has its own sign-in: run 'gsutil ls' in a terminal, answer its question, then run this script again." >&2
+    tail -1 "$err" >&2
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+  return "$st"
 }
 
-BUCKET="$(discover_bucket || true)"
-log "mode=$MODE project=$PROJECT location=$LOCATION bucket=${BUCKET:-NONE} origin=${ORIGIN:-unset}"
+discover_bucket() {
+  local b st
+  for b in "${PROJECT}.firebasestorage.app" "${PROJECT}.appspot.com"; do
+    st=0
+    read_gsutil ls -b "gs://${b}" >/dev/null || st=$?
+    (( st == 0 )) && { echo "$b"; return 0; }
+    (( st == 1 )) || return 1
+  done
+  echo "STOP: no media storage found: neither ${PROJECT}.firebasestorage.app nor ${PROJECT}.appspot.com exists in $PROJECT" >&2
+  return 1
+}
+
+# The deletion rules of today as JSON.
+current_rules() {
+  local out
+  out="$(read_gsutil lifecycle get "gs://${BUCKET}")" || return 1
+  [[ "$out" == *"has no lifecycle configuration"* ]] && out='{}'
+  if ! python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin), dict)' <<<"$out" 2>/dev/null; then
+    echo "STOP: the deletion rules of gs://${BUCKET} were not understood, so nothing is written: $out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
+BUCKET="$(discover_bucket)" || exit 1
+log "mode=$MODE project=$PROJECT location=$LOCATION bucket=$BUCKET origin=${ORIGIN:-unset}"
 
 APIS=(
   secretmanager.googleapis.com
@@ -158,9 +185,8 @@ print(json.dumps({
 }
 
 lifecycle_merge() {
-  [[ -n "$BUCKET" ]] || { echo "STOP: no Storage bucket found" >&2; exit 1; }
   local current merged
-  current="$(gsutil lifecycle get "gs://${BUCKET}" 2>/dev/null || echo '{}')"
+  current="$(current_rules)" || exit 1
   merged="$(printf '%s' "$current" | lifecycle_plan)"
   python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print("lifecycle BEFORE:", json.dumps(d["before"], indent=2)); print("lifecycle AFTER:", json.dumps(d["after"], indent=2)); print("lifecycle changed:", d["changed"])' <<<"$merged"
   if [[ "$MODE" == "dry-run" ]]; then
@@ -182,9 +208,8 @@ lifecycle_merge() {
 }
 
 lifecycle_rollback() {
-  [[ -n "$BUCKET" ]] || return 0
   local current tmp
-  current="$(gsutil lifecycle get "gs://${BUCKET}" 2>/dev/null || echo '{}')"
+  current="$(current_rules)" || exit 1
   tmp="$(mktemp)"
   python3 -c '
 import json, sys
