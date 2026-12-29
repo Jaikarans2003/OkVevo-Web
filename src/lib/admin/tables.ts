@@ -31,6 +31,8 @@ type Table = {
 }
 
 const col = (key: string, label: string, type: ColType = 'text', more: Partial<Col> = {}): Col => ({ key, label, type, ...more })
+/** The state of a wallet's plan (`b`: its alias in the query). A plan whose paid time is over is not active, whatever its row still says. */
+const planState = (b: string) => sql`case when ${sql(b)}.plan_status = 'active' and ${sql(b)}.current_period_end <= now() then 'ended' else ${sql(b)}.plan_status end`
 const used = (hint?: string) => [
   col('used_24h', 'Used 24 h', 'number', { hint }),
   col('used_7d', 'Used 7 d', 'number', { hint }),
@@ -119,7 +121,7 @@ const users = () => sql`
          case when mem.super then 'Parent company' when mem.orgs is not null then 'Company' else 'Individual' end as account_type,
          mem.orgs as companies,
          coalesce(b.plan_name, b.plan, mem.plan) as plan,
-         coalesce(b.plan_status, mem.plan_status) as plan_status,
+         coalesce(${planState('b')}, mem.plan_status) as plan_status,
          coalesce(b.billing_cycle, mem.billing_cycle) as billing_cycle,
          coalesce(b.current_period_end, mem.current_period_end) as renews_on,
          case when b.id is null then 'Company' else 'Own' end as wallet,
@@ -131,7 +133,7 @@ const users = () => sql`
     left join public.billing_accounts b on b.owner_user_id = u.id
     left join lateral (
       select string_agg(o.name || ' (' || m.role || ')', ', ' order by o.name) as orgs, bool_or(o.kind = 'super_org') as super,
-             (array_agg(coalesce(w.plan_name, w.plan) order by o.created_at))[1] as plan, (array_agg(w.plan_status order by o.created_at))[1] as plan_status,
+             (array_agg(coalesce(w.plan_name, w.plan) order by o.created_at))[1] as plan, (array_agg(${planState('w')} order by o.created_at))[1] as plan_status,
              (array_agg(w.billing_cycle order by o.created_at))[1] as billing_cycle, (array_agg(w.current_period_end order by o.created_at))[1] as current_period_end
         from public.memberships m join public.organizations o on o.id = m.org_id
         left join public.billing_accounts w on w.owner_org_id = o.id
@@ -146,7 +148,7 @@ const organisations = () => sql`
   with own as (
     select t.billing_account_id, ${usedPeriods()} from public.credit_transactions t where ${inYear()} group by 1
   ), org as (
-    select o.id, o.public_id, o.name, o.kind, o.parent_id, o.created_at, b.id as wallet_id, coalesce(b.plan_name, b.plan) as plan, b.plan_status,
+    select o.id, o.public_id, o.name, o.kind, o.parent_id, o.created_at, b.id as wallet_id, coalesce(b.plan_name, b.plan) as plan, ${planState('b')} as plan_status,
            b.allocation_balance, b.top_up_balance, b.sponsored_balance, own.used_24h, own.used_7d, own.used_30d, own.used_1y
       from public.organizations o
       left join public.billing_accounts b on b.owner_org_id = o.id
@@ -197,8 +199,8 @@ const payments = () => sql`
 
 const subscriptions = () => sql`
   select s.id, s.created_at, b.owner_user_id as user_id, coalesce(nullif(u.email, ''), nullif(u.display_name, ''), o.name) as account, o.id::text as org_id,
-         s.plan_type as plan, s.status, b.billing_cycle, s.charge_count::float8 as charges, s.last_payment_at, b.current_period_end as renews_on,
-         coalesce(s.cancel_at_cycle_end, false)::text as ends, (s.last_payment_failure ->> 'failedAt')::timestamptz as failed_at,
+         s.plan_type as plan, case when b.razorpay_subscription_id = s.id and s.status = 'active' then ${planState('b')} else s.status end as status, b.billing_cycle, s.charge_count::float8 as charges, s.last_payment_at, b.current_period_end as renews_on,
+         (coalesce(s.cancel_at_cycle_end, false) or (b.razorpay_subscription_id = s.id and b.cancel_at_period_end))::text as ends, (s.last_payment_failure ->> 'failedAt')::timestamptz as failed_at,
          case when s.last_payment_failure is not null then coalesce(s.last_payment_failure ->> 'errorDescription',
            (select p.failure_reason from public.payments p where p.subscription_id = s.id and p.status = 'failed' order by p.paid_at desc limit 1)) end as failure
     from public.razorpay_subscriptions s
@@ -258,7 +260,7 @@ async function signIns(rows: Row[]): Promise<void> {
   }
 }
 
-const PLAN_STATUS = ['active', 'cancelled', 'halted', 'paused', 'pending', 'completed']
+const PLAN_STATUS = ['active', 'ended', 'cancelled', 'halted', 'paused', 'pending', 'completed']
 
 export const TABLES: Record<string, Table> = {
   users: {

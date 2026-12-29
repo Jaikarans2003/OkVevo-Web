@@ -1,6 +1,6 @@
 /**
  * Every Razorpay payment once, whichever event or list names it: `payments` for /admin.
- * Money and credits are never decided from this table.
+ * Money and credits are never decided from this table; only whether a cancelled plan was refunded.
  */
 import { razorpayClient } from '@/lib/billing/razorpayClient'
 import { sql } from '@/lib/db/client'
@@ -27,6 +27,7 @@ function statusOf(p: RazorpayPayment): 'pending' | 'paid' | 'failed' | 'part_ref
   if (p.status === 'captured') return 'paid'
   return p.status === 'failed' ? 'failed' : 'pending'
 }
+export const isRefunded = (p: RazorpayPayment): boolean => statusOf(p) === 'refunded'
 const RANK = ['pending', 'failed', 'paid', 'part_refunded', 'refunded']
 
 export async function recordPayment(p: RazorpayPayment, from: { subscriptionId?: string | null; notes?: Record<string, string | undefined> } = {}): Promise<void> {
@@ -57,6 +58,14 @@ export async function recordPayment(p: RazorpayPayment, from: { subscriptionId?:
       failure_reason = coalesce(excluded.failure_reason, t.failure_reason),
       updated_at = now()
   `
+}
+
+/** Did the customer get the money for the running period back? Part of it does not count. */
+export async function lastPaymentRefunded(subscriptionId: string): Promise<boolean> {
+  const [last] = await sql`
+    select status from public.payments
+     where subscription_id = ${subscriptionId} and status in ('paid', 'part_refunded', 'refunded') order by paid_at desc limit 1`
+  return last?.status === 'refunded'
 }
 
 type Entity<T> = { entity?: T }

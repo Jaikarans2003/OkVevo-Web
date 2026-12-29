@@ -1,10 +1,12 @@
 // Wire Cloud Scheduler daily ~00:10 UTC → POST this URL with Authorization: Bearer CRON_SECRET
 // Also runs 1-year additional-credit expiry (plan §5.2) — no separate scheduler job.
+// Starts with the comparison of every plan with Razorpay, so credits go only to plans that are really paid.
 
 import { NextRequest, NextResponse } from 'next/server';
 
 import { env } from '@/config/env';
 import { refreshAllocationIfDue } from '@/lib/billing/allocation';
+import { comparePlansWithRazorpay } from '@/lib/billing/comparePlans';
 import { cancelReplacedPlan, listUncancelledReplacedPlans } from '@/lib/billing/replacedPlan';
 import { sql } from '@/lib/db/client';
 import { withTx } from '@/lib/db/tx';
@@ -47,6 +49,17 @@ export async function POST(request: NextRequest) {
             console.error(`allocation-refresh failed for wallet ${billingAccountId}:`, err);
         }
     };
+
+    // --- messages from Razorpay that never arrived ---
+    let correctedPlans = 0;
+    try {
+        const plans = await comparePlansWithRazorpay();
+        correctedPlans = plans.corrected;
+        failed.push(...plans.failed);
+    } catch (err) {
+        failed.push('razorpay');
+        console.error('allocation-refresh: plans not compared with Razorpay:', err);
+    }
 
     // --- 1-year additional expiry (before allocation SET so balance is current) ---
     const dueWalletIds = await listWalletsWithDueAdditional(sql, now);
@@ -110,6 +123,7 @@ export async function POST(request: NextRequest) {
         expiredWallets,
         expiredCredits,
         expiredAllocLots,
+        correctedPlans,
         failed: failed.length,
     }, { status: failed.length ? 500 : 200 });
 }
