@@ -16,7 +16,7 @@ import type { AdminLine, AdminProduct, AdminVendorModel, Flag } from '@/lib/admi
 import { cn } from '@/lib/utils'
 
 import { adminJson } from './client'
-import { arrange, count, FLAGS, flagsOf, ORDER } from './flags'
+import { arrange, badges, FLAGS, lowCampaign, ORDER } from './flags'
 import { CopyText, day, ExampleText, lineName, num, RED, settingsText, State, time, usd, words } from './format'
 import { Confirm, LoadError } from './parts'
 import { EditPrice, TestPrice, type Edit } from './PriceDialogs'
@@ -38,15 +38,15 @@ const Unknown = () => <span className="text-muted-foreground">unknown</span>
 
 /** The colour of one price, and why. */
 function LineState({ l }: { l: AdminLine }) {
-  const sale = l.flag === 'yellow' && !l.now?.upSince
+  const low = lowCampaign(l)
   const why =
     l.flag === 'red' ? 'The user pays less than the vendor bills us.'
     : l.now?.upSince ? `Was ${usd(l.usd)}, now ${usd(l.now.usd)}, seen on ${day(l.now.upSince)}.`
-    : sale ? (l.now ? "The campaign loses money when the vendor's sale ends." : "The campaign is below our saved cost. The vendor's price is unknown.")
+    : low ? (l.now ? "The campaign loses money when the vendor's sale ends." : "The campaign is below our saved cost. The vendor's price is unknown.")
     : l.flag === 'blue' ? 'Users pay too much.' : l.flag === 'grey' ? 'The vendor gives no estimate.' : null
   return (
     <span className="grid min-w-[170px] justify-items-start gap-1">
-      <FlagBadge flag={l.flag}>{sale ? 'Campaign too low' : null}</FlagBadge>
+      <FlagBadge flag={l.flag}>{low ? 'Campaign too low' : null}</FlagBadge>
       {why ? <span className="text-xs text-muted-foreground">{why}</span> : null}
     </span>
   )
@@ -120,7 +120,7 @@ function Lines({ model, edit }: { model: AdminVendorModel; edit: (e: Edit) => vo
               <TableCell className="whitespace-nowrap px-3 py-2 tabular-nums">{l.now?.billed != null ? usd(l.now.billed) : <Unknown />}</TableCell>
               <TableCell className="whitespace-nowrap px-3 py-2 text-muted-foreground">{l.now ? time(l.now.at) : model.check ? time(model.check.at) : 'not yet'}</TableCell>
               <TableCell className="whitespace-nowrap px-3 py-2 tabular-nums">{num(l.credits)} credits</TableCell>
-              <TableCell className="px-3 py-2"><ExampleText x={l.example} /></TableCell>
+              <TableCell className="px-3 py-2"><ExampleText x={l.example} later={lowCampaign(l) && !!l.now?.percentOff} /></TableCell>
               <TableCell className="whitespace-nowrap px-3 py-2 tabular-nums">{l.campaignCredits == null ? <span className="text-muted-foreground">–</span> : `${num(l.campaignCredits)} credits`} <Change what="campaign" l={l} /></TableCell>
               <TableCell className="whitespace-nowrap px-3 py-2">{l.campaignCredits == null ? <span className="text-muted-foreground">–</span> : l.campaignEndsAt ? day(Date.parse(l.campaignEndsAt) - 1) : 'When you end it'}</TableCell>
               <TableCell className="whitespace-nowrap px-3 py-2 text-muted-foreground" title={l.changedBy}>{day(l.since)}{l.changedBy.includes('@') ? ` by ${l.changedBy.split('@')[0]}` : ''}</TableCell>
@@ -205,7 +205,7 @@ export default function Models() {
         <Input aria-label="Search" placeholder="Search" value={text} className="h-9 w-56" onChange={(e) => setText(e.target.value)} />
         <Pick label="Type" value={type} set={setType} options={Object.entries(TYPES)} />
         <Pick label="State" value={state} set={setState} options={Object.keys(SHOW).map((k) => [k, k])} />
-        <Pick label="Colour" value={colour} set={(v) => setColour(v as Flag | 'all')} options={[['all', 'All colours'], ...ORDER.map((f): [string, string] => [f, `${words(f)}: ${FLAGS[f].label}`])]} />
+        <Pick label="Colour" value={colour} set={(v) => setColour(v as Flag | 'all')} options={[['all', 'All colours'], ...ORDER.map((f): [string, string] => [f, `${words(f)}: ${FLAGS[f].label}${f === 'yellow' ? ', or campaign too low' : ''}`])]} />
         <CheckNow />
       </div>
       <div className="overflow-auto rounded-lg border bg-card">
@@ -220,7 +220,7 @@ export default function Models() {
             {!shown ? Array.from({ length: 8 }, (_, i) => <TableRow key={i}><TableCell colSpan={8} className="p-3"><Skeleton className="h-4 w-full" /></TableCell></TableRow>) : null}
             {shown?.map((p) => {
               const [rise, sale, on, none] = [p.models.some(baseUp), sum(p, campaigns), p.models.filter((m) => m.status === 'On').length, p.models.filter((m) => m.status === 'No price').length]
-              const flags = count(flagsOf(p))
+              const flags = badges(p.models.flatMap((m) => m.lines))
               const off = Math.max(0, ...p.models.flatMap((m) => m.lines.map((l) => l.now?.percentOff ?? 0)))
               const cheapest = p.models.flatMap((m) => m.lines).filter((l) => !l.example.unit).sort((a, b) => a.example.credits - b.example.credits)[0]?.example
               return (
@@ -238,7 +238,7 @@ export default function Models() {
                     {cell(cheapest ? <>{num(cheapest.credits)} credits <span className="text-muted-foreground">({settingsText(cheapest.settings) || 'one job'})</span></> : '–')}
                     {cell(
                       <span className="flex flex-wrap gap-1.5">
-                        {flags.filter(([f], i) => i === 0 || f === 'red' || f === 'yellow' || f === 'blue').map(([f, n]) => <FlagBadge key={f} flag={f}>{n > 1 && f !== 'grey' && f !== 'green' ? `${FLAGS[f].label}: ${n}` : null}</FlagBadge>)}
+                        {flags.filter(([f], i) => i === 0 || f === 'red' || f === 'yellow' || f === 'blue').map(([f, label, n]) => <FlagBadge key={label} flag={f}>{n > 1 && f !== 'grey' && f !== 'green' ? `${label}: ${n}` : label}</FlagBadge>)}
                         {off ? <Badge variant="secondary" className="font-normal">{num(off, 3)}% off now</Badge> : null}
                         {rise ? <Badge variant="outline" className="font-normal"><ArrowUp className="mr-1 h-3 w-3" aria-hidden />Base price went up</Badge> : null}
                         {p.models.some((m) => m.priceProblem) ? <Badge variant="outline" className={cn('border-destructive/50 font-normal', RED)}>A bill did not match</Badge> : null}

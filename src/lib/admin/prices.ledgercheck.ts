@@ -207,24 +207,26 @@ const alerts = async (condition: string, about: string) => (await sql`select 1 f
 // --- A colour for every price, the vendor's sale next to it, the page of the vendor, my changes ---
 {
   const hue = `prices-hue-${stamp}`
-  const names = ['ok', 'up', 'high', 'losing', 'campaign', 'unknown', 'unsure'] as const
+  const names = ['ok', 'up', 'high', 'losing', 'campaign', 'unknown', 'unsure', 'tiny'] as const
   const at = (n: string) => `prices/hue-${n}-${stamp}`
-  await seedProduct(sql, hue, names.map((n) => ({ vendor: n === 'high' ? ('higgsfield' as const) : ('fal' as const), path: at(n), properties: seconds, lines: [{ meter: 'output_second', usd: 0.1 }] })))
+  await seedProduct(sql, hue, names.map((n) => ({ vendor: n === 'high' ? ('higgsfield' as const) : ('fal' as const), path: at(n), properties: seconds, lines: [{ meter: 'output_second', usd: n === 'tiny' ? 0.001 : 0.1 }] })))
   const one = async (n: string) => (await models(hue)).find((m) => m.path === at(n))!
   const sale = async (n: string, percentOff: number) => changePrices(readEdit({ lines: [(await one(n)).lines[0]!.id], campaign: { percentOff } }), 'boss@okvevo.test')
   // Everyday job: 5 seconds, $0.50 at our saved cost, 1,000 credits = $1.
   const answers: Record<string, VendorCost | null> = {
     [at('ok')]: { listUsd: 0.501, costUsd: 0.2505, percentDiscount: 50 }, [at('up')]: { listUsd: 0.6, costUsd: 0.6, percentDiscount: 0 }, [at('high')]: { listUsd: 0.4, costUsd: 0.4, percentDiscount: 0 },
     [at('losing')]: { listUsd: 0.5, costUsd: 0.45, percentDiscount: 10 }, [at('campaign')]: { listUsd: 0.5, costUsd: 0.25, percentDiscount: 50 }, [at('unknown')]: null, [at('unsure')]: { listUsd: 0.5, costUsd: null, percentDiscount: null },
+    [at('tiny')]: { listUsd: 0.005, costUsd: 0.005, percentDiscount: 0 },
   }
   listed = (p) => answers[p] ?? null
   base = { usd: 0.05, unit: 'seconds' }
   await sale('losing', 60) // $0.40 for a job that we are billed $0.45 for
   await sale('campaign', 60) // $0.40: fine at $0.25, a loss at $0.50
+  await sale('tiny', 60) // $0.004 for a job that costs $0.005: also a loss when it is less than the vendor's rounding
   const check = () => Promise.all(names.map((n) => checkVendorCosts({ path: at(n) })))
   await check()
   const flags = async () => Object.fromEntries(await Promise.all(names.map(async (n) => [n, (await one(n)).lines[0]!.flag])))
-  assert.deepEqual(await flags(), { ok: 'green', up: 'yellow', high: 'blue', losing: 'red', campaign: 'yellow', unknown: 'grey', unsure: 'green' })
+  assert.deepEqual(await flags(), { ok: 'green', up: 'yellow', high: 'blue', losing: 'red', campaign: 'yellow', unknown: 'grey', unsure: 'green', tiny: 'red' })
   const now = async (n: string) => (await one(n)).lines[0]!.now
   assert.deepEqual([(await now('ok'))!.usd, (await now('ok'))!.percentOff, (await now('ok'))!.billed], [0.1, 50, 0.05], 'full price, sale, what we are billed')
   assert.deepEqual([(await now('up'))!.usd, (await now('up'))!.saleSince], [0.12, null])

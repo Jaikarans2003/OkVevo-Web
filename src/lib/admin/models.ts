@@ -95,11 +95,12 @@ function vendorNow(m: ModelRow, l: LineRow, x: Example, s: Settings): Pick<Admin
   // No estimate: our saved cost is all we know of the vendor's full price.
   const full = asked && l.usd > 0 ? (x.costUsd * l.now_usd!) / l.usd : x.costUsd
   const left = 1 - (l.percent_off ?? 0) / 100
-  const pays = x.credits / s.creditsPerUsd
+  /** What the user pays for it does not cover this cost. `full` is our own saved cost when the vendor's differs only by its rounding, so every loss counts here. */
+  const loses = (usd: number) => lossOf(usd, x.credits, s) > 0
   const up = isHigher(full, x.costUsd)
   const flag: Flag =
-    asked && l.percent_off != null && isHigher(full * left, pays) ? 'red'
-    : up || (x.credits < x.normal && isHigher(full, pays)) ? 'yellow'
+    asked && l.percent_off != null && loses(full * left) ? 'red'
+    : up || (x.credits < x.normal && loses(full)) ? 'yellow'
     : isHigher(x.costUsd, full) ? 'blue'
     : asked ? 'green' : 'grey'
   if (!asked) return { flag, now: null }

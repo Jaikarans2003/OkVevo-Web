@@ -1,5 +1,5 @@
 /** The colours of AI models in words and in order: the most serious first. The server decides the colour (vendorNow in lib/admin/models). */
-import type { AdminProduct, AdminVendorModel, Flag } from '@/lib/admin/models'
+import type { AdminLine, AdminProduct, AdminVendorModel, Flag } from '@/lib/admin/models'
 
 export const FLAGS: Record<Flag, { label: string; className: string }> = {
   red: { label: 'Losing money', className: 'border-destructive/50 bg-destructive/10 text-destructive [.dark_&]:text-red-400' },
@@ -11,7 +11,11 @@ export const FLAGS: Record<Flag, { label: string; className: string }> = {
 export const ORDER = Object.keys(FLAGS) as Flag[]
 
 export const flagsOf = (p: Pick<AdminProduct, 'models'>): Flag[] => p.models.flatMap((m) => m.lines.map((l) => l.flag))
-export const count = (flags: Flag[]) => ORDER.map((f) => [f, flags.filter((x) => x === f).length] as const).filter(([, n]) => n)
+/** Yellow because of our own campaign, not because the vendor got dearer. */
+export const lowCampaign = (l: Pick<AdminLine, 'flag' | 'now'>) => l.flag === 'yellow' && !l.now?.upSince
+/** Colour, words and how many prices, for a whole product. */
+export const badges = (lines: Pick<AdminLine, 'flag' | 'now'>[]) =>
+  ORDER.flatMap((f) => [true, false].map((low) => [f, low ? 'Campaign too low' : FLAGS[f].label, lines.filter((l) => l.flag === f && lowCampaign(l) === low).length] as const)).filter(([, , n]) => n)
 /** Red first, then yellow; everything else keeps its order. */
 const rank = (flags: Flag[]) => (flags.includes('red') ? 0 : flags.includes('yellow') ? 1 : 2)
 
