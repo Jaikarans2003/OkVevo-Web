@@ -47,6 +47,23 @@ repo:
 
 A model with a second vendor is a second entry with the same `product`.
 
+### How the vendor counts is data, never code
+
+How a vendor counts, rounds up or sets a minimum is stored with the price, in the
+data file and the price table. Never write special code for one model.
+
+| The vendor | In the data file |
+|---|---|
+| bills seconds, pictures, pixels, frames or tokens | `meter` |
+| bills blocks (1,000 tokens, a megapixel) | `per` on the price line |
+| rounds up to whole units | `round_up: true` on the price line |
+| bills at least a number of units | `min` on the price line |
+| has the first units inside another price | `included` on the price line |
+| measures the length in its own way (source clip, sound, longest of the two, nearest second) | `measure.seconds`, `measure.round`, `measure.min_seconds` |
+
+If a vendor counts in a way that none of these can say, add one general setting
+that every model can use, with a test.
+
 ## 2. Check it
 
 ```bash
@@ -70,12 +87,15 @@ the environment. It makes nothing and costs nothing.
    local database.
 2. **Staging, after Karan's yes:** `--apply --not-local` with the staging
    address (direct connection, never the shared pooler).
-3. **One real job on staging, after a second yes:** the cheapest one. When the
+3. **One real job on staging, after a second yes:** the cheapest one, with a
+   length that is not a whole second where possible, so rounding shows. When the
    vendor's bill is in, compare it with our cost in `media_jobs.price_lines`.
    More than 1% apart: the price or the way of measuring is wrong. A bill above
    our price also marks the model (`media_vendor_models.price_problem`) and
    sends an alert.
-4. **Production, after a third yes:** as in step 2.
+   No match: switch the model off in `/admin` until its price line is repaired.
+4. **Production, after a third yes:** as in step 2. **A new model is shown to
+   users only after one real bill matches our price.**
 
 Changing a price is the same command. The old line is closed, never edited, and
 a job that is running keeps the price it started with. To take a model off sale,
