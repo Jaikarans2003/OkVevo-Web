@@ -16,7 +16,7 @@ export default function StructuredData() {
         "url": baseUrl,
         "logo": {
             "@type": "ImageObject",
-            "url": `${baseUrl}/OKVEVO%20With%20BackGrounds/OrangeBackGround.svg`,
+            "url": `${baseUrl}/OKVEVO%20Logos%20With%20BackGrounds/OrangeBackGround.svg`,
             "width": "512",
             "height": "512"
         },
@@ -40,12 +40,7 @@ export default function StructuredData() {
         "url": baseUrl,
         "name": "OKVEVO",
         "description": "Premium AI Video Generation Platform",
-        "publisher": { "@id": `${baseUrl}/#organization` },
-        "potentialAction": {
-            "@type": "SearchAction",
-            "target": `${baseUrl}/search?q={search_term_string}`,
-            "query-input": "required name=search_term_string"
-        }
+        "publisher": { "@id": `${baseUrl}/#organization` }
     };
 
     const softwareAppSchema = {
@@ -101,12 +96,6 @@ export default function StructuredData() {
                 "position": 3,
                 "name": "Pricing",
                 "item": `${baseUrl}/pricing`
-            },
-            {
-                "@type": "ListItem",
-                "position": 4,
-                "name": "Blog",
-                "item": `${baseUrl}/blogs`
             }
         ]
     };

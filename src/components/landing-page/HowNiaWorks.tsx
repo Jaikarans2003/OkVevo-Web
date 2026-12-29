@@ -15,7 +15,7 @@ const STEPS: { title: string; body: string; lines: SessionLine[] }[] = [
     },
     {
         title: 'Act',
-        body: 'She calls tools on that machine: files, the terminal, the browser, and search.',
+        body: 'It calls tools on that machine: files, the terminal, the browser, and search.',
         lines: [
             { role: 'nia', text: 'Reading the folder. I can move files and write the note.' },
             { role: 'note', text: 'Using files on this computer', tone: 'slate' },

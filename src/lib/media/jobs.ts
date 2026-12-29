@@ -3,7 +3,10 @@
  * Claim finalizing is idempotent — webhook + sweeper race → one winner.
  */
 import { sql } from '@/lib/db/client'
+import type { TxSql } from '@/lib/db/tx'
 import type { MediaQuoteSnapshot } from '@/lib/fal/priceGate'
+
+import type { Vendor } from './vendors'
 
 export type MediaJobState = 'queued' | 'running' | 'finalizing' | 'completed' | 'failed'
 
@@ -17,28 +20,48 @@ export type MediaJobRow = {
   approved_credits: number | null
   held_credits: number | null
   settled_price_credits: number | null
-  vendor: 'fal' | 'higgsfield' | null
+  vendor: Vendor | null
   vendor_request_id: string | null
 }
 
-/** Resolve canonical model_id from a Fal vendor endpoint id (null if not in registry). */
-export async function resolveModelIdForVendor(
-  vendor: 'fal' | 'higgsfield',
-  vendorModelId: string
-): Promise<string | null> {
-  const rows = await sql<{ model_id: string }[]>`
-    select model_id
-    from public.media_model_routes
-    where vendor = ${vendor}
-      and vendor_model_id = ${vendorModelId}
-    limit 1
+/**
+ * The job row, written inside the reserve transaction before any vendor call.
+ * A run id another job already holds keeps that job's row (no row for this one).
+ */
+export async function insertMediaJobQueued(
+  tx: TxSql,
+  o: {
+    id: string
+    runId: string
+    userId: string
+    billingAccountId: string
+    modelId: string
+    heldCredits: number
+    quote?: MediaQuoteSnapshot | null
+    clientRef?: unknown
+  }
+): Promise<void> {
+  const q = o.quote ?? null
+  await tx`
+    insert into public.media_jobs (
+      id, run_id, user_id, billing_account_id, model_id, state, approved_credits, held_credits,
+      quoted_cost_usd, quoted_price_credits, settings_row_id,
+      client_ref, price_lines
+    ) values (
+      ${o.id}, ${o.runId}, ${o.userId}, ${o.billingAccountId}::uuid, ${o.modelId}, 'queued',
+      ${o.heldCredits}, ${o.heldCredits},
+      ${q?.vendorCostUsd ?? null}, ${q?.priceCredits ?? null}, ${q?.settingsRowId ?? null}::uuid,
+      ${o.clientRef == null ? null : tx.json(o.clientRef as never)},
+      ${q?.price ? tx.json(q.price as never) : null}
+    )
+    on conflict (run_id) do nothing
   `
-  return rows[0]?.model_id ?? null
 }
 
 /**
- * Stamp a running media_jobs row after vendor accept.
- * No-op (returns false) when model_id is unknown or the run_id already exists.
+ * Stamp a running media_jobs row after vendor accept: fills the row written at
+ * reserve, or inserts one for runs reserved before it existed.
+ * No-op (returns false) when model_id is unknown or the run_id belongs to another job.
  */
 export async function insertMediaJobRunning(opts: {
   id: string
@@ -46,21 +69,20 @@ export async function insertMediaJobRunning(opts: {
   userId: string
   billingAccountId: string
   modelId: string
-  vendor: 'fal' | 'higgsfield'
+  vendor: Vendor
   vendorRequestId: string
   approvedCredits?: number | null
   heldCredits?: number | null
   quote?: MediaQuoteSnapshot | null
   payload?: Record<string, unknown> | null
+  clientRef?: unknown
 }): Promise<boolean> {
   const q = opts.quote ?? null
-  const payload = q ? { ...opts.payload, tier_key: q.tierKey } : opts.payload
   const inserted = await sql`
     insert into public.media_jobs (
       id, run_id, user_id, billing_account_id, model_id, state,
       approved_credits, held_credits, vendor, vendor_request_id, payload,
-      quoted_cost_usd, quoted_price_credits, cost_row_id, settings_row_id,
-      promotion_id, percent_off_applied
+      quoted_cost_usd, quoted_price_credits, settings_row_id, client_ref, price_lines
     ) values (
       ${opts.id},
       ${opts.runId},
@@ -72,15 +94,25 @@ export async function insertMediaJobRunning(opts: {
       ${opts.heldCredits ?? null},
       ${opts.vendor},
       ${opts.vendorRequestId},
-      ${payload ? JSON.stringify(payload) : null}::jsonb,
+      ${opts.payload ? sql.json(opts.payload as never) : null},
       ${q?.vendorCostUsd ?? null},
       ${q?.priceCredits ?? null},
-      ${q?.costRowId ?? null}::uuid,
       ${q?.settingsRowId ?? null}::uuid,
-      ${q?.promotionId ?? null}::uuid,
-      ${q?.percentOffApplied ?? 0}
+      ${opts.clientRef == null ? null : sql.json(opts.clientRef as never)},
+      ${q?.price ? sql.json(q.price as never) : null}
     )
-    on conflict (run_id) do nothing
+    on conflict (run_id) do update set
+      state = 'running',
+      vendor = excluded.vendor,
+      vendor_request_id = excluded.vendor_request_id,
+      payload = coalesce(media_jobs.payload, '{}'::jsonb) || coalesce(excluded.payload, '{}'::jsonb),
+      quoted_cost_usd = coalesce(excluded.quoted_cost_usd, media_jobs.quoted_cost_usd),
+      quoted_price_credits = coalesce(excluded.quoted_price_credits, media_jobs.quoted_price_credits),
+      settings_row_id = coalesce(excluded.settings_row_id, media_jobs.settings_row_id),
+      price_lines = coalesce(excluded.price_lines, media_jobs.price_lines),
+      client_ref = coalesce(media_jobs.client_ref, excluded.client_ref),
+      updated_at = now()
+     where media_jobs.id = excluded.id and media_jobs.state = 'queued'
     returning id
   `
   return inserted.length > 0
@@ -88,7 +120,7 @@ export async function insertMediaJobRunning(opts: {
 
 /** Lookup open/any media job by vendor request id (webhook path). */
 export async function findMediaJobByVendorRequestId(
-  vendor: 'fal' | 'higgsfield',
+  vendor: Vendor,
   vendorRequestId: string
 ): Promise<MediaJobRow | null> {
   const rows = await sql<MediaJobRow[]>`
@@ -102,12 +134,20 @@ export async function findMediaJobByVendorRequestId(
   return rows[0] ?? null
 }
 
-/** CAS: running → finalizing. Returns the row only for the caller that won. */
+/**
+ * CAS: running → finalizing. Returns the row only for the caller that won. Also
+ * takes over a finalizing row whose finisher died (lease lapsed, or an unleased
+ * claim older than 15 min).
+ */
 export async function claimMediaJobFinalizing(jobId: string): Promise<MediaJobRow | null> {
   const rows = await sql<MediaJobRow[]>`
     update public.media_jobs
-       set state = 'finalizing', updated_at = now()
-     where id = ${jobId} and state = 'running'
+       set state = 'finalizing', finalizing_until = null, updated_at = now()
+     where id = ${jobId}
+       and (state = 'running'
+            or (state = 'finalizing'
+                and (finalizing_until < now()
+                     or (finalizing_until is null and updated_at < now() - interval '15 minutes'))))
      returning
        id, run_id, user_id, billing_account_id, model_id, state,
        approved_credits, held_credits, settled_price_credits, vendor, vendor_request_id
@@ -179,37 +219,18 @@ export async function finishMediaJob(
   await markMediaJobTerminal(job.id, ok ? 'completed' : 'failed', credits, final ? 'final' : 'provisional')
 }
 
-/**
- * Credits for a billed media job, in SQL numeric (no float drift):
- * formula = ceil(cost × markup × (1 − percent_off/100) × credits_per_usd),
- * floor = ceil(cost × credits_per_usd) unless the promotion allows below cost.
- * Null when the job has no quote (pre-r6 row).
- */
-export async function mediaCaptureInputs(
-  jobId: string,
-  costUsd: number
-): Promise<{ formulaCredits: number; floorCredits: number; honoured: boolean } | null> {
-  const rows = await sql<{ formula: number; floor: number; honoured: boolean }[]>`
-    select
-      ceil(${String(costUsd)}::numeric * s.markup * (1 - m.percent_off_applied / 100.0)
-           * s.credits_per_usd)::int as formula,
-      case when coalesce(p.allow_below_cost, false) then 0
-           else ceil(${String(costUsd)}::numeric * s.credits_per_usd)::int end as floor,
-      exists (
-        select 1 from public.media_vendor_cost_history h
-         where h.vendor = m.vendor
-           and h.model_path = m.payload->>'endpoint'
-           and h.honour_vendor_sale_end
-           and h.valid_from <= m.created_at
-           and h.vendor_sale_ends_at > m.created_at
-      ) as honoured
-    from public.media_jobs m
-    join public.media_pricing_settings s on s.id = m.settings_row_id
-    left join public.media_price_promotions p on p.id = m.promotion_id
-    where m.id = ${jobId}
+/** Price of an old job, made before the price table: ceil(cost × markup × credits_per_usd) from the settings row in force now. */
+export async function legacyMediaCredits(costUsd: number): Promise<{ credits: number; priceUsd: number }> {
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return { credits: 0, priceUsd: 0 }
+  const [r] = await sql<{ credits: number; price: string }[]>`
+    select ceil(${String(costUsd)}::numeric * markup * credits_per_usd)::int as credits,
+           (${String(costUsd)}::numeric * markup)::text as price
+      from public.media_pricing_settings
+     where valid_from <= now() and (valid_to is null or valid_to > now())
+     order by valid_from desc limit 1
   `
-  const r = rows[0]
-  return r ? { formulaCredits: r.formula, floorCredits: r.floor, honoured: r.honoured } : null
+  if (!r) throw new Error('no media_pricing_settings row in force')
+  return { credits: r.credits, priceUsd: Number(r.price) }
 }
 
 /** Capture booked the final charge: stamp the job final and write its settlement row. */
@@ -217,14 +238,24 @@ export async function finalizeMediaCapture(o: {
   jobId: string
   runId: string
   credits: number
+  /** The vendor's full price; `paidUsd`: what is left of it after the vendor's sale. */
   costUsd: number | null
+  paidUsd?: number
   kind: string
+  /** Billed above the charge: what OkVevo pays, never a ledger row. */
+  absorbed?: { credits: number; usd: number; reason: string }
 }): Promise<void> {
   await sql`
     update public.media_jobs
        set settle_state = 'final',
            settled_price_credits = ${o.credits},
            settled_cost_usd = ${o.costUsd},
+           -- Adds to amounts recorded earlier; a re-run capture (job already final) adds nothing.
+           absorbed_credits = case when ${o.absorbed != null} and settle_state is distinct from 'final'
+                                   then coalesce(absorbed_credits, 0) + ${o.absorbed?.credits ?? 0} else absorbed_credits end,
+           absorbed_usd = case when ${o.absorbed != null} and settle_state is distinct from 'final'
+                               then coalesce(absorbed_usd, 0) + ${o.absorbed?.usd ?? 0} else absorbed_usd end,
+           absorbed_reason = coalesce(absorbed_reason, ${o.absorbed?.reason ?? null}),
            updated_at = now()
      where id = ${o.jobId}
   `
@@ -232,7 +263,7 @@ export async function finalizeMediaCapture(o: {
     runId: o.runId,
     jobId: o.jobId,
     credits: o.credits,
-    falUsd: o.costUsd,
+    falUsd: o.paidUsd ?? o.costUsd,
     kind: o.kind,
   })
 }
@@ -244,8 +275,9 @@ export async function listStaleOpenMediaJobs(olderThanMs: number): Promise<Media
       id, run_id, user_id, billing_account_id, model_id, state,
       approved_credits, held_credits, settled_price_credits, vendor, vendor_request_id
     from public.media_jobs
-    where state in ('queued', 'running')
-      and updated_at < ${cutoff}::timestamptz
+    where (state in ('queued', 'running') and updated_at < ${cutoff}::timestamptz)
+       or (state = 'finalizing'
+           and (finalizing_until < now() or (finalizing_until is null and updated_at < ${cutoff}::timestamptz)))
     order by updated_at asc
     limit 50
   `

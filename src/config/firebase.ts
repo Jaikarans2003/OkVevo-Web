@@ -1,5 +1,5 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { env } from '@/config/env';
 
 const firebaseConfig = {
@@ -16,4 +16,8 @@ export const firebaseApp: FirebaseApp =
   getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 
 export const auth = getAuth(firebaseApp);
+// Only for `npm run local`: a pretend sign-in on this computer. Never in a real build.
+if (process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_LOCAL_SIGN_IN) {
+  connectAuthEmulator(auth, process.env.NEXT_PUBLIC_LOCAL_SIGN_IN, { disableWarnings: true });
+}
 export const googleProvider = new GoogleAuthProvider();

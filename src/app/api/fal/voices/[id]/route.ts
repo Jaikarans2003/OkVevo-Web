@@ -37,6 +37,6 @@ export async function DELETE(
     provider_deleted: false,
     custom_voice_id: customVoiceId,
     note:
-      'Voice ID is kept as deleted on your OkVevo account and cannot be registered or used again. Fal/MiniMax has no delete-voice API. Unused provider clones auto-delete after 7 days.',
+      'Voice ID is kept as deleted on your OkVevo account and cannot be registered or used again.',
   });
 }

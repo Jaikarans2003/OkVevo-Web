@@ -25,10 +25,9 @@ if (
 
 const results = [];
 
-// Drama, billing, and rules checks must exist. A missing file is a failure,
+// Billing and rules checks must exist. A missing file is a failure,
 // not a skip. Sibling-repo checks do not live here.
 const requiredChecks = [
-  'src/lib/fal/dramaGate.selfcheck.ts',
   'src/lib/fal/idempotency.selfcheck.ts',
   'src/lib/fal/capture.selfcheck.ts',
   'src/lib/fal/storageRules.selfcheck.ts',
@@ -40,7 +39,7 @@ const requiredChecks = [
 ];
 for (const rel of requiredChecks) {
   if (!fs.existsSync(path.join(ROOT, rel))) {
-    record(rel, 'fail', 'required drama, billing, or rules check is missing');
+    record(rel, 'fail', 'required billing or rules check is missing');
   }
 }
 
@@ -136,10 +135,11 @@ if (agentPresent) {
 run('check:env', 'npm', ['run', 'check:env'], { cwd: ROOT });
 run('check:apphosting', 'npm', ['run', 'check:apphosting'], { cwd: ROOT });
 run('check:fal-webhook', 'npm', ['run', 'check:fal-webhook'], { cwd: ROOT });
+run('check-vendor-names', 'node', ['scripts/check-vendor-names.mjs'], { cwd: ROOT });
 
 // 4. Unwired agent scripts/check-*
 const unwired = walk(path.join(AGENT, 'scripts'), (full, name) => {
-  if (!/^check-/.test(name)) return false;
+  if (!name.startsWith('check-')) return false;
   const wired = Object.values(agentPkg.scripts).some((cmd) =>
     String(cmd).includes(name)
   );
@@ -170,7 +170,7 @@ for (const file of unwired) {
 const skillChecks = walk(path.join(ROOT, 'Skills'), (full, name) => {
   return (
     full.includes(`${path.sep}scripts${path.sep}`) &&
-    /^check-/.test(name) &&
+    name.startsWith('check-') &&
     (name.endsWith('.cjs') || name.endsWith('.js') || name.endsWith('.mjs'))
   );
 }).sort();

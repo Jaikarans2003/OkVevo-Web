@@ -6,9 +6,8 @@ const COLUMNS = [
         label: 'Product',
         links: [
             { name: 'How it works', href: '/#how' },
-            { name: 'Why Nia', href: '/#why' },
+            { name: 'Why OkVevo', href: '/#problem' },
             { name: 'Pricing', href: '/pricing' },
-            { name: 'FAQ', href: '/#faq' },
         ],
     },
     {

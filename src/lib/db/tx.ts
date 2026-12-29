@@ -31,8 +31,8 @@ export async function withTx<T>(fn: (tx: TxSql) => Promise<T>): Promise<T> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const result = await sql.begin(async (tx) => {
-        await tx`set local lock_timeout = '5s'`
-        await tx`set local statement_timeout = '10s'`
+        // One question with two parts: one trip to the database.
+        await tx.unsafe(`set local lock_timeout = '5s'; set local statement_timeout = '10s'`)
         return await fn(tx as unknown as TxSql)
       })
       return result as T

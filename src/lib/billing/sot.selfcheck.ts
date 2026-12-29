@@ -138,7 +138,7 @@ assert.doesNotMatch(
 
 const webhookRoute = src('app/api/razorpay/webhook/route.ts');
 assert.match(webhookRoute, /schedule_change_at === 'cycle_end'/);
-assert.match(webhookRoute, /cancelReplacedSubscriptionAtCycleEnd/);
+assert.match(webhookRoute, /cancelReplacedPlan\(/);
 
 const payLink = src('app/api/razorpay/create-payment-link/route.ts');
 assert.match(payLink, /topUpAmountMinorUnits/);

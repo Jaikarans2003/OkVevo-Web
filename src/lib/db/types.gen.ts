@@ -5,21 +5,7 @@ export type Database = {
   
   "public": {
           Tables: {
-            "admin_rollups": {
-                  Row: {
-                    "data": NonNullable<Json>,"day": string,"written_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "data"?: NonNullable<Json>,"day": string,"written_at"?: string
-                  }
-                  Update: {
-                    "data"?: NonNullable<Json>,"day"?: string,"written_at"?: string
-                  }
-                  Relationships: [
-                    
-                  ]
-                },"audit_log": {
+            "audit_log": {
                   Row: {
                     "action": string,"actor_user_id": string,"created_at": string,"id": string,"metadata": NonNullable<Json>,"org_id": string,"target_id": string | null,"target_type": string
                   }
@@ -263,14 +249,14 @@ isOneToOne: false
                   ]
                 },"gateway_jobs": {
                   Row: {
-                    "actual_credits": number | null,"alias_of": string | null,"billing_account_id": string,"cancel_requested": boolean,"captured": boolean,"captured_at": string | null,"captured_fal_usd": number | null,"character": string | null,"client_code": string | null,"client_message": string | null,"consent_at": string | null,"created_at": string,"dispatched_at": string | null,"end_customer_ref": string | null,"endpoint": string | null,"estimated_credits": number | null,"fal_body": Json | null,"fal_cancel_url": string | null,"fal_request_id": string | null,"fal_response_url": string | null,"fal_status_url": string | null,"first_reject_at_ms": number | null,"held_allocation": number | null,"held_sponsored": number | null,"held_top_up": number | null,"hold_expires_at": string | null,"hold_id": string | null,"id": string,"media": Json | null,"next_attempt_at_ms": number | null,"org_id": string | null,"payload": Json | null,"price_snapshot": Json | null,"project": string | null,"provider": string | null,"queue_position": number | null,"release_reason": string | null,"request_id": string | null,"requested_model": string | null,"reserved_fal_usd": number | null,"run_id": string | null,"sample_sha256": string | null,"settled_at": string | null,"settled_credits": number | null,"settled_fal_usd": number | null,"spend_day": string | null,"status": string | null,"submit_args": Json | null,"submit_attempts": number,"super_org_id": string | null,"unit": string | null,"unit_price": number | null,"updated_at": string,"user_id": string,"vendor_status": number | null
+                    "actual_credits": number | null,"alias_of": string | null,"billing_account_id": string,"cancel_requested": boolean,"captured": boolean,"captured_at": string | null,"captured_fal_usd": number | null,"character": string | null,"client_code": string | null,"client_message": string | null,"consent_at": string | null,"created_at": string,"dispatched_at": string | null,"end_customer_ref": string | null,"endpoint": string | null,"estimated_credits": number | null,"fal_body": Json | null,"fal_cancel_url": string | null,"fal_request_id": string | null,"fal_response_url": string | null,"fal_status_url": string | null,"first_reject_at_ms": number | null,"generation_id": string | null,"held_allocation": number | null,"held_sponsored": number | null,"held_top_up": number | null,"hold_expires_at": string | null,"hold_id": string | null,"id": string,"media": Json | null,"next_attempt_at_ms": number | null,"org_id": string | null,"payload": Json | null,"price_snapshot": Json | null,"project": string | null,"provider": string | null,"queue_position": number | null,"release_reason": string | null,"reply_ended_at": string | null,"request_hash": string | null,"request_id": string | null,"requested_model": string | null,"resend_cost_usd": number | null,"resend_freed_at": string | null,"reserved_fal_usd": number | null,"result_error_at": string | null,"run_id": string | null,"sample_sha256": string | null,"settled_at": string | null,"settled_credits": number | null,"settled_fal_usd": number | null,"spend_day": string | null,"status": string | null,"submit_args": Json | null,"submit_attempts": number,"super_org_id": string | null,"unit": string | null,"unit_price": number | null,"updated_at": string,"user_id": string,"vendor_status": number | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "actual_credits"?: number | null,"alias_of"?: string | null,"billing_account_id": string,"cancel_requested"?: boolean,"captured"?: boolean,"captured_at"?: string | null,"captured_fal_usd"?: number | null,"character"?: string | null,"client_code"?: string | null,"client_message"?: string | null,"consent_at"?: string | null,"created_at"?: string,"dispatched_at"?: string | null,"end_customer_ref"?: string | null,"endpoint"?: string | null,"estimated_credits"?: number | null,"fal_body"?: Json | null,"fal_cancel_url"?: string | null,"fal_request_id"?: string | null,"fal_response_url"?: string | null,"fal_status_url"?: string | null,"first_reject_at_ms"?: number | null,"held_allocation"?: number | null,"held_sponsored"?: number | null,"held_top_up"?: number | null,"hold_expires_at"?: string | null,"hold_id"?: string | null,"id": string,"media"?: Json | null,"next_attempt_at_ms"?: number | null,"org_id"?: string | null,"payload"?: Json | null,"price_snapshot"?: Json | null,"project"?: string | null,"provider"?: string | null,"queue_position"?: number | null,"release_reason"?: string | null,"request_id"?: string | null,"requested_model"?: string | null,"reserved_fal_usd"?: number | null,"run_id"?: string | null,"sample_sha256"?: string | null,"settled_at"?: string | null,"settled_credits"?: number | null,"settled_fal_usd"?: number | null,"spend_day"?: string | null,"status"?: string | null,"submit_args"?: Json | null,"submit_attempts"?: number,"super_org_id"?: string | null,"unit"?: string | null,"unit_price"?: number | null,"updated_at"?: string,"user_id": string,"vendor_status"?: number | null
+                    "actual_credits"?: number | null,"alias_of"?: string | null,"billing_account_id": string,"cancel_requested"?: boolean,"captured"?: boolean,"captured_at"?: string | null,"captured_fal_usd"?: number | null,"character"?: string | null,"client_code"?: string | null,"client_message"?: string | null,"consent_at"?: string | null,"created_at"?: string,"dispatched_at"?: string | null,"end_customer_ref"?: string | null,"endpoint"?: string | null,"estimated_credits"?: number | null,"fal_body"?: Json | null,"fal_cancel_url"?: string | null,"fal_request_id"?: string | null,"fal_response_url"?: string | null,"fal_status_url"?: string | null,"first_reject_at_ms"?: number | null,"generation_id"?: string | null,"held_allocation"?: number | null,"held_sponsored"?: number | null,"held_top_up"?: number | null,"hold_expires_at"?: string | null,"hold_id"?: string | null,"id": string,"media"?: Json | null,"next_attempt_at_ms"?: number | null,"org_id"?: string | null,"payload"?: Json | null,"price_snapshot"?: Json | null,"project"?: string | null,"provider"?: string | null,"queue_position"?: number | null,"release_reason"?: string | null,"reply_ended_at"?: string | null,"request_hash"?: string | null,"request_id"?: string | null,"requested_model"?: string | null,"resend_cost_usd"?: number | null,"resend_freed_at"?: string | null,"reserved_fal_usd"?: number | null,"result_error_at"?: string | null,"run_id"?: string | null,"sample_sha256"?: string | null,"settled_at"?: string | null,"settled_credits"?: number | null,"settled_fal_usd"?: number | null,"spend_day"?: string | null,"status"?: string | null,"submit_args"?: Json | null,"submit_attempts"?: number,"super_org_id"?: string | null,"unit"?: string | null,"unit_price"?: number | null,"updated_at"?: string,"user_id": string,"vendor_status"?: number | null
                   }
                   Update: {
-                    "actual_credits"?: number | null,"alias_of"?: string | null,"billing_account_id"?: string,"cancel_requested"?: boolean,"captured"?: boolean,"captured_at"?: string | null,"captured_fal_usd"?: number | null,"character"?: string | null,"client_code"?: string | null,"client_message"?: string | null,"consent_at"?: string | null,"created_at"?: string,"dispatched_at"?: string | null,"end_customer_ref"?: string | null,"endpoint"?: string | null,"estimated_credits"?: number | null,"fal_body"?: Json | null,"fal_cancel_url"?: string | null,"fal_request_id"?: string | null,"fal_response_url"?: string | null,"fal_status_url"?: string | null,"first_reject_at_ms"?: number | null,"held_allocation"?: number | null,"held_sponsored"?: number | null,"held_top_up"?: number | null,"hold_expires_at"?: string | null,"hold_id"?: string | null,"id"?: string,"media"?: Json | null,"next_attempt_at_ms"?: number | null,"org_id"?: string | null,"payload"?: Json | null,"price_snapshot"?: Json | null,"project"?: string | null,"provider"?: string | null,"queue_position"?: number | null,"release_reason"?: string | null,"request_id"?: string | null,"requested_model"?: string | null,"reserved_fal_usd"?: number | null,"run_id"?: string | null,"sample_sha256"?: string | null,"settled_at"?: string | null,"settled_credits"?: number | null,"settled_fal_usd"?: number | null,"spend_day"?: string | null,"status"?: string | null,"submit_args"?: Json | null,"submit_attempts"?: number,"super_org_id"?: string | null,"unit"?: string | null,"unit_price"?: number | null,"updated_at"?: string,"user_id"?: string,"vendor_status"?: number | null
+                    "actual_credits"?: number | null,"alias_of"?: string | null,"billing_account_id"?: string,"cancel_requested"?: boolean,"captured"?: boolean,"captured_at"?: string | null,"captured_fal_usd"?: number | null,"character"?: string | null,"client_code"?: string | null,"client_message"?: string | null,"consent_at"?: string | null,"created_at"?: string,"dispatched_at"?: string | null,"end_customer_ref"?: string | null,"endpoint"?: string | null,"estimated_credits"?: number | null,"fal_body"?: Json | null,"fal_cancel_url"?: string | null,"fal_request_id"?: string | null,"fal_response_url"?: string | null,"fal_status_url"?: string | null,"first_reject_at_ms"?: number | null,"generation_id"?: string | null,"held_allocation"?: number | null,"held_sponsored"?: number | null,"held_top_up"?: number | null,"hold_expires_at"?: string | null,"hold_id"?: string | null,"id"?: string,"media"?: Json | null,"next_attempt_at_ms"?: number | null,"org_id"?: string | null,"payload"?: Json | null,"price_snapshot"?: Json | null,"project"?: string | null,"provider"?: string | null,"queue_position"?: number | null,"release_reason"?: string | null,"reply_ended_at"?: string | null,"request_hash"?: string | null,"request_id"?: string | null,"requested_model"?: string | null,"resend_cost_usd"?: number | null,"resend_freed_at"?: string | null,"reserved_fal_usd"?: number | null,"result_error_at"?: string | null,"run_id"?: string | null,"sample_sha256"?: string | null,"settled_at"?: string | null,"settled_credits"?: number | null,"settled_fal_usd"?: number | null,"spend_day"?: string | null,"status"?: string | null,"submit_args"?: Json | null,"submit_attempts"?: number,"super_org_id"?: string | null,"unit"?: string | null,"unit_price"?: number | null,"updated_at"?: string,"user_id"?: string,"vendor_status"?: number | null
                   }
                   Relationships: [
                     {
@@ -345,44 +331,30 @@ isOneToOne: true
       referencedColumns: ["id"]
     }
                   ]
-                },"media_catalog_policy": {
-                  Row: {
-                    "id": string,"last_report": NonNullable<Json>,"makers": (string)[],"max_models": number,"new_release_days": number,"updated_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "id": string,"last_report"?: NonNullable<Json>,"makers": (string)[],"max_models"?: number,"new_release_days"?: number,"updated_at"?: string
-                  }
-                  Update: {
-                    "id"?: string,"last_report"?: NonNullable<Json>,"makers"?: (string)[],"max_models"?: number,"new_release_days"?: number,"updated_at"?: string
-                  }
-                  Relationships: [
-                    
-                  ]
                 },"media_job_attempts": {
                   Row: {
-                    "args": NonNullable<Json>,"attempt_n": number,"cancel_url": string | null,"created_at": string,"error_message": string | null,"failure_reason": string | null,"hold_id": string,"http_status": number | null,"idempotency_key": string,"latency_ms": number | null,"price_snapshot": NonNullable<Json>,"response_url": string | null,"run_id": string,"status": string,"status_url": string | null,"updated_at": string,"vendor": string,"vendor_model_id": string,"vendor_request_id": string | null
+                    "args": NonNullable<Json>,"attempt_n": number,"billed_usd": number | null,"cancel_url": string | null,"created_at": string,"error_message": string | null,"failure_reason": string | null,"hold_id": string,"http_status": number | null,"idempotency_key": string,"latency_ms": number | null,"price_snapshot": NonNullable<Json>,"response_url": string | null,"result": Json | null,"result_at": string | null,"result_state": string | null,"run_id": string,"status": string,"status_url": string | null,"updated_at": string,"vendor": string,"vendor_model_id": string,"vendor_request_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "args": NonNullable<Json>,"attempt_n": number,"cancel_url"?: string | null,"created_at"?: string,"error_message"?: string | null,"failure_reason"?: string | null,"hold_id": string,"http_status"?: number | null,"idempotency_key": string,"latency_ms"?: number | null,"price_snapshot": NonNullable<Json>,"response_url"?: string | null,"run_id": string,"status"?: string,"status_url"?: string | null,"updated_at"?: string,"vendor": string,"vendor_model_id": string,"vendor_request_id"?: string | null
+                    "args": NonNullable<Json>,"attempt_n": number,"billed_usd"?: number | null,"cancel_url"?: string | null,"created_at"?: string,"error_message"?: string | null,"failure_reason"?: string | null,"hold_id": string,"http_status"?: number | null,"idempotency_key": string,"latency_ms"?: number | null,"price_snapshot": NonNullable<Json>,"response_url"?: string | null,"result"?: Json | null,"result_at"?: string | null,"result_state"?: string | null,"run_id": string,"status"?: string,"status_url"?: string | null,"updated_at"?: string,"vendor": string,"vendor_model_id": string,"vendor_request_id"?: string | null
                   }
                   Update: {
-                    "args"?: NonNullable<Json>,"attempt_n"?: number,"cancel_url"?: string | null,"created_at"?: string,"error_message"?: string | null,"failure_reason"?: string | null,"hold_id"?: string,"http_status"?: number | null,"idempotency_key"?: string,"latency_ms"?: number | null,"price_snapshot"?: NonNullable<Json>,"response_url"?: string | null,"run_id"?: string,"status"?: string,"status_url"?: string | null,"updated_at"?: string,"vendor"?: string,"vendor_model_id"?: string,"vendor_request_id"?: string | null
+                    "args"?: NonNullable<Json>,"attempt_n"?: number,"billed_usd"?: number | null,"cancel_url"?: string | null,"created_at"?: string,"error_message"?: string | null,"failure_reason"?: string | null,"hold_id"?: string,"http_status"?: number | null,"idempotency_key"?: string,"latency_ms"?: number | null,"price_snapshot"?: NonNullable<Json>,"response_url"?: string | null,"result"?: Json | null,"result_at"?: string | null,"result_state"?: string | null,"run_id"?: string,"status"?: string,"status_url"?: string | null,"updated_at"?: string,"vendor"?: string,"vendor_model_id"?: string,"vendor_request_id"?: string | null
                   }
                   Relationships: [
                     
                   ]
                 },"media_jobs": {
                   Row: {
-                    "approved_credits": number | null,"billing_account_id": string,"cost_row_id": string | null,"created_at": string,"held_credits": number | null,"id": string,"model_id": string,"payload": Json | null,"percent_off_applied": number,"promotion_id": string | null,"quoted_cost_usd": number | null,"quoted_price_credits": number | null,"run_id": string,"settings_row_id": string | null,"settle_state": string | null,"settled_at": string | null,"settled_cost_usd": number | null,"settled_price_credits": number | null,"state": string,"updated_at": string,"user_id": string,"vendor": string | null,"vendor_request_id": string | null
+                    "absorbed_credits": number | null,"absorbed_reason": string | null,"absorbed_usd": number | null,"approved_credits": number | null,"billing_account_id": string,"client_ref": Json | null,"cost_row_id": string | null,"created_at": string,"error": Json | null,"finalizing_until": string | null,"held_credits": number | null,"id": string,"last_checked_at": string | null,"model_id": string,"outputs": Json | null,"payload": Json | null,"percent_off_applied": number,"price_lines": Json | null,"promotion_id": string | null,"quoted_cost_usd": number | null,"quoted_price_credits": number | null,"run_id": string,"settings_row_id": string | null,"settle_state": string | null,"settled_at": string | null,"settled_cost_usd": number | null,"settled_price_credits": number | null,"state": string,"updated_at": string,"user_id": string,"vendor": string | null,"vendor_request_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "approved_credits"?: number | null,"billing_account_id": string,"cost_row_id"?: string | null,"created_at"?: string,"held_credits"?: number | null,"id": string,"model_id": string,"payload"?: Json | null,"percent_off_applied"?: number,"promotion_id"?: string | null,"quoted_cost_usd"?: number | null,"quoted_price_credits"?: number | null,"run_id": string,"settings_row_id"?: string | null,"settle_state"?: string | null,"settled_at"?: string | null,"settled_cost_usd"?: number | null,"settled_price_credits"?: number | null,"state"?: string,"updated_at"?: string,"user_id": string,"vendor"?: string | null,"vendor_request_id"?: string | null
+                    "absorbed_credits"?: number | null,"absorbed_reason"?: string | null,"absorbed_usd"?: number | null,"approved_credits"?: number | null,"billing_account_id": string,"client_ref"?: Json | null,"cost_row_id"?: string | null,"created_at"?: string,"error"?: Json | null,"finalizing_until"?: string | null,"held_credits"?: number | null,"id": string,"last_checked_at"?: string | null,"model_id": string,"outputs"?: Json | null,"payload"?: Json | null,"percent_off_applied"?: number,"price_lines"?: Json | null,"promotion_id"?: string | null,"quoted_cost_usd"?: number | null,"quoted_price_credits"?: number | null,"run_id": string,"settings_row_id"?: string | null,"settle_state"?: string | null,"settled_at"?: string | null,"settled_cost_usd"?: number | null,"settled_price_credits"?: number | null,"state"?: string,"updated_at"?: string,"user_id": string,"vendor"?: string | null,"vendor_request_id"?: string | null
                   }
                   Update: {
-                    "approved_credits"?: number | null,"billing_account_id"?: string,"cost_row_id"?: string | null,"created_at"?: string,"held_credits"?: number | null,"id"?: string,"model_id"?: string,"payload"?: Json | null,"percent_off_applied"?: number,"promotion_id"?: string | null,"quoted_cost_usd"?: number | null,"quoted_price_credits"?: number | null,"run_id"?: string,"settings_row_id"?: string | null,"settle_state"?: string | null,"settled_at"?: string | null,"settled_cost_usd"?: number | null,"settled_price_credits"?: number | null,"state"?: string,"updated_at"?: string,"user_id"?: string,"vendor"?: string | null,"vendor_request_id"?: string | null
+                    "absorbed_credits"?: number | null,"absorbed_reason"?: string | null,"absorbed_usd"?: number | null,"approved_credits"?: number | null,"billing_account_id"?: string,"client_ref"?: Json | null,"cost_row_id"?: string | null,"created_at"?: string,"error"?: Json | null,"finalizing_until"?: string | null,"held_credits"?: number | null,"id"?: string,"last_checked_at"?: string | null,"model_id"?: string,"outputs"?: Json | null,"payload"?: Json | null,"percent_off_applied"?: number,"price_lines"?: Json | null,"promotion_id"?: string | null,"quoted_cost_usd"?: number | null,"quoted_price_credits"?: number | null,"run_id"?: string,"settings_row_id"?: string | null,"settle_state"?: string | null,"settled_at"?: string | null,"settled_cost_usd"?: number | null,"settled_price_credits"?: number | null,"state"?: string,"updated_at"?: string,"user_id"?: string,"vendor"?: string | null,"vendor_request_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -392,22 +364,10 @@ isOneToOne: false
       referencedRelation: "billing_accounts"
       referencedColumns: ["id"]
     },{
-      foreignKeyName: "media_jobs_cost_row_id_fkey"
-      columns: ["cost_row_id"]
-isOneToOne: false
-      referencedRelation: "media_vendor_cost_history"
-      referencedColumns: ["id"]
-    },{
       foreignKeyName: "media_jobs_model_id_fkey"
       columns: ["model_id"]
 isOneToOne: false
       referencedRelation: "media_models"
-      referencedColumns: ["id"]
-    },{
-      foreignKeyName: "media_jobs_promotion_id_fkey"
-      columns: ["promotion_id"]
-isOneToOne: false
-      referencedRelation: "media_price_promotions"
       referencedColumns: ["id"]
     },{
       foreignKeyName: "media_jobs_settings_row_id_fkey"
@@ -420,46 +380,6 @@ isOneToOne: false
       columns: ["user_id"]
 isOneToOne: false
       referencedRelation: "users"
-      referencedColumns: ["id"]
-    }
-                  ]
-                },"media_model_overrides": {
-                  Row: {
-                    "model_id": string,"patch": NonNullable<Json>,"updated_at": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "model_id": string,"patch"?: NonNullable<Json>,"updated_at"?: string
-                  }
-                  Update: {
-                    "model_id"?: string,"patch"?: NonNullable<Json>,"updated_at"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "media_model_overrides_model_id_fkey"
-      columns: ["model_id"]
-isOneToOne: true
-      referencedRelation: "media_models"
-      referencedColumns: ["id"]
-    }
-                  ]
-                },"media_model_routes": {
-                  Row: {
-                    "available": boolean,"created_at": string,"id": string,"last_checked_at": string | null,"last_error": string | null,"model_id": string,"pricing": Json | null,"updated_at": string,"vendor": string,"vendor_input_schema": NonNullable<Json>,"vendor_model_id": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "available"?: boolean,"created_at"?: string,"id"?: string,"last_checked_at"?: string | null,"last_error"?: string | null,"model_id": string,"pricing"?: Json | null,"updated_at"?: string,"vendor": string,"vendor_input_schema"?: NonNullable<Json>,"vendor_model_id": string
-                  }
-                  Update: {
-                    "available"?: boolean,"created_at"?: string,"id"?: string,"last_checked_at"?: string | null,"last_error"?: string | null,"model_id"?: string,"pricing"?: Json | null,"updated_at"?: string,"vendor"?: string,"vendor_input_schema"?: NonNullable<Json>,"vendor_model_id"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "media_model_routes_model_id_fkey"
-      columns: ["model_id"]
-isOneToOne: false
-      referencedRelation: "media_models"
       referencedColumns: ["id"]
     }
                   ]
@@ -477,19 +397,25 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
-                },"media_price_promotions": {
+                },"media_prices": {
                   Row: {
-                    "allow_below_cost": boolean,"applies_category": string | null,"applies_to": string,"applies_vendor": string | null,"created_at": string,"ended_early_at": string | null,"ends_at": string,"id": string,"model_paths": (string)[],"name": string,"percent_off": number,"show_countdown": boolean,"starts_at": string
+                    "campaign_credits": number | null,"campaign_ends_at": string | null,"changed_by": string,"cost_usd": number,"created_at": string,"id": string,"included": number,"meter": string,"min_units": number,"per": number,"round_up": boolean,"source_text": string,"valid_from": string,"valid_to": string | null,"vendor": string,"vendor_checked_at": string | null,"vendor_cost_now_usd": number | null,"vendor_discount_percent": number | null,"vendor_model_id": string,"when_settings": NonNullable<Json>
                   }
                   ComputedFields: never
                   Insert: {
-                    "allow_below_cost"?: boolean,"applies_category"?: string | null,"applies_to": string,"applies_vendor"?: string | null,"created_at"?: string,"ended_early_at"?: string | null,"ends_at": string,"id"?: string,"model_paths"?: (string)[],"name": string,"percent_off": number,"show_countdown"?: boolean,"starts_at": string
+                    "campaign_credits"?: number | null,"campaign_ends_at"?: string | null,"changed_by": string,"cost_usd": number,"created_at"?: string,"id"?: string,"included"?: number,"meter": string,"min_units"?: number,"per"?: number,"round_up"?: boolean,"source_text"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor": string,"vendor_checked_at"?: string | null,"vendor_cost_now_usd"?: number | null,"vendor_discount_percent"?: number | null,"vendor_model_id": string,"when_settings"?: NonNullable<Json>
                   }
                   Update: {
-                    "allow_below_cost"?: boolean,"applies_category"?: string | null,"applies_to"?: string,"applies_vendor"?: string | null,"created_at"?: string,"ended_early_at"?: string | null,"ends_at"?: string,"id"?: string,"model_paths"?: (string)[],"name"?: string,"percent_off"?: number,"show_countdown"?: boolean,"starts_at"?: string
+                    "campaign_credits"?: number | null,"campaign_ends_at"?: string | null,"changed_by"?: string,"cost_usd"?: number,"created_at"?: string,"id"?: string,"included"?: number,"meter"?: string,"min_units"?: number,"per"?: number,"round_up"?: boolean,"source_text"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor"?: string,"vendor_checked_at"?: string | null,"vendor_cost_now_usd"?: number | null,"vendor_discount_percent"?: number | null,"vendor_model_id"?: string,"when_settings"?: NonNullable<Json>
                   }
                   Relationships: [
-                    
+                    {
+      foreignKeyName: "media_prices_vendor_vendor_model_id_fkey"
+      columns: ["vendor","vendor_model_id"]
+isOneToOne: false
+      referencedRelation: "media_vendor_models"
+      referencedColumns: ["vendor","vendor_model_id"]
+    }
                   ]
                 },"media_pricing_audit_log": {
                   Row: {
@@ -565,47 +491,25 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
-                },"media_sync_runs": {
+                },"media_vendor_models": {
                   Row: {
-                    "cursor_checkpoint": NonNullable<Json>,"id": string,"locked_until": string,"updated_at": string
+                    "always_ask": boolean,"cost_check": Json | null,"created_at": string,"example": NonNullable<Json>,"id": string,"input_schema": NonNullable<Json>,"job": string,"measure": NonNullable<Json>,"model_id": string,"off_at": string | null,"off_by": string | null,"price_problem": Json | null,"retires_at": string | null,"send": NonNullable<Json>,"updated_at": string,"vendor": string,"vendor_model_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "cursor_checkpoint"?: NonNullable<Json>,"id"?: string,"locked_until"?: string,"updated_at"?: string
+                    "always_ask"?: boolean,"cost_check"?: Json | null,"created_at"?: string,"example"?: NonNullable<Json>,"id"?: string,"input_schema": NonNullable<Json>,"job": string,"measure"?: NonNullable<Json>,"model_id": string,"off_at"?: string | null,"off_by"?: string | null,"price_problem"?: Json | null,"retires_at"?: string | null,"send"?: NonNullable<Json>,"updated_at"?: string,"vendor": string,"vendor_model_id": string
                   }
                   Update: {
-                    "cursor_checkpoint"?: NonNullable<Json>,"id"?: string,"locked_until"?: string,"updated_at"?: string
+                    "always_ask"?: boolean,"cost_check"?: Json | null,"created_at"?: string,"example"?: NonNullable<Json>,"id"?: string,"input_schema"?: NonNullable<Json>,"job"?: string,"measure"?: NonNullable<Json>,"model_id"?: string,"off_at"?: string | null,"off_by"?: string | null,"price_problem"?: Json | null,"retires_at"?: string | null,"send"?: NonNullable<Json>,"updated_at"?: string,"vendor"?: string,"vendor_model_id"?: string
                   }
                   Relationships: [
-                    
-                  ]
-                },"media_vendor_cost_history": {
-                  Row: {
-                    "cost_usd": number,"created_at": string,"honour_vendor_sale_end": boolean,"id": string,"list_cost_usd": number | null,"model_path": string,"source": string,"tier_key": string,"valid_from": string,"valid_to": string | null,"vendor": string,"vendor_discount_pct": number,"vendor_sale": boolean,"vendor_sale_ends_at": string | null
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "cost_usd": number,"created_at"?: string,"honour_vendor_sale_end"?: boolean,"id"?: string,"list_cost_usd"?: number | null,"model_path": string,"source": string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor": string,"vendor_discount_pct"?: number,"vendor_sale"?: boolean,"vendor_sale_ends_at"?: string | null
-                  }
-                  Update: {
-                    "cost_usd"?: number,"created_at"?: string,"honour_vendor_sale_end"?: boolean,"id"?: string,"list_cost_usd"?: number | null,"model_path"?: string,"source"?: string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor"?: string,"vendor_discount_pct"?: number,"vendor_sale"?: boolean,"vendor_sale_ends_at"?: string | null
-                  }
-                  Relationships: [
-                    
-                  ]
-                },"media_vendor_cost_overrides": {
-                  Row: {
-                    "cost_usd": number,"created_at": string,"id": string,"model_path": string,"note": string | null,"screenshot_url": string | null,"source": string,"tier_key": string,"valid_from": string,"valid_to": string | null,"vendor": string
-                  }
-                  ComputedFields: never
-                  Insert: {
-                    "cost_usd": number,"created_at"?: string,"id"?: string,"model_path": string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor": string
-                  }
-                  Update: {
-                    "cost_usd"?: number,"created_at"?: string,"id"?: string,"model_path"?: string,"note"?: string | null,"screenshot_url"?: string | null,"source"?: string,"tier_key"?: string,"valid_from"?: string,"valid_to"?: string | null,"vendor"?: string
-                  }
-                  Relationships: [
-                    
+                    {
+      foreignKeyName: "media_vendor_models_model_id_fkey"
+      columns: ["model_id"]
+isOneToOne: false
+      referencedRelation: "media_models"
+      referencedColumns: ["id"]
+    }
                   ]
                 },"memberships": {
                   Row: {
@@ -673,6 +577,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"payments": {
+                  Row: {
+                    "amount_minor": number,"billing_account_id": string | null,"created_at": string,"currency": string,"failure_reason": string | null,"id": string,"kind": string,"method": string | null,"paid_at": string,"refunded_minor": number,"status": string,"subscription_id": string | null,"updated_at": string,"user_id": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "amount_minor": number,"billing_account_id"?: string | null,"created_at"?: string,"currency": string,"failure_reason"?: string | null,"id": string,"kind"?: string,"method"?: string | null,"paid_at": string,"refunded_minor"?: number,"status": string,"subscription_id"?: string | null,"updated_at"?: string,"user_id"?: string | null
+                  }
+                  Update: {
+                    "amount_minor"?: number,"billing_account_id"?: string | null,"created_at"?: string,"currency"?: string,"failure_reason"?: string | null,"id"?: string,"kind"?: string,"method"?: string | null,"paid_at"?: string,"refunded_minor"?: number,"status"?: string,"subscription_id"?: string | null,"updated_at"?: string,"user_id"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "payments_billing_account_id_fkey"
+      columns: ["billing_account_id"]
+isOneToOne: false
+      referencedRelation: "billing_accounts"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"razorpay_subscriptions": {
                   Row: {
                     "activated_at": string | null,"affiliate_id": string | null,"being_replaced_by": string | null,"billing_account_id": string | null,"cancel_at_cycle_end": boolean | null,"cancelled_at": string | null,"charge_count": number,"completed_at": string | null,"coupon_applied": boolean | null,"coupon_code": string | null,"coupon_type": string | null,"created_at": string,"credits": number | null,"credits_used": number | null,"discount_amount": string | null,"expires_at": string | null,"grace_period_ends_at": string | null,"halted_at": string | null,"id": string,"initial_credits": number | null,"invoice_paid_at": string | null,"last_payment_amount": number | null,"last_payment_at": string | null,"last_payment_failure": Json | null,"last_payment_id": string | null,"notes": Json | null,"paused_at": string | null,"payment_method": string | null,"payment_method_updated_at": string | null,"plan_type": string | null,"replacing_subscription_id": string | null,"resumed_at": string | null,"status": string | null,"updated_at": string,"will_activate_at": string | null,"will_cancel_at": string | null
@@ -695,14 +619,14 @@ isOneToOne: false
                   ]
                 },"razorpay_webhook_events": {
                   Row: {
-                    "event_id": string,"event_type": string | null,"received_at": string
+                    "event_id": string,"event_type": string | null,"finished_at": string | null,"received_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "event_id": string,"event_type"?: string | null,"received_at"?: string
+                    "event_id": string,"event_type"?: string | null,"finished_at"?: string | null,"received_at"?: string
                   }
                   Update: {
-                    "event_id"?: string,"event_type"?: string | null,"received_at"?: string
+                    "event_id"?: string,"event_type"?: string | null,"finished_at"?: string | null,"received_at"?: string
                   }
                   Relationships: [
                     
@@ -799,16 +723,7 @@ isOneToOne: false
                 }
           }
           Functions: {
-            "media_price_sale":
-{ Args: { "p_at"?: string,"p_model_path": string,"p_tier_key"?: string,"p_vendor": string }; Returns: {
-              "ends_at": string,"now_price_credits": number,"show_countdown": boolean,"was_price_credits": number
-            }[]
-                           },
-"resolve_media_price":
-{ Args: { "p_at"?: string,"p_live_cost_usd"?: number,"p_live_list_cost_usd"?: number,"p_model_path": string,"p_scale"?: number,"p_tier_key"?: string,"p_vendor": string }; Returns: {
-              "cost_row_id": string,"cost_source": string,"floor_applied": boolean,"percent_off_applied": number,"price_credits": number,"promotion_id": string,"settings_row_id": string,"vendor_cost_usd": number
-            }[]
-                           }
+            [_ in never]: never
           }
           Enums: {
             [_ in never]: never

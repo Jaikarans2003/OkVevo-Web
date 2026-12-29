@@ -185,6 +185,8 @@ export function customerModel(input: {
   requestedModel?: string | null;
   model?: string | null;
   provider?: string | null;
+  /** 'Image' or 'Video': the type of the product a media job made (mediaTypeSql). It wins over the lists here. */
+  mediaType?: string | null;
   catalogName?: (id: string) => string | null;
 }): { label: string; jobType: CustomerJobType } {
   const requested = input.requestedModel?.trim() || '';
@@ -208,7 +210,8 @@ export function customerModel(input: {
   label = stripVendors(label) || 'Unknown';
 
   let jobType: CustomerJobType = 'Chat';
-  if (provider === 'tavily' || key.startsWith('tavily-')) jobType = 'Search';
+  if (input.mediaType === 'Image' || input.mediaType === 'Video') jobType = input.mediaType;
+  else if (provider === 'tavily' || key.startsWith('tavily-')) jobType = 'Search';
   else if (media) jobType = media.jobType;
   else if (provider === 'fal') jobType = 'Video';
   return { label, jobType };

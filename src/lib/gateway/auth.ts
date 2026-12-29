@@ -23,7 +23,7 @@ export async function uidFromIdToken(request: NextRequest): Promise<RequestUser 
     return {
       uid: decoded.uid,
       email: decoded.email || '',
-      name: decoded.name || 'Nia user',
+      name: decoded.name || 'OkVevo user',
     };
   } catch {
     return null;

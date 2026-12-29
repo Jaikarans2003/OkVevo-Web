@@ -3,8 +3,8 @@
  * Static scan only — no DB. A route is billable when its transitive import
  * graph reaches a CALL of reserveCredits / reserveFalRun / applyReserve via a
  * named import of the symbol. Import-graph alone is not enough: webhooks/fal,
- * cron/fal-dispatch, cron/fal-drift and fal/quote all import handleQueue.ts,
- * but they import its settle/dispatch/quote exports — never the one export
+ * cron/fal-dispatch and cron/fal-drift all import handleQueue.ts,
+ * but they import its settle/dispatch exports — never the one export
  * (handleFalQueue) whose call chain reaches reserveFalRun — so per-consumer
  * the scan tracks which exported functions actually reach the reserve call.
  *
@@ -22,7 +22,6 @@ const CHECK_FILE = /\.(ledgercheck|selfcheck|emulator|test|spec)\.tsx?$/
 
 const EXPECTED_BILLABLE = [
   'src/app/api/gateway/chat/completions/route.ts',
-  'src/app/api/gateway/fal/queue/[...path]/route.ts',
   'src/app/api/gateway/media/queue/[...path]/route.ts',
   'src/app/api/gateway/tavily/[action]/route.ts',
 ]
@@ -35,16 +34,18 @@ const EXPECTED_BILLABLE = [
  * - WALLET: the definition site.
  * - orgContext: resolvePayingWallet's sanctioned personal fallback (header absent).
  * - debit: grantCredits idempotent re-read; reserve paths lock resolvePayingWallet's id.
- * - handleQueue: fal queue slot/status VIEW (slotView) plus the legacy no-stamped-wallet
- *   fallback in the poll-time release gate; the gate itself checks the job's wallet
- *   (job.billing_account_id) via getBillingById, never the caller's personal plan.
- *   It never debits — the paying wallet comes from reserveFalRun → resolvePayingWallet.
+ * - handleQueue: fal queue slot/status VIEW (slotView).
+ * - dispatch: the legacy no-stamped-wallet fallback in the poll-time release gate
+ *   (payingWalletEligible); the gate itself checks the job's wallet (job.billing_account_id)
+ *   via getBillingById, never the caller's personal plan.
+ *   Neither debits — the paying wallet comes from reserveFalRun → resolvePayingWallet.
  */
 const ALLOWED_PERSONAL_READERS = new Set([
   WALLET,
   'src/lib/orgs/orgContext.ts',
   'src/lib/gateway/debit.ts',
   'src/lib/fal/handleQueue.ts',
+  'src/lib/fal/dispatch.ts',
 ])
 
 /** Reserve entry symbols a billable route may call. */
@@ -280,7 +281,7 @@ billable.sort()
 assert.deepEqual(
   billable,
   EXPECTED_BILLABLE,
-  `billable route set drifted; expected exactly chat/completions, fal/queue/[...path], media/queue/[...path], tavily/[action]; got: ${billable.join(', ')}`
+  `billable route set drifted; expected exactly chat/completions, media/queue/[...path], tavily/[action]; got: ${billable.join(', ')}`
 )
 
 // --- 3. applyReserve is internal to the gateway reserve module --------------

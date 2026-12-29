@@ -16,6 +16,7 @@ import {
   insufficientCreditsResponse,
   invalidTokenResponse,
 } from '@/lib/gateway/httpErrors';
+import { withoutSupplier } from '@/lib/gateway/sse';
 import {
   endCustomerRefFromRequest,
   orgPublicIdFromRequest,
@@ -53,7 +54,10 @@ export async function handleTavily(
   } catch {
     return invalidTokenResponse();
   }
-  if (!tavilyServerKey()) return jsonError(500, 'TAVILY_API_KEY missing');
+  if (!tavilyServerKey()) {
+    console.error('gateway: TAVILY_API_KEY missing');
+    return jsonError(500, 'Something went wrong on our side. You were not charged.');
+  }
   const orgPublicId = orgPublicIdFromRequest(request);
   const endCustomerRef = endCustomerRefFromRequest(request);
 
@@ -94,8 +98,8 @@ export async function handleTavily(
     if (err instanceof PlanNotActiveError) {
       return jsonError(403, 'plan not active');
     }
-    if (err instanceof InFlightBudgetError) return inFlightBudgetResponse();
-    if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse();
+    if (err instanceof InFlightBudgetError) return inFlightBudgetResponse(undefined, err.shortfall?.message);
+    if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
     throw err;
   }
 
@@ -106,12 +110,12 @@ export async function handleTavily(
   } catch (err) {
     console.error('tavily proxy failed', err);
     await releaseCredits(requestId);
-    return jsonError(502, 'Tavily request failed');
+    return jsonError(502, 'The web search did not answer. You were not charged. Please try again.');
   }
 
   if (proxied.status >= 400) {
     await releaseCredits(requestId);
-    return new NextResponse(proxied.text, {
+    return new NextResponse(withoutSupplier(proxied.text), {
       status: proxied.status,
       headers: { 'Content-Type': 'application/json' },
     });

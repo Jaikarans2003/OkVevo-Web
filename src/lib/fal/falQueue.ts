@@ -1,6 +1,6 @@
 /**
  * Per-user Fal concurrency. One map for every metered Fal submit
- * (Nia image/video tools and the drama skill).
+ * (the app's image and video tools).
  *
  * Running = jobs we have handed to Fal (reserved / submitted).
  * Queued jobs hold credits but do not take a slot.
@@ -18,7 +18,7 @@
  *
  * Queue safety cap: 100 jobs per user. Balance is the real bound; 100
  * stops a tiny-job loop from writing unbounded Firestore docs. A long
- * drama plus retries fits under it.
+ * batch plus retries fits under it.
  *
  * Fal account concurrency (https://fal.ai/docs/documentation/model-apis/concurrency-limits):
  * new accounts start at 2 IN_PROGRESS requests and scale with paid invoices
@@ -28,6 +28,12 @@
  */
 
 export const PLAN_SLOTS = { starter: 2, pro: 5, max: 10 } as const;
+
+/**
+ * Chat replies one person may have running at the same time, also inside a company.
+ * A normal message uses up to 2 (the reply and the chat's title), each helper 1 more.
+ */
+export const CHAT_SLOTS = { starter: 3, pro: 6, max: 12 } as const;
 
 /** ponytail: fixed cap. Upgrade: derive from balance / cheapest job. */
 export const QUEUE_CAP = 100;
@@ -42,17 +48,21 @@ export type SlotDecision =
 
 const warnedPlans = new Set<string>();
 
-export function slotsForPlan(plan: unknown, planStatus: unknown): SlotDecision {
+export function slotsForPlan(
+  plan: unknown,
+  planStatus: unknown,
+  slots: Record<PlanName, number> = PLAN_SLOTS
+): SlotDecision {
   if (planStatus !== 'active') return { admit: false, reason: 'plan_not_active' };
   if (plan === 'starter' || plan === 'pro' || plan === 'max') {
-    return { admit: true, slots: PLAN_SLOTS[plan] };
+    return { admit: true, slots: slots[plan] };
   }
   const key = JSON.stringify(plan);
   if (!warnedPlans.has(key)) {
     warnedPlans.add(key);
     console.warn(`fal queue: unknown active plan ${key}; using starter slots`);
   }
-  return { admit: true, slots: PLAN_SLOTS.starter };
+  return { admit: true, slots: slots.starter };
 }
 
 export type QueueDoc = { running: string[]; queued: string[] };
@@ -143,14 +153,6 @@ export function releaseAndDispatch(
     },
     slots
   );
-}
-
-/** Definite Fal rejection: drop the slot and stand at the head. Hold stays. */
-export function requeueAtHead(state: QueueDoc, holdId: string): QueueDoc {
-  return {
-    running: state.running.filter((id) => id !== holdId),
-    queued: [holdId, ...state.queued.filter((id) => id !== holdId)],
-  };
 }
 
 /** Fill newly available slots (upgrade, or a missed finish). FIFO. Does not cancel running jobs. */

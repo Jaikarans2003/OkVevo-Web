@@ -12,10 +12,12 @@ import {
   getBillingByUserId,
   getJob,
   insertCreditTransaction,
+  insertHold,
   insertJob,
   lockBillingById,
   lockBillingByUserId,
   lockJob,
+  lockOwnWallet,
   updateBillingById,
   updateBillingByUserId,
   updateJob,
@@ -23,24 +25,26 @@ import {
 import { decideIdempotency, type IdemRow } from '@/lib/fal/idempotency';
 import { canTransition } from '@/lib/fal/jobMachine';
 
-import { applySpendClose, applySpendRelease, type SpendDaily } from '@/lib/fal/dramaSwitches';
 import { refreshAllocationIfDue } from '@/lib/billing/allocation';
 import {
   loadAllocationLots,
-  remainingForSubscription,
+  keptOnRefresh,
   remainingByLot,
   takeFromLots,
 } from '@/lib/billing/allocationLots';
 import { isEntitled } from '@/lib/billing/entitlement';
 import { writeAuditLog } from '@/lib/orgs/auditLog';
-import { admit, parseQueue, QueueFullError, slotsForPlan } from '@/lib/fal/falQueue';
+import { admit, CHAT_SLOTS, parseQueue, QueueFullError, slotsForPlan } from '@/lib/fal/falQueue';
 import { captureCreditsOn } from '@/lib/gateway/captureCredits';
+import type { MediaQuoteSnapshot } from '@/lib/fal/priceGate';
+import { insertMediaJobQueued } from '@/lib/media/jobs';
 import { nextAllocationGrantedTotal, nextTopUpPurchasedTotal } from '@/types/credits';
-import { clampDebitAmount, creditsFromTokens, hasPositiveRates, isRouterAliasModel, lookupModelRates, settleBillModel } from '@/lib/gateway/pricing';
+import { clampDebitAmount, creditsFromTokens, creditsFromUsd, hasPositiveRates, isRouterAliasModel, lookupModelRates, settleBillModel } from '@/lib/gateway/pricing';
 import {
   chatConcurrencyBlocked,
-  denialForFailedReserve,
+  creditShortfall,
   summarizeOpenHolds,
+  type CreditShortfall,
 } from '@/lib/gateway/reserveDenial';
 import {
   applyReconcile,
@@ -154,7 +158,7 @@ export function jobFromSnap(data: Record<string, unknown> | undefined): JobRecor
 
 export class InsufficientCreditsError extends Error {
   readonly code = 'insufficient_quota' as const;
-  constructor() {
+  constructor(readonly shortfall?: CreditShortfall) {
     super('insufficient credits');
     this.name = 'InsufficientCreditsError';
   }
@@ -170,7 +174,7 @@ export class PlanNotActiveError extends Error {
 
 export class InFlightBudgetError extends Error {
   readonly code = 'in_flight_budget_exhausted' as const;
-  constructor() {
+  constructor(readonly shortfall?: CreditShortfall) {
     super('in flight budget exhausted');
     this.name = 'InFlightBudgetError';
   }
@@ -196,7 +200,8 @@ export class OrgAccessDeniedError extends Error {
 /** Child orgs use the super-org's plan slots (§5.4); prepaid always admits. */
 async function slotsForPayingWallet(
   tx: TxSql,
-  billing: BillingAccountData
+  billing: BillingAccountData,
+  slots?: typeof CHAT_SLOTS
 ): Promise<ReturnType<typeof slotsForPlan>> {
   if (billing.accessMode === 'prepaid' && billing.ownerOrgId) {
     const parentRows = await tx`
@@ -205,11 +210,11 @@ async function slotsForPayingWallet(
     const parentId = parentRows[0]?.parent_id as string | undefined;
     if (parentId) {
       const parentBilling = await getBillingByOrgId(tx, parentId);
-      return slotsForPlan(parentBilling?.plan, 'active');
+      return slotsForPlan(parentBilling?.plan, 'active', slots);
     }
-    return slotsForPlan(billing.plan, 'active');
+    return slotsForPlan(billing.plan, 'active', slots);
   }
-  return slotsForPlan(billing.plan, readPlanStatus(billing));
+  return slotsForPlan(billing.plan, readPlanStatus(billing), slots);
 }
 
 /** Lock the wallet stamped on the job — never re-resolve by job.uid (§5.1). */
@@ -226,31 +231,40 @@ async function lockBillingForJob(
 /**
  * Open holds for this user, read inside the reserve transaction after the
  * billing_accounts lock so parallel chats cannot both pass a slot/budget check.
- * Null when the query cannot run: callers then keep today's 402.
+ * It must stay its own question: read together with the lock, it would not see what was
+ * written while waiting for that lock.
+ * `taken`: a job with this id exists already. `resent`: an open reply to the same message.
  */
 async function listOpenHolds(
   tx: TxSql,
-  uid: string
-): Promise<{ held: number; openChat: number } | null> {
-  try {
-    const rows = await tx`
-      select provider, status, held_allocation, held_top_up, estimated_credits
-      from gateway_jobs
-      where user_id = ${uid} and status in ${tx(Array.from(RELEASABLE))}
-    `;
-    return summarizeOpenHolds(
-      rows.map((r) => ({
-        provider: r.provider,
-        status: r.status,
-        heldAllocation: r.held_allocation,
-        heldTopUp: r.held_top_up,
-        estimatedCredits: r.estimated_credits,
-      }))
-    );
-  } catch (err) {
-    console.error('gateway: open hold query failed', err);
-    return null;
-  }
+  uid: string,
+  requestId: string,
+  requestHash: string | null
+): Promise<{ openChat: number; taken: boolean; resent: boolean }> {
+  const rows = await tx`
+    select id, user_id, provider, status, held_allocation, held_top_up, estimated_credits, request_hash,
+           (reply_ended_at is not null or hold_expires_at < now()) as reply_ended
+    from gateway_jobs
+    where (user_id = ${uid} and status in ${tx(Array.from(RELEASABLE))}) or id = ${requestId}
+  `;
+  const mine = rows.filter((r) => r.user_id === uid);
+  const { openChat } = summarizeOpenHolds(
+    mine.map((r) => ({
+      provider: r.provider,
+      status: r.status,
+      heldAllocation: r.held_allocation,
+      heldTopUp: r.held_top_up,
+      estimatedCredits: r.estimated_credits,
+      replyEnded: r.reply_ended,
+    }))
+  );
+  return {
+    openChat,
+    taken: rows.some((r) => r.id === requestId),
+    resent:
+      requestHash !== null &&
+      mine.some((r) => r.id !== requestId && r.provider === 'openrouter' && r.status === 'reserved' && r.request_hash === requestHash),
+  };
 }
 
 type SpendHold = {
@@ -272,6 +286,32 @@ async function applySpendHold(tx: TxSql, spend: SpendHold | null): Promise<void>
     insert into spend_daily (day, fal_usd_held) values (${spend.spendDay}, ${spend.reservedFalUsd})
     on conflict (day) do update set fal_usd_held = spend_daily.fal_usd_held + ${spend.reservedFalUsd}
   `;
+}
+
+export type SpendDaily = {
+  falUsd?: number;
+  falUsdHeld?: number;
+  creditsCharged?: number;
+  jobs?: number;
+};
+
+/** Close one hold into the daily spend row. Held never goes below 0. */
+export function applySpendClose(
+  current: SpendDaily | undefined,
+  delta: { reservedFalUsd: number; settledRawUsd: number; actualCredits: number }
+): Required<SpendDaily> {
+  return {
+    ...applySpendRelease(current, delta.reservedFalUsd),
+    falUsd: Number(current?.falUsd ?? 0) + Number(delta.settledRawUsd || 0),
+    creditsCharged: Number(current?.creditsCharged ?? 0) + Number(delta.actualCredits || 0),
+    jobs: Number(current?.jobs ?? 0) + 1,
+  };
+}
+
+/** Release a hold without settling. Held never goes below 0. */
+export function applySpendRelease(current: SpendDaily | undefined, reservedFalUsd: number): { falUsdHeld: number } {
+  const reserved = Math.max(0, Number(reservedFalUsd) || 0);
+  return { falUsdHeld: Math.max(0, Number(current?.falUsdHeld ?? 0) - reserved) };
 }
 
 function spendRowToData(row: Record<string, unknown> | undefined): SpendDaily | undefined {
@@ -317,6 +357,10 @@ export function writeSpendRelease(tx: TxSql, spend: SpendReleaseRead | null): vo
 
 export type GatewayJobFields = {
   uid: string;
+  /** OpenRouter generation id from the first reply chunk (chat). */
+  generationId?: string;
+  /** sha256 of the chat messages: an identical resend is the same answer. */
+  requestHash?: string;
   provider: GatewayProvider;
   estimatedCredits: number;
   status: JobRecord['status'];
@@ -331,16 +375,6 @@ export type GatewayJobFields = {
   falCancelUrl?: string;
   holdId?: string;
   payload?: unknown;
-  character?: string;
-  project?: string;
-  consentAt?: string;
-  sampleSha256?: string;
-  /** Server-measured reference media recorded at submit (drama rate-card jobs). */
-  media?: {
-    videos: { seconds: number }[];
-    audios: { seconds: number }[];
-    images: { width: number; height: number }[];
-  };
   priceSnapshot?: {
     endpoint: string;
     unit: string;
@@ -355,29 +389,103 @@ export type GatewayJobFields = {
 
 /** Chat/Tavily reserved-hold TTL (plan: > chat maxDuration 800s). Fal uses its own sweeps. */
 export const CHAT_HOLD_TTL_MS = 15 * 60 * 1000;
+/** How long a stopped chat reply keeps its hold before its OpenRouter generation record is read. */
+export const STOPPED_BILL_WAIT_MS = 2 * 60 * 1000;
 
-/** Read-only: would a hold of `credits` fit the paying wallet now? Same bucket rule as reserveCredits; no lock, no write. */
-export async function canAffordCredits(opts: {
+/** At most one earlier reply per user is freed by a resend in this window. */
+export const RESEND_FREE_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * The app resent the same messages (a stop, a dropped or silently dead connection):
+ * that is the same answer, so the latest earlier reply's hold is released (OkVevo
+ * absorbs that part; its bill is recorded by the sweeper) and only the resent reply
+ * is charged. Only one is freed per user per RESEND_FREE_WINDOW_MS (per user, not per
+ * request, so changing one character can't buy another free reply): any other
+ * earlier reply keeps its hold and is charged its real bill like any stopped reply.
+ * A released hold never settles; the chat route stops streaming it within a few
+ * seconds, so nobody gets a full answer for free.
+ */
+async function releaseResentReplies(uid: string, requestId: string, requestHash: string): Promise<void> {
+  const freed = await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${`resend:${uid}`}))`;
+    const [row] = await tx<{ id: string }[]>`
+      update gateway_jobs set resend_freed_at = now()
+       where id = (select id from gateway_jobs
+                    where user_id = ${uid} and provider = 'openrouter' and status = 'reserved'
+                      and request_hash = ${requestHash} and id <> ${requestId}
+                    order by created_at desc limit 1)
+         and not exists (select 1 from gateway_jobs
+                          where user_id = ${uid} and resend_freed_at > now() - make_interval(secs => ${RESEND_FREE_WINDOW_MS / 1000}))
+      returning id
+    `;
+    return row?.id;
+  });
+  if (freed) await releaseCredits(freed, { from: ['reserved'], patch: { releaseReason: 'resent' } });
+}
+
+/** What a wallet can still spend, over every bucket. */
+const spendable = (b: ReturnType<typeof readBalances>, creditLimit: number) =>
+  b.allocationBalance + b.topUpBalance + (b.sponsoredBalance ?? 0) + creditLimit;
+
+/**
+ * Section E amounts for the paying wallet: what it has now, what running jobs
+ * hold, and what is on its way back (unconfirmed submits waiting for release).
+ */
+async function walletShortfall(
+  db: DbHandle,
+  billingAccountId: string,
+  balances: ReturnType<typeof readBalances>,
+  creditLimit: number,
+  needed: number
+): Promise<CreditShortfall> {
+  const rows = await db<{ id: string; status: string; held: number }[]>`
+    select id, status,
+           coalesce(nullif(coalesce(held_allocation, 0) + coalesce(held_top_up, 0) + coalesce(held_sponsored, 0), 0),
+                    estimated_credits, 0)::int as held
+      from gateway_jobs
+     where billing_account_id = ${billingAccountId} and status in ${db(Array.from(RELEASABLE))}
+     order by created_at
+  `;
+  const unknown = rows.filter((r) => r.status === 'unknown');
+  return creditShortfall({
+    needed,
+    available: spendable(balances, creditLimit),
+    held: rows.filter((r) => r.status !== 'unknown').reduce((a, r) => a + r.held, 0),
+    refund: unknown.reduce((a, r) => a + r.held, 0),
+    reference: unknown[0]?.id,
+  });
+}
+
+/**
+ * Read-only: would a hold of `credits` fit the paying wallet now? Same bucket rule
+ * as reserveCredits; no lock, no write. Null = it fits; otherwise the Section E reason.
+ */
+export async function creditShortfallFor(opts: {
   uid: string;
   credits: number;
   orgPublicId?: string | null;
   endCustomerRef?: string | null;
-}): Promise<boolean> {
+}): Promise<CreditShortfall | null> {
   const paying = await resolvePayingWallet(sql, {
     userId: opts.uid,
     orgPublicId: opts.orgPublicId,
     endCustomerRef: opts.endCustomerRef,
   });
-  if (!paying.ok) return false;
+  // Not a credit problem (no access to the org): the submit answers 403.
+  if (!paying.ok) return null;
   const billing = await getBillingById(sql, paying.billingAccountId);
-  if (!billing) return false;
+  if (!billing) return creditShortfall({ needed: opts.credits, available: 0, held: 0, refund: 0 });
   const creditLimit = await computeCreditLimit(sql, billing.id);
-  return applyReserve(readBalances(billing), undefined, opts.credits, opts.uid, 'fal', creditLimit).ok;
+  const balances = readBalances(billing);
+  if (applyReserve(balances, undefined, opts.credits, opts.uid, 'fal', creditLimit).ok) return null;
+  return walletShortfall(sql, billing.id, balances, creditLimit, opts.credits);
 }
 
 /**
  * Decrement buckets (FIFO) and write gateway_jobs/{requestId} as reserved.
  * Spend gate: entitled (active + before currentPeriodEnd). No grace.
+ * A resend of a message whose reply is still open frees that reply (releaseResentReplies).
+ * Returns what the paying wallet can still spend after this hold.
  */
 export async function reserveCredits(opts: {
   uid: string;
@@ -389,69 +497,45 @@ export async function reserveCredits(opts: {
   endCustomerRef?: string | null;
   email?: string | null;
   emailVerified?: boolean;
-}): Promise<void> {
+}): Promise<number> {
   const { uid, requestId, provider, estimatedCredits, extra } = opts;
   if (!uid || !requestId) throw new Error('uid and requestId required');
 
-  await withTx(async (tx) => {
+  const requestHash = typeof extra?.requestHash === 'string' ? extra.requestHash : null;
+  let resent = false;
+  // Every question here is a trip to the database that a chat message waits for (chatStart.ledgercheck).
+  const left = await withTx(async (tx) => {
     const spend = readSpendForHold(extra);
-    const paying = await resolvePayingWallet(tx, {
-      userId: uid,
-      orgPublicId: opts.orgPublicId,
-      endCustomerRef: opts.endCustomerRef,
-      email: opts.email,
-      emailVerified: opts.emailVerified,
-    });
-    if (!paying.ok) throw new OrgAccessDeniedError(paying.code);
-    const billing = await lockBillingById(tx, paying.billingAccountId);
-    if (!billing) throw new OrgAccessDeniedError('org_access_denied');
-    const holds = await listOpenHolds(tx, uid);
-    const jobRow = await lockJob(tx, requestId);
+    const { billing, ...paying } = await lockPayingWallet(tx, opts);
+    const holds = await listOpenHolds(tx, uid, requestId, requestHash);
+    resent = holds.resent;
     // ponytail: creditLimit recompute per reserve; cache on wallet if hot.
-    const creditLimit = await computeCreditLimit(tx, billing.id);
+    const creditLimit = billing.accessMode === 'prepaid' ? await computeCreditLimit(tx, billing.id) : 0;
     if (billing.accessMode !== 'prepaid' && !isEntitled(billing)) {
       throw new PlanNotActiveError();
     }
-    if (provider === 'openrouter' && holds) {
-      const plan = await slotsForPayingWallet(tx, billing);
+    if (provider === 'openrouter') {
+      const plan = await slotsForPayingWallet(tx, billing, CHAT_SLOTS);
       if (plan.admit && chatConcurrencyBlocked(holds.openChat, plan.slots)) {
         throw new PlanConcurrencyError();
       }
     }
     const balances = readBalances(billing);
-    const result = applyReserve(
-      balances,
-      jobFromSnap(jobRow),
-      estimatedCredits,
-      uid,
-      provider,
-      creditLimit
-    );
+    if (holds.taken) return spendable(balances, creditLimit);
+    const result = applyReserve(balances, undefined, estimatedCredits, uid, provider, creditLimit);
     if (!result.ok) {
-      if (result.reason === 'duplicate') return;
-      if (
-        holds &&
-        denialForFailedReserve({
-          spendable:
-            balances.allocationBalance +
-            balances.topUpBalance +
-            (balances.sponsoredBalance ?? 0) +
-            creditLimit,
-          estimated: estimatedCredits,
-          inFlightHeld: holds.held,
-        }) === 'in_flight_budget_exhausted'
-      ) {
-        throw new InFlightBudgetError();
+      const shortfall = await walletShortfall(tx, billing.id, balances, creditLimit, estimatedCredits);
+      if (shortfall.kind === 'refund_pending' || shortfall.kind === 'credits_held') {
+        throw new InFlightBudgetError(shortfall);
       }
-      throw new InsufficientCreditsError();
+      throw new InsufficientCreditsError(shortfall);
     }
     await applySpendHold(tx, spend);
-    await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     const holdExpiresAt =
       provider === 'openrouter' || provider === 'tavily'
         ? new Date(Date.now() + CHAT_HOLD_TTL_MS)
         : undefined;
-    await insertJob(tx, requestId, uid, billing.id, {
+    await insertHold(tx, requestId, uid, billing.id, billingBalancePatch(result.balances), {
       uid,
       orgId: paying.orgId,
       superOrgId: paying.superOrgId,
@@ -465,7 +549,26 @@ export async function reserveCredits(opts: {
       ...(holdExpiresAt ? { holdExpiresAt } : {}),
       ...(extra ?? {}),
     });
+    return spendable(result.balances, creditLimit);
   });
+  if (resent && requestHash) await releaseResentReplies(uid, requestId, requestHash);
+  return left;
+}
+
+/** Choose the wallet that pays for this request and lock it. */
+async function lockPayingWallet(
+  tx: TxSql,
+  opts: Pick<Parameters<typeof reserveCredits>[0], 'uid' | 'orgPublicId' | 'endCustomerRef' | 'email' | 'emailVerified'>
+): Promise<{ billing: BillingAccountData; orgId: string | null; superOrgId: string | null; endCustomerRef: string | null }> {
+  if (!opts.orgPublicId?.trim()) {
+    const own = await lockOwnWallet(tx, opts.uid);
+    if (own) return { billing: own.billing, orgId: own.org?.id ?? null, superOrgId: own.org?.superOrgId ?? null, endCustomerRef: null };
+  }
+  const paying = await resolvePayingWallet(tx, { ...opts, userId: opts.uid });
+  if (!paying.ok) throw new OrgAccessDeniedError(paying.code);
+  const billing = await lockBillingById(tx, paying.billingAccountId);
+  if (!billing) throw new OrgAccessDeniedError('org_access_denied');
+  return { billing, orgId: paying.orgId, superOrgId: paying.superOrgId, endCustomerRef: paying.endCustomerRef };
 }
 
 export class IdempotencyConflictError extends Error {
@@ -607,6 +710,8 @@ export async function reserveFalRun(opts: {
   endCustomerRef?: string | null;
   email?: string | null;
   emailVerified?: boolean;
+  /** Registry model: its media_jobs row is written with the hold, before any vendor call. */
+  mediaJob?: { modelId: string; quote?: MediaQuoteSnapshot | null; clientRef?: unknown };
 }): Promise<{
   kind: 'created' | 'continue' | 'replay' | 'unknown';
   holdId: string;
@@ -661,7 +766,9 @@ export async function reserveFalRun(opts: {
     );
     if (!result.ok) {
       if (result.reason === 'duplicate') throw new IdempotencyConflictError();
-      throw new InsufficientCreditsError();
+      throw new InsufficientCreditsError(
+        await walletShortfall(tx, billing.id, readBalances(billing), creditLimit, opts.estimatedCredits)
+      );
     }
     await applySpendHold(tx, spend);
     await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
@@ -685,6 +792,18 @@ export async function reserveFalRun(opts: {
       queuePosition: admitted.position,
       ...(opts.extra ?? {}),
     });
+    if (opts.mediaJob) {
+      await insertMediaJobQueued(tx, {
+        id: holdId,
+        runId: opts.runId,
+        userId: opts.uid,
+        billingAccountId: billing.id,
+        modelId: opts.mediaJob.modelId,
+        heldCredits: result.job.estimatedCredits,
+        quote: opts.mediaJob.quote,
+        clientRef: opts.mediaJob.clientRef,
+      });
+    }
     await insertIdemRow(tx, idemId, {
       uid: opts.uid,
       runId: opts.runId,
@@ -786,6 +905,8 @@ export async function commitFalSubmitted(opts: {
       falStatusUrl: opts.falStatusUrl,
       falResponseUrl: opts.falResponseUrl,
       falCancelUrl: opts.falCancelUrl,
+      // The vendor accepted it now: the time limit counts from here.
+      dispatchedAt: new Date(),
     });
     await updateIdemRow(tx, idemId, { phase: 'submitted', falRequestId: opts.falRequestId, submitStarted: true });
     return { ok: true, cancelRequested };
@@ -845,14 +966,15 @@ export async function readGatewayJob(
 ): Promise<(GatewayJobFields & {
   id: string;
   runId?: string;
-  falBody?: Record<string, unknown>;
   falRequestId?: string;
   queuePosition?: number;
   releaseReason?: string;
   clientMessage?: string;
   clientCode?: string;
-  vendorStatus?: number;
   cancelRequested?: boolean;
+  /** When the vendor accepted a submitted job; before that, when it left the queue. */
+  dispatchedAt?: Date;
+  createdAt?: Date;
   submitAttempts?: number;
   firstRejectAtMs?: number | null;
   nextAttemptAtMs?: number | null;
@@ -874,17 +996,14 @@ export async function readGatewayJob(
       data.submitArgs && typeof data.submitArgs === 'object'
         ? (data.submitArgs as Record<string, unknown>)
         : undefined,
-    falBody:
-      data.falBody && typeof data.falBody === 'object'
-        ? (data.falBody as Record<string, unknown>)
-        : undefined,
     runId: typeof data.runId === 'string' ? data.runId : undefined,
     falRequestId: typeof data.falRequestId === 'string' ? data.falRequestId : undefined,
     releaseReason: typeof data.releaseReason === 'string' ? data.releaseReason : undefined,
     clientMessage: typeof data.clientMessage === 'string' ? data.clientMessage : undefined,
     clientCode: typeof data.clientCode === 'string' ? data.clientCode : undefined,
-    vendorStatus: typeof data.vendorStatus === 'number' ? data.vendorStatus : undefined,
     cancelRequested: data.cancelRequested === true,
+    dispatchedAt: data.dispatchedAt instanceof Date ? data.dispatchedAt : undefined,
+    createdAt: data.createdAt instanceof Date ? data.createdAt : undefined,
     submitAttempts: typeof data.submitAttempts === 'number' ? data.submitAttempts : 0,
     firstRejectAtMs: typeof data.firstRejectAtMs === 'number' ? data.firstRejectAtMs : null,
     nextAttemptAtMs: typeof data.nextAttemptAtMs === 'number' ? data.nextAttemptAtMs : null,
@@ -893,16 +1012,9 @@ export async function readGatewayJob(
     falResponseUrl: typeof data.falResponseUrl === 'string' ? data.falResponseUrl : undefined,
     falCancelUrl: typeof data.falCancelUrl === 'string' ? data.falCancelUrl : undefined,
     holdId: typeof data.holdId === 'string' ? data.holdId : undefined,
-    payload: data.payload,
-    character: typeof data.character === 'string' ? data.character : undefined,
-    project: typeof data.project === 'string' ? data.project : undefined,
-    consentAt: typeof data.consentAt === 'string' ? data.consentAt : undefined,
-    sampleSha256: typeof data.sampleSha256 === 'string' ? data.sampleSha256 : undefined,
+    // SQL NULL = no result saved yet; callers then ask the vendor.
+    payload: data.payload ?? undefined,
     priceSnapshot: isPriceSnapshot(data.priceSnapshot) ? data.priceSnapshot : undefined,
-    media:
-      data.media && typeof data.media === 'object'
-        ? (data.media as GatewayJobFields['media'])
-        : undefined,
     reservedFalUsd: typeof data.reservedFalUsd === 'number' ? data.reservedFalUsd : undefined,
     spendDay: typeof data.spendDay === 'string' ? data.spendDay : undefined,
   };
@@ -936,9 +1048,14 @@ export async function reconcileCredits(opts: {
   completionTokens?: number;
   costUsd?: number;
   priceUsd?: number;
-}): Promise<void> {
+  /** Runs in the same transaction, only when this call books the charge. */
+  inTx?: (tx: TxSql, debitAmount: number) => Promise<void>;
+  /** Charge at most what the job held; the rest is absorbed. */
+  capAtHold?: boolean;
+}): Promise<number> {
   const { requestId, actualCredits, provider } = opts;
-  if (!requestId) return;
+  if (!requestId) return 0;
+  let absorbed = 0;
 
   await withTx(async (tx) => {
     if (await creditTransactionExists(tx, requestId)) return;
@@ -958,8 +1075,9 @@ export async function reconcileCredits(opts: {
     // Limits are checked only at reserve. Admitted work is always charged (§5.1),
     // even if the plan lapsed mid-call. creditLimit still floors prepaid settle.
     const creditLimit = await computeCreditLimit(tx, billing.id);
-    const result = applyReconcile(readBalances(billing), job, actualCredits, creditLimit);
+    const result = applyReconcile(readBalances(billing), job, actualCredits, creditLimit, opts.capAtHold);
     if (result.skipped) return;
+    absorbed = result.absorbed;
 
     await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     await updateJob(tx, requestId, {
@@ -985,6 +1103,7 @@ export async function reconcileCredits(opts: {
         where day = ${spendDay}
       `;
     }
+    await opts.inTx?.(tx, result.debitAmount);
 
     if (result.debitAmount <= 0) return;
 
@@ -1065,6 +1184,7 @@ export async function reconcileCredits(opts: {
       });
     }
   });
+  return absorbed;
 }
 
 /**
@@ -1094,6 +1214,8 @@ export async function releaseCredits(
     patch?: Record<string, unknown>;
     /** A `dispatching` job is released only if the Fal submit was never claimed. */
     unsent?: boolean;
+    /** Runs in the same transaction, only when this call releases the hold. */
+    inTx?: (tx: TxSql) => Promise<void>;
   }
 ): Promise<boolean> {
   if (!requestId) return false;
@@ -1122,6 +1244,7 @@ export async function releaseCredits(
     await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     await updateJob(tx, requestId, { status: 'released', ...(opts?.patch ?? {}) });
     if (unsentIdemId) await updateIdemRow(tx, unsentIdemId, { phase: 'released', submitStarted: true });
+    await opts?.inTx?.(tx);
     return true;
   });
 }
@@ -1150,6 +1273,8 @@ export async function grantCredits(opts: {
   razorpaySubscriptionId?: string | null;
   /** Allocation lot expiry (= subscription current_period_end). */
   expiresAt?: Date | null;
+  /** Grant only when a new month is due on the locked wallet, so a month told twice is given once. */
+  ifDue?: boolean;
   /** Written in this transaction only when the wallet belongs to an org. */
   planAudit?: { action: string; metadata?: Record<string, unknown> };
 }): Promise<{ allocationBalance: number; topUpBalance: number; requestId: string }> {
@@ -1162,6 +1287,8 @@ export async function grantCredits(opts: {
   if (!Number.isInteger(amount) || amount < 0) {
     throw new Error('amount must be a non-negative integer');
   }
+  // Scripts are not type-checked: without a bucket the wallet and the ledger would disagree.
+  if (bucket !== 'allocation' && bucket !== 'topUp') throw new Error('bucket must be allocation or topUp');
   if (bucket === 'topUp' && amount <= 0) {
     throw new Error('topUp amount must be a positive integer');
   }
@@ -1192,17 +1319,18 @@ export async function grantCredits(opts: {
     }
     if (!billing) throw new Error('billing account missing after ensure');
 
-    // Cron reads due rows without a lock, then SETs here. Re-check on the locked
-    // row so a concurrent subscription.charged SET that already advanced
-    // next_allocation_date is not overwritten.
+    // The timer and subscription.charged read the wallet without a lock, then SET here.
+    // Re-check on the locked row, so whoever comes second does nothing.
     let grantAmount = amount;
     let patch: Record<string, unknown> | undefined = userPatch;
-    if (bucket === 'allocation' && mode === 'set' && reason === 'cron.allocation_refresh') {
+    const isTimer = reason === 'cron.allocation_refresh';
+    if (bucket === 'allocation' && mode === 'set' && (isTimer || opts.ifDue)) {
       const due = refreshAllocationIfDue({
         planStatus: billing.planStatus,
-        creditsIncluded: billing.creditsIncluded,
-        allocationBalance: billing.allocationBalance,
+        creditsIncluded: isTimer ? billing.creditsIncluded : amount,
         nextAllocationDate: billing.nextAllocationDate,
+        currentPeriodEnd: billing.currentPeriodEnd,
+        billingCycle: billing.billingCycle,
       });
       if (!due) {
         const b = readBalances(billing);
@@ -1234,33 +1362,23 @@ export async function grantCredits(opts: {
     if (bucket === 'allocation') {
       if (mode === 'add') {
         nextAlloc = current.allocationBalance + grantAmount;
-      } else if (lotSubId) {
-        const lots = await loadAllocationLots(tx, billing.id);
-        if (lots.length === 0) {
-          // No stamped lots yet — legacy full SET.
-          nextAlloc = grantAmount;
-        } else {
-          const lotRem = remainingForSubscription(
-            lots,
-            current.allocationBalance,
-            lotSubId
-          );
-          nextAlloc = current.allocationBalance - lotRem + grantAmount;
-          if (lotRem > 0) {
-            await insertCreditTransaction(tx, `${requestId}:expire_lot`, billing.id, {
-              user_id: billing.ownerUserId ?? uid ?? null,
-              org_id: billing.ownerOrgId,
-              type: 'expire',
-              amount: lotRem,
-              bucket: 'allocation',
-              request_id: requestId,
-              reason: `${reason}.lot_replace`,
-              razorpay_subscription_id: lotSubId,
-            });
-          }
-        }
       } else {
-        nextAlloc = grantAmount;
+        const lots = await loadAllocationLots(tx, billing.id);
+        const kept = keptOnRefresh(lots, current.allocationBalance, lotSubId);
+        const replaced = current.allocationBalance - kept;
+        nextAlloc = kept + grantAmount;
+        if (replaced > 0) {
+          await insertCreditTransaction(tx, `${requestId}:expire_lot`, billing.id, {
+            user_id: billing.ownerUserId ?? uid ?? null,
+            org_id: billing.ownerOrgId,
+            type: 'expire',
+            amount: replaced,
+            bucket: 'allocation',
+            request_id: requestId,
+            reason: `${reason}.lot_replace`,
+            razorpay_subscription_id: lotSubId,
+          });
+        }
       }
     } else {
       nextTopUp = current.topUpBalance + grantAmount;
@@ -1363,12 +1481,37 @@ export async function settleCompletedChat(opts: {
     }
     const { promptTokens, completionTokens } = tokenCounts(scan.usage);
     if (promptTokens === 0 && completionTokens === 0) {
+      if (scan.id) {
+        // Stopped mid-reply: OpenRouter still bills what it generated. The chat place is free
+        // now; the hold stays until releaseExpiredHolds reads the generation record (a few minutes behind).
+        await updateJob(sql, requestId, {
+          generationId: scan.id,
+          holdExpiresAt: new Date(Date.now() + STOPPED_BILL_WAIT_MS),
+          replyEndedAt: new Date(),
+        });
+        return;
+      }
       await releaseCredits(requestId);
       return;
     }
 
     const billModel = settleBillModel(model, scan.model);
-    const rates = billModel ? await lookupModelRates(billModel) : null;
+    const billedUsd = Number(scan.usage?.cost);
+    if (billedUsd > 0) {
+      const billed = creditsFromUsd(billedUsd);
+      await reconcileCredits({
+        requestId,
+        actualCredits: billed.credits,
+        provider: 'openrouter',
+        model: billModel ?? model,
+        promptTokens,
+        completionTokens,
+        costUsd: billed.costUsd,
+        priceUsd: billed.rawUsd,
+      });
+      return;
+    }
+    const rates = billModel ? await lookupModelRates(billModel, undefined, true) : null;
     if (billModel && hasPositiveRates(rates)) {
       const billed = creditsFromTokens({
         promptTokens,
@@ -1417,5 +1560,7 @@ export async function settleCompletedChat(opts: {
     await releaseCredits(requestId);
   } catch (err) {
     console.error('gateway: reconcile failed', err);
+    // The reply is over either way: free its chat place. releaseExpiredHolds charges its bill.
+    await updateJob(sql, requestId, { generationId: scan.id, replyEndedAt: new Date() }).catch((e) => console.error('gateway: reply end not saved', e));
   }
 }

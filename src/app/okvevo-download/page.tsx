@@ -42,12 +42,14 @@ export default function OkVevoDownloadPage() {
               <AppleLogo />
               <span className="text-xl font-bold">Mac</span>
               <span className="text-sm text-[#7d776f]">Download .dmg</span>
+              <span className="text-xs text-[#7d776f]">macOS 13 Ventura or later</span>
             </a>
 
             <a href={WINDOWS_DOWNLOAD_URL} className={CARD}>
               <WindowsLogo />
               <span className="text-xl font-bold">Windows</span>
               <span className="text-sm text-[#7d776f]">Download installer</span>
+              <span className="text-xs text-[#7d776f]">Windows 10 or 11, 64-bit</span>
             </a>
           </div>
 

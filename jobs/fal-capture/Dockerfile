@@ -7,6 +7,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY src/lib src/lib
 COPY src/config src/config
+COPY src/types src/types
 COPY scripts/fal-capture-job.ts scripts/fal-capture-job.ts
 RUN npx --yes esbuild scripts/fal-capture-job.ts \
   --bundle --platform=node --format=esm \

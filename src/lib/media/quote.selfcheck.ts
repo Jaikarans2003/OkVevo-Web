@@ -19,6 +19,6 @@ for (const forbidden of [
 ]) {
   assert.ok(!quoteSrc.includes(forbidden), `media quote must stay read-only — found ${forbidden}`)
 }
-assert.ok(quoteSrc.includes('quoteMediaModel'), 'media quote must call quoteMediaModel')
+assert.ok(quoteSrc.includes('quoteProduct'), 'media quote must price from the price table')
 
 console.log('quote.selfcheck: ok')

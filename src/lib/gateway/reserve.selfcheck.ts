@@ -12,7 +12,7 @@ import {
   type JobRecord,
 } from './reserve.ts';
 import {
-  addOneMonthClamped,
+  addMonthsClamped,
   refreshAllocationIfDue,
 } from '../billing/allocation.ts';
 
@@ -126,15 +126,15 @@ assert.equal('promptTokens' in falTxn, false);
 assert.equal('completionTokens' in falTxn, false);
 assert.ok(Object.values(falTxn).every((v) => v !== undefined));
 
-// addOneMonthClamped: Jan 31 → Feb 28 (non-leap)
+// addMonthsClamped: Jan 31 → Feb 28 (non-leap)
 const jan31 = new Date(Date.UTC(2025, 0, 31, 12, 0, 0));
-const feb = addOneMonthClamped(jan31);
+const feb = addMonthsClamped(jan31, 1);
 assert.equal(feb.getUTCFullYear(), 2025);
 assert.equal(feb.getUTCMonth(), 1);
 assert.equal(feb.getUTCDate(), 28);
 
 const jan31Leap = new Date(Date.UTC(2024, 0, 31));
-const febLeap = addOneMonthClamped(jan31Leap);
+const febLeap = addMonthsClamped(jan31Leap, 1);
 assert.equal(febLeap.getUTCDate(), 29);
 
 // due-gate: not due → null (no double SET)
@@ -153,6 +153,7 @@ const due = refreshAllocationIfDue(
     planStatus: 'active',
     creditsIncluded: 20000,
     nextAllocationDate: new Date(Date.now() - 1000),
+    currentPeriodEnd: new Date(Date.now() + 86400000),
   },
   new Date()
 );
@@ -165,6 +166,7 @@ const inactive = refreshAllocationIfDue(
     planStatus: 'halted',
     creditsIncluded: 20000,
     nextAllocationDate: new Date(Date.now() - 1000),
+    currentPeriodEnd: new Date(Date.now() + 86400000),
   },
   new Date()
 );

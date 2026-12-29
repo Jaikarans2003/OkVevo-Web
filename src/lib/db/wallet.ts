@@ -144,6 +144,33 @@ export async function lockBillingById(
   return billingRowToData(rows[0] as Record<string, unknown> | undefined)
 }
 
+/**
+ * Lock the wallet that pays when no company is named, in one trip: the person's own, or that of the
+ * company it was turned into (`org`). Same choice as resolvePayingWallet. Undefined: no wallet yet, or it
+ * changed hands while this waited for the lock; then ask resolvePayingWallet.
+ */
+export async function lockOwnWallet(
+  tx: TxSql,
+  uid: string
+): Promise<{ billing: BillingAccountData; org: { id: string; superOrgId: string | null } | null } | undefined> {
+  const rows = await tx`
+    select b.*, o.id as company_id, o.kind as company_kind, o.parent_id as company_parent_id
+      from users u
+      left join organizations o on o.id = u.upgraded_org_id
+      join billing_accounts b on b.id = case when u.upgraded_org_id is null
+             then (select id from billing_accounts where owner_user_id = u.id)
+             else (select id from billing_accounts where owner_org_id = u.upgraded_org_id) end
+     where u.id = ${uid}
+       for update of b`
+  const row = rows[0] as Record<string, unknown> | undefined
+  const billing = billingRowToData(row)
+  if (!row || !billing) return undefined
+  const id = (row.company_id as string | null) ?? null
+  if (id === null) return billing.ownerUserId === uid ? { billing, org: null } : undefined
+  if (billing.ownerOrgId !== id) return undefined
+  return { billing, org: { id, superOrgId: row.company_kind === 'super_org' ? id : ((row.company_parent_id as string | null) ?? null) } }
+}
+
 export async function updateBillingById(
   tx: TxSql,
   id: string,
@@ -275,9 +302,13 @@ const JOB_KEY_MAP: Record<string, string> = {
   holdExpiresAt: 'hold_expires_at',
   createdAt: 'created_at',
   dispatchedAt: 'dispatched_at',
+  resultErrorAt: 'result_error_at',
+  replyEndedAt: 'reply_ended_at',
   settledAt: 'settled_at',
   settledFalUsd: 'settled_fal_usd',
   requestedModel: 'requested_model',
+  generationId: 'generation_id',
+  requestHash: 'request_hash',
 }
 
 /** camelCase job patch (GatewayJobFields-shaped) -> snake_case SET/INSERT fragment. Unknown keys drop. */
@@ -321,6 +352,21 @@ export async function insertJob(
 ): Promise<void> {
   const row = { id, user_id: uid, billing_account_id: billingAccountId, ...jobPatchToRow(patch) }
   await db`insert into gateway_jobs ${db(row)}`
+}
+
+/** A new hold: takes the credits from the wallet and writes its job, in one trip. Both or neither. */
+export async function insertHold(
+  tx: TxSql,
+  id: string,
+  uid: string,
+  billingAccountId: string,
+  balances: Record<string, number>,
+  patch: Record<string, unknown>
+): Promise<void> {
+  const row = { id, user_id: uid, billing_account_id: billingAccountId, ...jobPatchToRow(patch) }
+  await tx`
+    with wallet as (update billing_accounts set ${tx(toBillingRow(balances))}, updated_at = now() where id = ${billingAccountId})
+    insert into gateway_jobs ${tx(row)}`
 }
 
 export async function updateJob(db: DbHandle, id: string, patch: Record<string, unknown>): Promise<void> {

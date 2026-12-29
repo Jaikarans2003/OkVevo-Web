@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-import { ensureMe, isPlatformAdmin } from '@/lib/api/me'
+import { requireAdmin } from '@/lib/admin/requireAdmin'
+import { ensureMe } from '@/lib/api/me'
 import { cancelSubscriptionAtPeriodEndAfterCommit } from '@/lib/billing/cancelSubscriptionAtPeriodEnd'
 import { sql } from '@/lib/db/client'
 import { getBillingByOrgId } from '@/lib/db/wallet'
 import { withTx } from '@/lib/db/tx'
-import { auth } from '@/lib/firebase-admin'
-import { gatewayIdToken } from '@/lib/gateway/auth'
 import { approveSuperOrgApplication } from '@/lib/orgs/approveSuperOrg'
 
 export const runtime = 'nodejs'
@@ -15,34 +14,14 @@ type Ctx = { params: Promise<{ id: string }> }
 
 /** POST /api/admin/super-org-applications/:id/approve — platform admin only. */
 export async function POST(req: NextRequest, ctx: Ctx) {
-  const token = gatewayIdToken(req)
-  if (!token) {
-    return NextResponse.json({ error: 'unauthorized', code: 'unauthorized' }, { status: 401 })
-  }
-  let decoded: { uid: string; email?: string; name?: string; email_verified?: boolean }
-  try {
-    decoded = await auth.verifyIdToken(token)
-  } catch {
-    return NextResponse.json({ error: 'unauthorized', code: 'unauthorized' }, { status: 401 })
-  }
+  const admin = await requireAdmin(req, { write: true })
+  if (admin instanceof Response) return admin
 
-  if (
-    !isPlatformAdmin({
-      email: decoded.email,
-      email_verified: decoded.email_verified === true,
-    })
-  ) {
-    return NextResponse.json({ error: 'forbidden', code: 'forbidden' }, { status: 403 })
-  }
-
-  await ensureMe(decoded.uid, {
-    email: decoded.email_verified === true ? decoded.email ?? null : null,
-    displayName: decoded.name ?? null,
-  })
+  await ensureMe(admin.uid, { email: admin.email, displayName: admin.name })
 
   const { id } = await ctx.params
   const result = await withTx((tx) =>
-    approveSuperOrgApplication(tx, { applicationId: id, approvedBy: decoded.uid })
+    approveSuperOrgApplication(tx, { applicationId: id, approvedBy: admin.uid })
   )
 
   if (!result.ok) {

@@ -62,35 +62,43 @@ export function takeFromLots(remaining: LotSlice[], need: number): LotSlice[] {
   return out
 }
 
-/** Remaining for one subscription lot (0 when none). */
-export function remainingForSubscription(
+/**
+ * What stays in the wallet when this subscription's credits are refreshed: only the rest of
+ * another subscription that has not ended yet (an upgrade keeps it until then). Its own old
+ * month, grants without a stamp and ended ones make room for the new month.
+ */
+export function keptOnRefresh(
   lots: AllocationLot[],
   allocationBalance: number,
-  subscriptionId: string
+  subscriptionId: string | null,
+  now: Date = new Date()
 ): number {
-  const rem = remainingByLot(lots, allocationBalance)
-  return rem
-    .filter((s) => s.subscriptionId === subscriptionId)
-    .reduce((s, r) => s + r.amount, 0)
+  if (!subscriptionId) return 0
+  return remainingByLot(lots, allocationBalance)
+    .filter((s) => s.subscriptionId && s.subscriptionId !== subscriptionId)
+    .filter((s) => !s.expiresAt || s.expiresAt.getTime() > now.getTime())
+    .reduce((sum, s) => sum + s.amount, 0)
 }
 
+/** The grants that can still have credits left: the last SET per subscription, and what was added to it since. */
 export async function loadAllocationLots(
   db: DbHandle,
   billingAccountId: string
 ): Promise<AllocationLot[]> {
   const rows = await db`
-    select amount, razorpay_subscription_id, expires_at, created_at
+    select amount, mode, razorpay_subscription_id, expires_at, created_at
     from credit_transactions
     where billing_account_id = ${billingAccountId}
       and bucket = 'allocation'
       and type = 'grant'
       and amount > 0
-    order by expires_at asc nulls last, created_at asc
+    order by created_at asc
   `
   const lots = (rows as Array<Record<string, unknown>>).map((r) => ({
     subscriptionId:
       r.razorpay_subscription_id == null ? null : String(r.razorpay_subscription_id),
     amount: Number(r.amount) || 0,
+    added: r.mode === 'add',
     expiresAt:
       r.expires_at instanceof Date
         ? r.expires_at
@@ -100,24 +108,17 @@ export async function loadAllocationLots(
     createdAt:
       r.created_at instanceof Date ? r.created_at : new Date(String(r.created_at)),
   }))
-  // grantCredits' SET-replace fully zeroes the prior grant for the same
-  // subscription (credit_transactions `.lot_replace` expire row) — only the
-  // newest grant per subscriptionId is still live. Keeping superseded rows
-  // here would let remainingByLot's global expires_at sort misattribute
-  // spend across unrelated subscriptions once one lot's expiry moves.
-  const latestBySub = new Map<string, AllocationLot>()
-  const unstamped: AllocationLot[] = []
-  for (const lot of lots) {
-    if (lot.subscriptionId === null) {
-      unstamped.push(lot)
-      continue
+  // A SET replaced everything keptOnRefresh does not keep; only an 'add' leaves the rest as it is.
+  let live: AllocationLot[] = []
+  for (const { added, ...lot } of lots) {
+    if (!added) {
+      live = live.filter(
+        (l) => lot.subscriptionId && l.subscriptionId && l.subscriptionId !== lot.subscriptionId
+      )
     }
-    const existing = latestBySub.get(lot.subscriptionId)
-    if (!existing || lot.createdAt.getTime() >= existing.createdAt.getTime()) {
-      latestBySub.set(lot.subscriptionId, lot)
-    }
+    live.push(lot)
   }
-  return [...unstamped, ...latestBySub.values()].sort((a, b) => {
+  return live.sort((a, b) => {
     const ae = a.expiresAt?.getTime() ?? Number.POSITIVE_INFINITY
     const be = b.expiresAt?.getTime() ?? Number.POSITIVE_INFINITY
     if (ae !== be) return ae - be

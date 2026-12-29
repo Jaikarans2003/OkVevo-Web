@@ -21,16 +21,13 @@ STAGING, PRODUCTION, REGION = 'okvevo-testing', 'text2video-16cbf', 'us-central1
 ROOT = Path(__file__).resolve().parent.parent
 
 COUNTS_SQL = """
+with live as (select v.model_id, v.vendor from media_vendor_models v join media_prices p using (vendor, vendor_model_id) where v.off_at is null and p.valid_to is null)
 select json_build_object(
-  'models_live', (select count(*) from media_models where status = 'active'),
-  'models_live_fal', (select count(distinct m.id) from media_models m join media_model_routes r on r.model_id = m.id
-                       where m.status = 'active' and r.vendor = 'fal' and r.available),
-  'models_live_higgsfield', (select count(distinct m.id) from media_models m join media_model_routes r on r.model_id = m.id
-                              where m.status = 'active' and r.vendor = 'higgsfield' and r.available),
-  'price_rows', (select coalesce(json_object_agg(k, n), '{}') from (
-                   select vendor || '/' || source k, count(*) n from media_vendor_cost_overrides
-                    where valid_to is null group by 1) x),
-  'sale_rows', (select count(*) from media_vendor_cost_history where valid_to is null and honour_vendor_sale_end)
+  'models_live', (select count(distinct model_id) from live),
+  'models_live_fal', (select count(distinct model_id) from live where vendor = 'fal'),
+  'models_live_higgsfield', (select count(distinct model_id) from live where vendor = 'higgsfield'),
+  'price_rows', (select coalesce(json_object_agg(vendor, n), '{}') from (select vendor, count(*) n from media_prices where valid_to is null group by 1) x),
+  'campaign_rows', (select count(*) from media_prices where valid_to is null and campaign_credits is not null and (campaign_ends_at is null or campaign_ends_at > now()))
 ) c
 """
 # Session-level SETs leak across the Supavisor transaction pooler; scope read-only to this transaction.
@@ -142,14 +139,14 @@ def self_test():
     timer = {'schedule': '* * * * *', 'state': 'ENABLED', 'target': '/api/cron/x', 'auth': 'bearer',
              'deadline': '180s', 'retry': '{}', 'last': 'ok', 'lastAt': ''}
     stg = {'timers': {'a': timer, 'b': timer}, 'jobs': {}, 'secrets': {'S', 'T'},
-           'db': {'models_live': 181, 'price_rows fal/manual': 195, 'sale_rows': 45}}
+           'db': {'models_live': 181, 'price_rows fal': 195, 'campaign_rows': 45}}
     prod = {'timers': {'a': {**timer, 'schedule': '*/5 * * * *', 'last': 'code 4', 'lastAt': 'x'}},
             'jobs': {'j': {'secrets': 'S', 'last': 'EXECUTION_FAILED'}}, 'secrets': {'S'},
-            'db': {'models_live': 44, 'sale_rows': 45}}
+            'db': {'models_live': 44, 'campaign_rows': 45}}
     diffs, problems = compare(stg, prod)
     assert 'db models_live: staging=181 production=44' in diffs, diffs
-    assert 'db price_rows fal/manual: staging=195 production=0' in diffs, diffs
-    assert not any('sale_rows' in d for d in diffs), diffs
+    assert 'db price_rows fal: staging=195 production=0' in diffs, diffs
+    assert not any('campaign_rows' in d for d in diffs), diffs
     assert 'timer a.schedule: staging=* * * * * production=*/5 * * * *' in diffs, diffs
     assert 'timer b: only in staging' in diffs and 'job j: only in production' in diffs, diffs
     assert 'secret T: only in staging' in diffs, diffs

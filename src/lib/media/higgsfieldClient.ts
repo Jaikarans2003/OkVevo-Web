@@ -54,13 +54,16 @@ export function higgsfieldConfigured(): boolean {
   }
 }
 
-export type HiggsfieldEstimate = { usd: number }
+/** `usd` is after the vendor's own sale, `listUsd` before it. */
+export type HiggsfieldEstimate = { usd: number; listUsd: number; percentDiscount: number }
 
 export type HiggsfieldEstimateResult =
-  | { ok: true; usd: number }
+  | ({ ok: true } & HiggsfieldEstimate)
   | { ok: false; status: number; reason: string }
 
 /** Live estimate in USD. Never returns credential material. */
+const USD_PER_CREDIT = 0.0625
+
 export async function estimateHiggsfieldDetailed(
   restModelPath: string,
   body: Record<string, unknown> = { prompt: 'estimate' }
@@ -93,12 +96,17 @@ export async function estimateHiggsfieldDetailed(
   if (!res.ok) {
     return { ok: false, status: res.status, reason: 'http' }
   }
-  const json = (await res.json().catch(() => null)) as { usd?: string | number } | null
+  const json = (await res.json().catch(() => null)) as { usd?: string | number; credits?: string | number; discount?: { usd?: string | number; credits?: string | number; percentage?: string | number } | null } | null
   const usd = Number(json?.usd)
   if (!(usd > 0) || !Number.isFinite(usd)) {
     return { ok: false, status: res.status, reason: 'bad_usd' }
   }
-  return { ok: true, usd }
+  // Its dollars are rounded to a tenth of a cent; its credits, when it sends them, are exact.
+  const credits = Number(json?.credits) + (Number(json?.discount?.credits) || 0)
+  const rounded = usd + (Number(json?.discount?.usd) || 0)
+  const exact = credits * USD_PER_CREDIT
+  const listUsd = Math.abs(exact - rounded) <= 0.0011 ? exact : rounded
+  return { ok: true, usd, listUsd: Number(listUsd.toFixed(6)), percentDiscount: Number(json?.discount?.percentage) || 0 }
 }
 
 /** Live estimate in USD. null when unconfigured or vendor error. */
@@ -107,12 +115,13 @@ export async function estimateHiggsfield(
   body: Record<string, unknown> = { prompt: 'estimate' }
 ): Promise<HiggsfieldEstimate | null> {
   const r = await estimateHiggsfieldDetailed(restModelPath, body)
-  return r.ok ? { usd: r.usd } : null
+  return r.ok ? { usd: r.usd, listUsd: r.listUsd, percentDiscount: r.percentDiscount } : null
 }
 
 export async function submitHiggsfield(
   restModelPath: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  attemptKey?: string
 ): Promise<
   | { ok: true; requestId: string; statusUrl: string; responseUrl: string; cancelUrl: string }
   | { ok: false; status: number | null; ambiguous?: boolean; message: string }
@@ -128,7 +137,7 @@ export async function submitHiggsfield(
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? '').trim().replace(/\/$/, '')
   const webhook =
     siteUrl.length > 0
-      ? `?hf_webhook=${encodeURIComponent(`${siteUrl}/api/webhooks/higgsfield`)}`
+      ? `?hf_webhook=${encodeURIComponent(`${siteUrl}/api/webhooks/higgsfield${attemptKey ? `?attempt=${encodeURIComponent(attemptKey)}` : ''}`)}`
       : ''
   let res: Response
   try {
@@ -137,6 +146,7 @@ export async function submitHiggsfield(
       headers: {
         Authorization: auth,
         'Content-Type': 'application/json',
+        ...(attemptKey ? { 'Idempotency-Key': attemptKey } : {}),
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
@@ -218,15 +228,13 @@ export async function cancelHiggsfield(cancelUrl: string): Promise<void> {
   })
 }
 
-export async function higgsfieldStatus(statusUrl: string): Promise<{
-  status: string
-  json: unknown
-} | null> {
+export async function higgsfieldStatus(statusUrl: string): Promise<{ http: number; status: string; json: unknown }> {
   let auth: string
   try {
     auth = higgsfieldAuthHeader()
   } catch {
-    return null
+    // No key set reads as a refused key.
+    return { http: 401, status: '', json: null }
   }
   const res = await fetch(statusUrl, {
     headers: { Authorization: auth },
@@ -234,6 +242,6 @@ export async function higgsfieldStatus(statusUrl: string): Promise<{
     cache: 'no-store',
   })
   const json = await res.json().catch(() => ({}))
-  const status = String((json as { status?: string }).status ?? '')
-  return { status, json }
+  const status = String((json as { status?: string } | null)?.status ?? '')
+  return { http: res.status, status, json }
 }

@@ -29,12 +29,12 @@ export function invalidTokenResponse(): NextResponse {
   );
 }
 
-/** Balance cannot cover this request even if open holds were released. */
-export function insufficientCreditsResponse(): NextResponse {
+/** Balance cannot cover this request even if open holds were released. `message` = the Section E sentence. */
+export function insufficientCreditsResponse(message = 'insufficient credits'): NextResponse {
   return NextResponse.json(
     {
       error: {
-        message: 'insufficient credits',
+        message,
         type: 'insufficient_quota',
         code: 'insufficient_quota',
       },
@@ -66,10 +66,10 @@ export function retryLaterResponse(
   );
 }
 
-export function inFlightBudgetResponse(nowMs?: number): NextResponse {
+export function inFlightBudgetResponse(nowMs?: number, message?: string): NextResponse {
   return retryLaterResponse(
     'in_flight_budget_exhausted',
-    'Too many requests are in flight. Retry after the given reset time.',
+    message ?? 'Your credits are held by replies and generations that are still running. Please try again shortly.',
     nowMs
   );
 }
@@ -77,7 +77,7 @@ export function inFlightBudgetResponse(nowMs?: number): NextResponse {
 export function planConcurrencyResponse(nowMs?: number): NextResponse {
   return retryLaterResponse(
     'plan_concurrency_limit',
-    'Too many requests are running for this plan. Retry after the given reset time.',
+    'You already have the most replies your plan can run at once. Wait for one to finish or stop one, then send again.',
     nowMs
   );
 }

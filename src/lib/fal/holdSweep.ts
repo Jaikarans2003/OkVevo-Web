@@ -16,9 +16,8 @@ export function holdIsDue(createdAtMs: number, nowMs: number): boolean {
 
 /**
  * Assumption: a `reserved` hold (submit never confirmed, no Fal request id)
- * is abandoned after 30 minutes — the submit path takes seconds. Alert only;
- * a human releases via scripts/drama-release-hold.ts after checking
- * billing-events. Never auto-release, never resubmit.
+ * is abandoned after 30 minutes — the submit path takes seconds. Never
+ * resubmitted.
  */
 export const RESERVED_ABANDONED_AFTER_MS = 30 * 60 * 1000;
 
@@ -33,7 +32,7 @@ export function reservedHoldAbandoned(
 
 /**
  * Queue wait behind live Fal work is not abandonment. The clock starts at
- * dispatchedAt (when the hold left the queue), falling back to createdAt for
+ * dispatchedAt (when the hold left the queue, then when the vendor accepted it), falling back to createdAt for
  * jobs that never queued.
  */
 export function holdCountsAsAbandoned(opts: {
@@ -63,7 +62,7 @@ export function isTerminalQueueStatus(status: string): boolean {
 /**
  * A queued hold stuck behind only terminal `running` ids (finishSlot missed)
  * past the reserved abandoned window — credits held, never submitted. Move to
- * `unknown` so the operator can release; do not auto-submit (client likely gone).
+ * `unknown`, so the minute timer returns the credits; do not auto-submit (client likely gone).
  */
 export function shouldAbandonQueuedBehindDeadSlots(opts: {
   status: string;

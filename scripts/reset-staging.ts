@@ -12,15 +12,18 @@
  *   npx tsx scripts/reset-staging.ts
  *   OKVEVO_RESET_TARGET=staging npx tsx scripts/reset-staging.ts --apply
  *
+ * Keeps the media prices, models and settings, and the test admin (sign-in and user row).
+ *
  * Apply order (hard):
- *   1. Cancel Razorpay test subscriptions
+ *   1. Cancel Razorpay test subscriptions; stop here if one that can still charge is left
  *   2. Wait 10 minutes (late webhooks / resolvePayingWallet)
- *   3. TRUNCATE user-data tables; re-check every table = 0
+ *   3. TRUNCATE user-data tables; the kept tables must be the same before and after, else nothing is deleted
  *   4. Firebase Auth (keep l2-admin) + Storage deletes
  *   5. Ledger invariant = 0
  */
-
-import Razorpay from 'razorpay'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const STAGING_SUPABASE_REF = 'wnbaxrmnnnfmrquwgsac'
 const STAGING_SUPABASE_HOST = `db.${STAGING_SUPABASE_REF}.supabase.co`
@@ -30,7 +33,12 @@ const PROD_FIREBASE = 'text2video-16cbf'
 const KEEP_AUTH_EMAIL = 'l2-admin@okvevo.com'
 
 /** Tables that hold per-user / runtime state — truncated on --apply. */
-const USER_DATA_TABLES = [
+export const USER_DATA_TABLES = [
+  'payments',
+  'media_job_attempts',
+  'media_settlements',
+  'media_jobs',
+  'media_soul_characters',
   'credit_transactions',
   'gateway_jobs',
   'fal_run_idempotency',
@@ -45,7 +53,6 @@ const USER_DATA_TABLES = [
   'cloned_voices',
   'contact_submissions',
   'ops_alerts',
-  'admin_rollups',
   'audit_log',
   // org_invitations / invitations / departments dropped in code_join migration
   'join_codes',
@@ -57,11 +64,18 @@ const USER_DATA_TABLES = [
 ] as const
 
 /** Keep (never truncate): migration history + anything migrations seed as config. */
-const CONFIG_TABLES = [
-  'schema_migrations', // supabase_migrations.schema_migrations listed separately
+export const CONFIG_TABLES = [
+  'media_models',
+  'media_vendor_models',
+  'media_prices',
+  'media_pricing_settings',
+  'media_pricing_audit_log', // who changed a price, and when
 ] as const
 
-const USER_STORAGE_PREFIXES = ['users/', 'drama-inputs/'] as const
+/** The folders this website writes. Everything else in the bucket is only listed, never deleted. */
+const USER_STORAGE_PREFIXES = ['users/', 'drama-inputs/', 'media-outputs/'] as const
+
+const ENDED = ['cancelled', 'completed', 'expired']
 
 function loadEnv() {
   for (const file of ['.env.local', '.env', '.ops-billing-secrets.env'] as const) {
@@ -139,7 +153,7 @@ function assertStagingTargets(opts: {
   }
 }
 
-async function listPublicRelations(sql: import('postgres').Sql) {
+async function listPublicRelations(sql: import('postgres').ISql) {
   return sql`
     select c.relname as name,
            c.relkind as kind,
@@ -153,11 +167,66 @@ async function listPublicRelations(sql: import('postgres').Sql) {
   `
 }
 
-async function exactCount(sql: import('postgres').Sql, table: string): Promise<number> {
+async function exactCount(sql: import('postgres').ISql, table: string): Promise<number> {
   // Identifier only from our allow-lists / pg_class — never from argv.
   const rows = await sql.unsafe(`select count(*)::int as n from public.${table}`)
   return Number(rows[0]?.n ?? 0)
 }
+
+/** Row count and a fingerprint of the content of every kept table. */
+async function keptTables(tx: import('postgres').ISql): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const t of CONFIG_TABLES) {
+    const [r] = await tx.unsafe(`select count(*) || ' rows ' || coalesce(md5(string_agg(x::text, '' order by x::text)), '') as v from public.${t} x`)
+    out[t] = String(r.v)
+  }
+  return out
+}
+
+/**
+ * Empties the user-data tables and puts the test admin's user row back, in the caller's transaction.
+ * Throws, so everything rolls back, when a table is in neither list, a kept table changed or something is left.
+ */
+export async function clearUserData(tx: import('postgres').TransactionSql): Promise<Record<string, string>> {
+  const known = new Set<string>([...USER_DATA_TABLES, ...CONFIG_TABLES])
+  const unknown = (await listPublicRelations(tx)).filter((r) => r.kind !== 'v' && !known.has(String(r.name)))
+  if (unknown.length) throw new Error(`refusing: tables in neither list: ${unknown.map((r) => r.name).join(', ')}`)
+  // Nobody (the price check timer) may write a kept table while we compare it.
+  await tx.unsafe(`LOCK TABLE ${CONFIG_TABLES.map((t) => `public.${t}`).join(', ')} IN SHARE MODE`)
+  const before = await keptTables(tx)
+  const admin = await tx`select id, email, display_name, created_at from users where lower(email) = ${KEEP_AUTH_EMAIL}`
+  // No CASCADE: a table we do not know about must stop this, not be emptied along with the rest.
+  await tx.unsafe(`TRUNCATE ${USER_DATA_TABLES.map((t) => `public.${t}`).join(', ')} RESTART IDENTITY`)
+  if (admin.length) await tx`insert into users ${tx(admin)}`
+  for (const t of USER_DATA_TABLES) {
+    const n = await exactCount(tx, t)
+    if (n !== (t === 'users' ? admin.length : 0)) throw new Error(`refusing: ${t} still has ${n} rows`)
+  }
+  const after = await keptTables(tx)
+  if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error('refusing: a kept table changed')
+  return after
+}
+
+type Sub = { id: string; status: string; plan_id: string }
+
+/**
+ * Every test subscription of our plans that has not ended, asked from Razorpay itself:
+ * after an earlier reset our database no longer knows the older ones.
+ */
+async function liveSubscriptions(razorpay: import('razorpay'), ownIds: Set<string>) {
+  const plans = new Set(readFileSync(path.join(import.meta.dirname, '..', 'apphosting.staging.yaml'), 'utf8').match(/plan_\w+/g))
+  const all: Sub[] = []
+  for (;;) {
+    const page = (await razorpay.subscriptions.all({ count: 100, skip: all.length })) as unknown as { items: Sub[] }
+    all.push(...page.items)
+    if (page.items.length < 100) break
+  }
+  const live = all.filter((s) => !ENDED.includes(s.status))
+  const ours = live.filter((s) => plans.has(s.plan_id) || ownIds.has(s.id))
+  return { ours, others: live.length - ours.length }
+}
+
+const countBy = (list: string[]) => list.reduce<Record<string, number>>((o, k) => ({ ...o, [k]: (o[k] ?? 0) + 1 }), {})
 
 async function main() {
   loadEnv()
@@ -199,8 +268,8 @@ async function main() {
   process.env.DATABASE_URL = databaseUrl
   process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = STAGING_FIREBASE
 
-  const { sql } = await import('../src/lib/db/client.ts')
-  const { findLedgerMismatches } = await import('../src/lib/billing/ledgerInvariant.ts')
+  const { sql } = await import('../src/lib/db/client')
+  const { findLedgerMismatches } = await import('../src/lib/billing/ledgerInvariant')
   const { initializeApp, getApps, cert } = await import('firebase-admin/app')
   const { getAuth } = await import('firebase-admin/auth')
   const { getStorage } = await import('firebase-admin/storage')
@@ -285,36 +354,21 @@ async function main() {
     pageToken = page.pageToken
   } while (pageToken)
 
-  // Razorpay active test subscriptions (from our DB pointers + API status)
-  const razorpay = new Razorpay({ key_id: razorpayKeyId, key_secret: razorpayKeySecret })
-  const subRows = await sql`
-    select id, status
-    from razorpay_subscriptions
-    where status is null
-       or status not in ('cancelled', 'completed', 'expired')
-  `
-  const activeSubs: Array<{ id: string; status: string | null }> = []
-  for (const row of subRows) {
-    const id = String(row.id)
-    try {
-      const remote = (await razorpay.subscriptions.fetch(id)) as {
-        status?: string
-      }
-      const status = remote.status ?? String(row.status ?? '')
-      if (!['cancelled', 'completed', 'expired'].includes(status)) {
-        activeSubs.push({ id, status })
-      }
-    } catch {
-      activeSubs.push({ id, status: String(row.status ?? 'fetch_failed') })
-    }
-  }
+  const { razorpayClient } = await import('../src/lib/billing/razorpayClient')
+  const razorpay = razorpayClient({ key_id: razorpayKeyId, key_secret: razorpayKeySecret })
+  const ownIds = new Set((await sql`select id from razorpay_subscriptions`).map((r) => String(r.id)))
+  const { ours: activeSubs, others: otherSubs } = await liveSubscriptions(razorpay, ownIds)
 
   // Storage objects under user paths
-  let storageObjects = 0
+  const storageObjects: Record<string, number> = {}
   for (const prefix of USER_STORAGE_PREFIXES) {
     const [files] = await bucket.getFiles({ prefix, autoPaginate: true })
-    storageObjects += files.length
+    storageObjects[prefix] = files.length
   }
+  const [, , top] = await bucket.getFiles({ delimiter: '/', autoPaginate: false })
+  const otherFolders = ((top as { prefixes?: string[] } | undefined)?.prefixes ?? []).filter(
+    (p) => !(USER_STORAGE_PREFIXES as readonly string[]).includes(p)
+  )
 
   const keepAuth = authUsers.filter(
     (u) => (u.email || '').toLowerCase() === KEEP_AUTH_EMAIL
@@ -343,13 +397,16 @@ async function main() {
           total: authUsers.length,
           keep: keepAuth.map((u) => u.email),
           wouldDelete: deleteAuth.length,
+          wouldDeletePeople: deleteAuth.map((u) => u.email ?? '(no email)').filter((e) => !e.endsWith('.invalid')),
         },
         razorpayActiveTestSubscriptions: {
           count: activeSubs.length,
-          ids: activeSubs.map((s) => s.id),
+          byStatus: countBy(activeSubs.map((s) => s.status)),
+          ofOtherPlansNotTouched: otherSubs,
         },
-        storageUserPathObjects: storageObjects,
-        truncateOnApply: USER_DATA_TABLES,
+        storageFilesToDelete: storageObjects,
+        storageFoldersNotTouched: otherFolders,
+        keptTables: await keptTables(sql),
       },
       null,
       2
@@ -376,6 +433,12 @@ async function main() {
     }
   }
   console.log(`apply: cancelled ${cancelled}/${activeSubs.length} subscriptions`)
+  // 'created' was never paid and cannot charge; anything else could, with nobody left to own it.
+  const charging = (await liveSubscriptions(razorpay, ownIds)).ours.filter((s) => s.status !== 'created')
+  if (charging.length) {
+    console.error(`stopped before deleting anything: ${charging.length} subscriptions are still live at Razorpay: ${charging.map((s) => s.id).join(' ')}`)
+    process.exit(1)
+  }
 
   const waitMs = 10 * 60 * 1000
   console.log(`apply: waiting ${waitMs / 1000}s for late webhooks…`)
@@ -383,37 +446,15 @@ async function main() {
   console.log('apply: wait done')
 
   console.log('apply: truncating user-data tables…')
-  const truncateList = USER_DATA_TABLES.map((t) => `public.${t}`).join(', ')
-  await sql.begin(async (tx) => {
-    await tx.unsafe(`TRUNCATE ${truncateList} RESTART IDENTITY CASCADE`)
-  })
-  console.log(`apply: truncated ${USER_DATA_TABLES.length} tables`)
-
-  const leftoverAfterTruncate: Array<{ table: string; rows: number }> = []
-  for (const t of USER_DATA_TABLES) {
-    const n = await exactCount(sql, t)
-    if (n !== 0) leftoverAfterTruncate.push({ table: t, rows: n })
-  }
-  console.log(
-    JSON.stringify({ verifyAfterTruncate: { userDataNonZero: leftoverAfterTruncate } }, null, 2)
-  )
-  if (leftoverAfterTruncate.length > 0) {
-    console.error('verify failed: user-data tables still have rows after truncate')
-    process.exit(1)
-  }
+  const kept = await sql.begin((tx) => clearUserData(tx))
+  console.log(JSON.stringify({ truncated: USER_DATA_TABLES.length, keptUnchanged: kept }, null, 2))
 
   console.log('apply: deleting Firebase Auth users (keeping l2-admin)…')
   let authDeleted = 0
-  for (const u of deleteAuth) {
-    try {
-      await auth.deleteUser(u.uid)
-      authDeleted += 1
-    } catch (err) {
-      console.warn(
-        `deleteUser failed (continuing)`,
-        err instanceof Error ? err.message : 'error'
-      )
-    }
+  for (let i = 0; i < deleteAuth.length; i += 1000) {
+    const res = await auth.deleteUsers(deleteAuth.slice(i, i + 1000).map((u) => u.uid))
+    authDeleted += res.successCount
+    if (res.failureCount) console.warn(`${res.failureCount} auth users not deleted: ${res.errors[0]?.error.message}`)
   }
   console.log(`apply: deleted ${authDeleted} auth users; kept ${keepAuth.length}`)
 
@@ -427,10 +468,11 @@ async function main() {
   }
   console.log(`apply: deleted ~${storageDeleted} storage objects`)
 
-  const leftover: Array<{ table: string; rows: number }> = []
+  // The truncate was checked in its own transaction; rows here came in afterwards (a timer, an open app).
+  const cameInAfter: Record<string, number> = {}
   for (const t of USER_DATA_TABLES) {
     const n = await exactCount(sql, t)
-    if (n !== 0) leftover.push({ table: t, rows: n })
+    if (n) cameInAfter[t] = n
   }
   const mismatches = await findLedgerMismatches(sql)
 
@@ -438,7 +480,7 @@ async function main() {
     JSON.stringify(
       {
         verify: {
-          userDataNonZero: leftover,
+          rowsNow: cameInAfter,
           ledgerMismatchCount: mismatches.length,
         },
       },
@@ -447,10 +489,6 @@ async function main() {
     )
   )
 
-  if (leftover.length > 0) {
-    console.error('verify failed: user-data tables still have rows')
-    process.exit(1)
-  }
   if (mismatches.length !== 0) {
     console.error('verify failed: ledger invariant mismatches != 0')
     process.exit(1)
@@ -460,7 +498,9 @@ async function main() {
   await sql.end({ timeout: 1 })
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err)
-  process.exit(1)
-})
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : err)
+    process.exit(1)
+  })
+}

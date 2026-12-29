@@ -69,7 +69,13 @@ export function resetSql(): void {
  */
 export const sql: ReturnType<typeof postgres> = new Proxy(function okvevoSql() {} as never, {
   apply(_target, _thisArg, argArray) {
-    return Reflect.apply(getSql() as unknown as (...a: unknown[]) => unknown, getSql(), argArray)
+    const query = Reflect.apply(getSql() as unknown as (...a: unknown[]) => unknown, getSql(), argArray)
+    // One question per connection at a time. When all connections are in use, postgres.js puts the
+    // next question on a busy one; Supavisor loses that answer, the request hangs until it is cut
+    // off, and the connection stays blocked for every other page. "false" after sending means: this
+    // connection is full. Not `max_pipeline: 0`, which breaks sql.begin. (overviewPooler.ledgercheck)
+    if (query instanceof Promise) (query as unknown as { options: { onexecute?: () => boolean } }).options.onexecute = () => false
+    return query
   },
   get(_target, prop, _receiver) {
     const client = getSql() as unknown as Record<PropertyKey, unknown>

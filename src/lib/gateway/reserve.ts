@@ -177,7 +177,9 @@ export function applyReconcile(
   balances: BucketBalances,
   job: JobRecord | undefined,
   actual: number,
-  creditLimit = 0
+  creditLimit = 0,
+  /** Never take more than this job held; the rest is absorbed. */
+  capAtHold = false
 ): ReconcileResult {
   if (!job || !canSettle(job)) {
     return { ok: true, skipped: true };
@@ -188,7 +190,8 @@ export function applyReconcile(
   const restoredSponsored = sponsoredOf(balances) + heldSponsoredOf(job);
   const floor = creditLimit > 0 ? -creditLimit : 0;
   const available = restoredAlloc + restoredTop + restoredSponsored - floor;
-  const take = Math.min(billed, Math.max(0, available));
+  const held = job.heldAllocation + job.heldTopUp + heldSponsoredOf(job);
+  const take = Math.min(billed, Math.max(0, available), capAtHold ? held : Infinity);
   const heldAllocation = Math.min(take, restoredAlloc);
   let left = take - heldAllocation;
   const heldTopUp = Math.min(left, restoredTop);

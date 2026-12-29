@@ -84,8 +84,8 @@ export async function authorizeOrg(
       email_verified: opts.emailVerified === true,
     })
   ) {
-    // No membership: support/view only. Spend stays denied.
-    if (opts.need === 'spend') {
+    // No membership: support/view only. Never spend, never act as the owner.
+    if (opts.need !== 'read') {
       return { ok: false, code: 'org_access_denied' }
     }
     return { ok: true, org, role: 'platform_admin', canSpend: false }

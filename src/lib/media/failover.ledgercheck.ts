@@ -16,8 +16,17 @@ const { sql } = await import('@/lib/db/client')
 const { ensureUserAndBilling, getBillingByUserId } = await import('@/lib/db/wallet')
 const { readGatewayJob, reserveFalRun } = await import('@/lib/gateway/debit')
 const { settleFalJob, submitReservedHold } = await import('@/lib/fal/handleQueue')
-const { claimMediaJobFinalizing, finishMediaJob } = await import('./jobs')
-const { mediaQuoteSnapshot, quoteMediaModel } = await import('./quote')
+const { finishDeps } = await import('./finish')
+// The file is saved before the charge: a fake OkVevo storage that always works.
+finishDeps.save = async ({ runId, index }) => {
+  const path = `media-outputs/${runId}/${index}.png`
+  return { path, signedUrl: `https://signed.test/${path}`, expiresAt: new Date(Date.now() + 9e5).toISOString(), bytes: 12 }
+}
+const madeFile = { images: [{ url: 'https://vendor.test/made.png' }] }
+const { quoteProduct } = await import('./priceQuote')
+const { seedProduct } = await import('./priceTable.fixture')
+const { mediaQuoteSnapshot } = await import('./quote')
+const { vendors } = await import('./vendors')
 const { listMediaAttempts, planMediaAttempts, resolveAttemptResult } = await import('./attempts')
 type Submitters = import('./attempts').VendorSubmitters
 type SubmitResult = Awaited<ReturnType<Submitters['submit']>>
@@ -27,19 +36,16 @@ const modelId = `ledger-failover-${stamp}`
 const falPath = `ledger/failover-${stamp}`
 const hfPath = `ledger/hf-failover-${stamp}`
 
-await sql`
-  insert into public.media_models (id, display_name, type, kind, status)
-  values (${modelId}, 'Ledger failover', 'image', 'model', 'active')
-`
-await sql`
-  insert into public.media_model_routes (model_id, vendor, vendor_model_id, available)
-  values (${modelId}, 'fal', ${falPath}, true), (${modelId}, 'higgsfield', ${hfPath}, true)
-`
-await sql`
-  insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note)
-  values ('fal', ${falPath}, 'default', 0.10, 'manual', 'ledgercheck'),
-         ('higgsfield', ${hfPath}, 'default', 0.12, 'manual', 'ledgercheck')
-`
+// Only fal takes a seed.
+await seedProduct(
+  sql,
+  modelId,
+  [
+    { vendor: 'fal', path: falPath, properties: { seed: { type: 'integer' } }, lines: [{ meter: 'request', usd: 0.1 }] },
+    { vendor: 'higgsfield', path: hfPath, lines: [{ meter: 'request', usd: 0.12 }] },
+  ],
+  'image'
+)
 
 let seq = 0
 
@@ -78,12 +84,12 @@ async function startRun(submitters: Submitters, model = modelId, order = ['fal',
     topUpBalance: 0,
     currentPeriodEnd: new Date(Date.now() + 30 * 864e5),
   })
-  const q = await quoteMediaModel({ modelOrEndpoint: model, args: { prompt: 'x' }, runId, canonical: true })
+  const q = await quoteProduct({ modelOrEndpoint: model, args: { prompt: 'x' }, runId, uid: 'ledger-user', canonical: true })
   if ('error' in q) throw new Error(q.error)
   assert.deepEqual(
     q.candidates.map((c) => c.vendor),
     order,
-    'cheapest manual route first'
+    'cheapest vendor first'
   )
   assert.equal(q.holdCredits, 240, 'hold = highest route price (0.12 × 2 × 1000)')
   const reserved = await reserveFalRun({
@@ -112,9 +118,9 @@ async function settlements(holdId: string) {
 }
 
 async function finishMedia(holdId: string) {
-  const won = await claimMediaJobFinalizing(holdId)
-  assert.ok(won, 'media job claimed once')
-  await finishMediaJob(won!, true, 'webhook')
+  const [row] = await sql<{ state: string; outputs: unknown[] | null }[]>`select state, outputs from public.media_jobs where id = ${holdId}`
+  assert.equal(row?.state, 'completed', 'the settle saves the file and closes the media job itself')
+  assert.equal(row?.outputs?.length, 1, 'a completed job has its file')
 }
 
 // --- Vendor 1 fails at submit → vendor 2 succeeds → one hold, one charge. ---
@@ -146,13 +152,13 @@ async function finishMedia(holdId: string) {
   assert.equal(job?.falRequestId, `hf-a-${stamp}`)
   assert.equal(job?.endpoint, hfPath)
 
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   await finishMedia(holdId)
   assert.equal(await balance(uid), 760, 'one charge at the HF route price (240)')
   assert.equal(await settlements(holdId), 1)
   assert.equal((await listMediaAttempts(holdId))[1]!.status, 'succeeded')
 
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   assert.equal(await balance(uid), 760, 'duplicate result is a no-op')
 }
 
@@ -161,19 +167,10 @@ async function finishMedia(holdId: string) {
   const hfFirst = `ledger-hf-first-${stamp}`
   const falBackup = `ledger/fal-backup-${stamp}`
   const hfMain = `ledger/hf-main-${stamp}`
-  await sql`
-    insert into public.media_models (id, display_name, type, kind, status)
-    values (${hfFirst}, 'Ledger HF first', 'video', 'model', 'active')
-  `
-  await sql`
-    insert into public.media_model_routes (model_id, vendor, vendor_model_id, available)
-    values (${hfFirst}, 'higgsfield', ${hfMain}, true), (${hfFirst}, 'fal', ${falBackup}, true)
-  `
-  await sql`
-    insert into public.media_vendor_cost_overrides (vendor, model_path, tier_key, cost_usd, source, note)
-    values ('higgsfield', ${hfMain}, 'default', 0.10, 'manual', 'ledgercheck'),
-           ('fal', ${falBackup}, 'default', 0.12, 'manual', 'ledgercheck')
-  `
+  await seedProduct(sql, hfFirst, [
+    { vendor: 'higgsfield', path: hfMain, lines: [{ meter: 'request', usd: 0.1 }] },
+    { vendor: 'fal', path: falBackup, lines: [{ meter: 'request', usd: 0.12 }] },
+  ])
   const calls: string[] = []
   const { uid, runId, holdId, outcome } = await startRun(
     fakes(
@@ -191,13 +188,13 @@ async function finishMedia(holdId: string) {
   assert.equal(await balance(uid), 760, 'held once (240)')
   assert.equal((await readGatewayJob(holdId))?.endpoint, falBackup)
 
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   await finishMedia(holdId)
   assert.equal(await balance(uid), 760, 'one charge, provisional at the hold (240)')
   const [mj] = await sql`select settle_state from public.media_jobs where id = ${holdId}`
   assert.equal(mj!.settle_state, 'provisional', 'Fal final comes from the capture job, not the vendor quote')
   assert.equal(await settlements(holdId), 0, 'no settlement row until capture books the Fal bill')
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   assert.equal(await balance(uid), 760, 'duplicate result is a no-op')
   assert.deepEqual(
     (await listMediaAttempts(holdId)).map((a) => [a.vendor, a.status]),
@@ -228,7 +225,7 @@ async function finishMedia(holdId: string) {
   assert.equal((await readGatewayJob(holdId))?.status, 'submitted', 'late result did not settle the run')
 
   // The live attempt wins and settles exactly once.
-  await settleFalJob({ requestId: holdId, ok: true })
+  await settleFalJob({ requestId: holdId, ok: true, payload: madeFile })
   await finishMedia(holdId)
   assert.equal(await settleFalJob({ requestId: `fal-b-${stamp}`, ok: true }), undefined)
   assert.equal(await balance(uid), 760)
@@ -246,9 +243,12 @@ async function finishMedia(holdId: string) {
     fakes({ fal: [{ ok: false, status: 400, message: 'fal submit 400: bad prompt' }] }, calls)
   )
   assert.equal(outcome.ok, false)
+  assert.equal(!outcome.ok && outcome.code, 'invalid_setting', 'vendor 400 → our code')
+  assert.doesNotMatch(!outcome.ok ? outcome.message : '', /bad prompt|fal/i, 'raw vendor text stays in logs')
   assert.equal(calls.length, 1, 'second route never tried on an input error')
   assert.equal(await balance(uid), 1000)
   assert.equal((await readGatewayJob(holdId))?.status, 'released')
+  assert.equal((await readGatewayJob(holdId))?.clientCode, 'invalid_setting')
   assert.deepEqual(
     (await listMediaAttempts(holdId)).map((a) => a.status),
     ['failed', 'abandoned']
@@ -263,6 +263,70 @@ async function finishMedia(holdId: string) {
   assert.equal(!outcome.ok && outcome.status, 422)
   assert.equal(await balance(uid), 1000)
   assert.equal((await readGatewayJob(holdId))?.clientCode, 'content_blocked')
+}
+
+// --- User cancels while the Higgsfield job is being submitted: the cancel reaches Higgsfield. ---
+{
+  process.env.HF_API_KEY_ID = 'hf-id'
+  process.env.HF_API_KEY_SECRET = 'hf-secret'
+  const hit: string[] = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input)
+    hit.push(`${init?.method ?? 'GET'} ${url}`)
+    return Response.json(url.endsWith('/status') ? { status: 'canceled' } : {})
+  }) as typeof fetch
+  const hfId = `hf-cancel-${stamp}`
+  const base = `https://api.higgsfield.ai/requests/${hfId}`
+  const { uid, holdId, outcome } = await startRun(
+    {
+      async submit(_vendor, _model, _args, key) {
+        await sql`update public.gateway_jobs set cancel_requested = true where run_id = ${key.split(':')[0]!}`
+        return { ok: true, requestId: hfId, statusUrl: `${base}/status`, responseUrl: `${base}/status`, cancelUrl: `${base}/cancel` }
+      },
+      async cancel() {},
+    },
+    `ledger-hf-first-${stamp}`,
+    ['higgsfield', 'fal']
+  )
+  globalThis.fetch = realFetch
+  assert.deepEqual(outcome, { ok: false, status: 499, message: 'This generation was stopped. Your credits were returned.' })
+  assert.deepEqual(hit, [`POST ${base}/cancel`, `GET ${base}/status`])
+  assert.equal((await readGatewayJob(holdId))?.status, 'released')
+  assert.equal(await balance(uid), 1000, 'cancelled job is not charged')
+}
+
+// --- Quote errors in OkVevo names: lookup by name, nearest models, fewest-problem route. ---
+{
+  const quote = (model: string, args: Record<string, unknown>) =>
+    quoteProduct({ modelOrEndpoint: model, args, runId: `q-${stamp}`, uid: 'ledger-user', canonical: true })
+  await sql`update public.media_models set display_name = ${`Ledger Failover ${stamp}`} where id = ${modelId}`
+  const byName = await quote(`ledger FAILOVER ${stamp}`, { prompt: 'x' })
+  assert.ok(!('error' in byName) && byName.modelId === modelId, 'display name finds the model')
+
+  const missing = await quote(`ledger-failovr-${stamp}`, { prompt: 'x' })
+  assert.ok('error' in missing && missing.body?.error.code === 'model_not_found')
+  const nearest = missing.body?.error as { nearest?: string[] } | undefined
+  assert.ok(nearest?.nearest?.includes(modelId), 'nearest 5 includes the close match')
+
+  const spelled = await quote(modelId, { prompt: 'x', duration: '8 minutes' })
+  assert.ok('error' in spelled && spelled.status === 400)
+  assert.deepEqual(
+    spelled.body?.error.fields?.map((f) => [f.field, f.reason]),
+    [['duration', 'not_allowed']]
+  )
+
+  const unsupported = await quote(modelId, { prompt: 'x', seed: 1, num_outputs: 2 })
+  assert.ok('error' in unsupported && unsupported.body?.error.code === 'invalid_setting')
+  assert.deepEqual(
+    unsupported.body?.error.fields?.map((f) => [f.field, f.reason]),
+    [['num_outputs', 'not_supported']],
+    'the route with the fewest problems answers'
+  )
+  const ok = await quote(modelId, { prompt: 'x', seed: 1 })
+  assert.ok(!('error' in ok))
+  assert.deepEqual(ok.candidates.map((c) => c.vendor), ['fal'], 'only the route that takes seed is quoted')
+  assert.equal(ok.request.seed, 1)
 }
 
 console.log('failover.ledgercheck: ok')

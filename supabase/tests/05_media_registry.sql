@@ -1,10 +1,8 @@
--- B1 pgTAP: media registry tables, lease seed, unique settlement per run_id.
+-- B1 pgTAP: media registry tables, unique settlement per run_id.
 begin;
-select plan(8);
+select plan(5);
 
 select has_table('public', 'media_models', 'media_models exists');
-select has_table('public', 'media_model_routes', 'media_model_routes exists');
-select has_table('public', 'media_sync_runs', 'media_sync_runs exists');
 select has_table('public', 'media_jobs', 'media_jobs exists');
 select has_table('public', 'media_settlements', 'media_settlements exists');
 
@@ -17,20 +15,11 @@ select ok(
       and c.relkind = 'r'
       and c.relname in (
         'media_models',
-        'media_model_routes',
-        'media_model_overrides',
-        'media_sync_runs',
         'media_jobs',
         'media_settlements'
       )
   ),
   'RLS enabled on all media_* tables'
-);
-
-select is(
-  (select count(*)::int from public.media_sync_runs where id = 'global'),
-  1,
-  'media_sync_runs seeded with global lease row'
 );
 
 insert into public.users (id) values ('_pgtap_media');

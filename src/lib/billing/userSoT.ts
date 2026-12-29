@@ -152,7 +152,7 @@ function isReplacementNotes(notes?: {
   );
 }
 
-function isTerminalPlanStatus(status: string | null | undefined): boolean {
+export function isTerminalPlanStatus(status: string | null | undefined): boolean {
   return status === 'cancelled' || status === 'completed';
 }
 

@@ -63,6 +63,7 @@ async function debit(opts: {
   requestedModel?: string
   provider?: string
   type?: 'debit' | 'refund'
+  requestId?: string
 }) {
   seq += 1
   await insertCreditTransaction(sql, `usage-${stamp}-${seq}`, billing!.id, {
@@ -74,6 +75,7 @@ async function debit(opts: {
     provider: opts.provider ?? 'openrouter',
     model: opts.model ?? opts.requestedModel ?? 'anthropic/claude-sonnet-5',
     requested_model: opts.requestedModel ?? null,
+    request_id: opts.requestId ?? null,
     created_at: new Date(opts.at),
   })
 }
@@ -226,6 +228,13 @@ const walletScope = await queryUsage(
 )
 assert.ok(walletScope.ok)
 assert.deepEqual(walletScope.result.totals, { credits: 9, requests: 2 })
+
+// One generation charged on two lots is one request.
+await debit({ at: '2026-04-20T10:00:00Z', amount: 3, requestId: `split-${stamp}` })
+await debit({ at: '2026-04-20T10:00:01Z', amount: 2, requestId: `split-${stamp}` })
+const split = await queryUsage(sql, params({ from: '2026-04-20', to: '2026-04-20' }), { kind: 'org', orgId, includeChildren: false }, null)
+assert.ok(split.ok)
+assert.deepEqual(split.result.totals, { credits: 5, requests: 1 })
 
 // --- top 10 -------------------------------------------------------------------
 for (let i = 1; i <= 11; i += 1) {

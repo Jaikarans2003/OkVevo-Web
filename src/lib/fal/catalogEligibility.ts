@@ -1,130 +1,13 @@
-/**
- * Which Fal endpoints may become active catalog models.
- * Image and video outputs only. File upload and lyrics/text stay out.
- * Bria edit / background-removal / expand / erase / upscale activate only
- * when every required input maps to a canonical param.
- */
-
-const IMAGE_CATEGORIES = new Set(['text-to-image', 'image-to-image'])
-const VIDEO_CATEGORIES = new Set([
-  'text-to-video',
-  'image-to-video',
-  'video-to-video',
-  'audio-to-video',
-])
-
-/** Vendor required fields we can fill from the canonical request. */
-const CANONICAL_FIELDS = new Set([
-  'prompt',
-  'instruction',
-  'object_name',
-  'negative_prompt',
-  'image_url',
-  'image_urls',
-  'start_image_url',
-  'end_image_url',
-  'reference_image_urls',
-  'ref_image_url',
-  'video_url',
-  'video_urls',
-  'reference_video_urls',
-  'audio_url',
-  'audio_urls',
-  'reference_audio_urls',
-  'aspect_ratio',
-  'resolution',
-  'image_size',
-  'duration',
-  'num_outputs',
-  'num_images',
-  'batch_size',
-  'seed',
-  'generate_audio',
-  'output_format',
-])
-
-export type OutputGate =
-  | { action: 'price'; type: 'image' | 'video' }
-  | {
-      action: 'hide'
-      reason: 'utility_endpoint' | 'unsupported_output_type'
-      /** Null when the row must not be inserted (audio, text, upload). */
-      type: 'image' | 'video' | null
-    }
-
-export function isUtilityEndpoint(endpointId: string, category: string): boolean {
-  const id = endpointId.toLowerCase()
-  const cat = category.toLowerCase()
-  if (/\/files\/upload|(^|\/)upload(\/|$)|file-upload/.test(id) || cat.includes('upload')) {
-    return true
-  }
-  if (/\/lyrics(\/|$|-)/.test(id) || /generate\/lyrics/.test(id)) return true
-  if (cat === 'text-to-text' || cat === 'llm') return true
-  return false
-}
-
-export function classifyOutput(endpointId: string, category: string): OutputGate {
-  const cat = category.trim().toLowerCase()
-  const visual = IMAGE_CATEGORIES.has(cat) ? 'image' : VIDEO_CATEGORIES.has(cat) ? 'video' : null
-  if (isUtilityEndpoint(endpointId, cat)) {
-    return { action: 'hide', reason: 'utility_endpoint', type: visual }
-  }
-  if (!visual) return { action: 'hide', reason: 'unsupported_output_type', type: null }
-  return { action: 'price', type: visual }
-}
-
-export type BriaTool = 'edit' | 'background_removal' | 'expand' | 'erase' | 'upscale'
-
-export function briaTool(endpointId: string): BriaTool | null {
-  const id = endpointId.toLowerCase()
-  if (/erase|eraser/.test(id)) return 'erase'
-  if (/expand/.test(id)) return 'expand'
-  if (/upscale|increase-resolution/.test(id)) return 'upscale'
-  if (
-    /background\/remove|background-removal|remove-background|rmbg|guided-remove-background/.test(id)
-  ) {
-    return 'background_removal'
-  }
-  if (/\/edit(\/|$)/.test(id)) return 'edit'
-  return null
-}
-
-export type BriaDecision =
-  | { activate: true; type: 'image' | 'video'; modes: ['image_edit'] | ['video_to_video'] }
-  | { activate: false; reason: 'inputs_not_canonical' }
-
-/**
- * `required` is the OpenAPI required list. Null means the schema was missing
- * or had no properties, so we cannot tell what the call needs.
- */
-export function briaRoute(
-  endpointId: string,
-  category: string,
-  required: string[] | null
-): BriaDecision | null {
-  if (!briaTool(endpointId)) return null
-  if (!required) return { activate: false, reason: 'inputs_not_canonical' }
-  if (required.some((field) => !CANONICAL_FIELDS.has(field))) {
-    return { activate: false, reason: 'inputs_not_canonical' }
-  }
-  const video =
-    VIDEO_CATEGORIES.has(category.trim().toLowerCase()) || /\/video\//.test(endpointId.toLowerCase())
-  return video
-    ? { activate: true, type: 'video', modes: ['video_to_video'] }
-    : { activate: true, type: 'image', modes: ['image_edit'] }
-}
+/** A fal model's own input settings, read from its public API description. */
 
 type Json = Record<string, unknown>
 
-/** Route input contract stored on media_model_routes.vendor_input_schema (B4). */
+/** What a vendor model takes. */
 export type VendorInputSchema = {
   fields: Record<string, 'array' | 'scalar'>
   required: string[]
-}
-
-/** Root required fields for a Fal queue OpenAPI doc. Null when the schema is empty. */
-export function requiredFieldsFromOpenApi(doc: unknown, endpoint: string): string[] | null {
-  return inputSchemaFromOpenApi(doc, endpoint)?.required ?? null
+  /** The vendor's own input schema; the translator and ajv read this. */
+  json_schema?: Record<string, unknown>
 }
 
 /** Root input fields (array vs scalar) + required list. Null when the schema is empty. */
@@ -185,7 +68,19 @@ export function inputSchemaFromOpenApi(doc: unknown, endpoint: string): VendorIn
   }
   visit({ $ref: `#/components/schemas/${name}` })
   if (Object.keys(fields).length === 0) return null
-  return { fields, required: [...required] }
+  return { fields, required: [...required], json_schema: inlineRefs(schemas[name], schemas, [name]) as Json }
+}
+
+/** The input schema with every `$ref` inlined, so it validates on its own. A cycle becomes `{}`. */
+function inlineRefs(node: unknown, schemas: Record<string, Json>, stack: string[]): unknown {
+  if (Array.isArray(node)) return node.map((n) => inlineRefs(n, schemas, stack))
+  if (!node || typeof node !== 'object') return node
+  const ref = (node as Json).$ref
+  if (typeof ref === 'string') {
+    const name = ref.split('/').pop() ?? ''
+    return schemas[name] && !stack.includes(name) ? inlineRefs(schemas[name], schemas, [...stack, name]) : {}
+  }
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, inlineRefs(v, schemas, stack)]))
 }
 
 export async function readFalInputSchema(endpoint: string): Promise<VendorInputSchema | null> {
@@ -197,8 +92,4 @@ export async function readFalInputSchema(endpoint: string): Promise<VendorInputS
   } catch {
     return null
   }
-}
-
-export async function readFalRequired(endpoint: string): Promise<string[] | null> {
-  return (await readFalInputSchema(endpoint))?.required ?? null
 }

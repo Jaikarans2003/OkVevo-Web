@@ -1,22 +1,13 @@
 /**
- * Server side of media inputs: resolves drama-upload:// ids and Fal output
- * URLs into Fal-fetchable URLs plus the measured MediaContext the rate card
- * meters from. Every failure throws MediaResolveError BEFORE any credit hold.
+ * Server side of media inputs: an upload ref → a signed URL a vendor can fetch, and the index of
+ * finished files. A file that cannot be used throws MediaResolveError before any credit hold.
  */
 
 import { createHash } from 'node:crypto';
 
 import { sql } from '@/lib/db/client';
 import { getAdminBucket } from '@/lib/firebase-admin';
-import {
-  classifyMediaValue,
-  MEDIA_ARG_KEYS,
-  payloadMediaEntries,
-  validateAndBuildMedia,
-  type MeasuredMedia,
-  type MediaEntry,
-} from '@/lib/fal/mediaInputs';
-import type { MediaContext } from '@/lib/fal/priceGate';
+import { payloadMediaEntries } from '@/lib/fal/mediaInputs';
 import { SIGNED_GET_TTL_MS, uploadExpired } from '@/lib/fal/uploads';
 
 export class MediaResolveError extends Error {
@@ -26,17 +17,11 @@ export class MediaResolveError extends Error {
   }
 }
 
-export type ResolvedMedia = {
-  /** Args with media values replaced by signed GET / Fal media URLs. */
-  falArgs: Record<string, unknown>;
-  media: MediaContext;
-};
-
 function falIndexId(url: string): string {
   return createHash('sha256').update(url).digest('hex');
 }
 
-async function resolveUpload(id: string, uid: string): Promise<{ url: string; measured: MeasuredMedia }> {
+async function resolveUpload(id: string, uid: string): Promise<string> {
   const rows = await sql`select * from drama_uploads where id = ${id}`;
   const data = rows[0] as Record<string, unknown> | undefined;
   if (!data) throw new MediaResolveError('unknown upload — upload the file first');
@@ -57,86 +42,16 @@ async function resolveUpload(id: string, uid: string): Promise<{ url: string; me
     action: 'read',
     expires: Date.now() + SIGNED_GET_TTL_MS,
   });
-  return {
-    url,
-    measured: {
-      kind: data.kind as MeasuredMedia['kind'],
-      seconds: typeof data.duration_seconds === 'number' ? data.duration_seconds : undefined,
-      width: typeof data.width === 'number' ? data.width : undefined,
-      height: typeof data.height === 'number' ? data.height : undefined,
-    },
-  };
-}
-
-async function resolveFalUrl(url: string): Promise<MeasuredMedia> {
-  // A Fal media URL is only trusted when it is a known output of this
-  // gateway (fal_media_index, written at settle). The URL itself is the
-  // capability, so reuse across users is fine; a FOREIGN url is unknown and
-  // rejected.
-  const rows = await sql`select * from fal_media_index where id = ${falIndexId(url)}`;
-  const data = rows[0] as Record<string, unknown> | undefined;
-  if (!data) {
-    throw new MediaResolveError(
-      'URL is not a known Fal output of this gateway — download it and upload the file instead'
-    );
-  }
-  return {
-    kind: data.kind as MeasuredMedia['kind'],
-    seconds: typeof data.seconds === 'number' ? data.seconds : undefined,
-    width: typeof data.width === 'number' ? data.width : undefined,
-    height: typeof data.height === 'number' ? data.height : undefined,
-  };
-}
-
-export async function resolveMediaArgs(
-  endpoint: string,
-  args: Record<string, unknown>,
-  uid: string
-): Promise<ResolvedMedia> {
-  const falArgs: Record<string, unknown> = { ...args };
-  const entries: MediaEntry[] = [];
-  for (const key of Object.keys(MEDIA_ARG_KEYS)) {
-    if (!(key in args) || args[key] == null) continue;
-    const many = MEDIA_ARG_KEYS[key].endsWith('[]');
-    const values: unknown[] = many
-      ? Array.isArray(args[key])
-        ? (args[key] as unknown[])
-        : (() => {
-            throw new MediaResolveError(`${key} must be an array`);
-          })()
-      : [args[key]];
-    if (many && values.length === 0) {
-      delete falArgs[key];
-      continue;
-    }
-    const urls: string[] = [];
-    for (const v of values) {
-      const ref = classifyMediaValue(v);
-      if (typeof ref === 'string') throw new MediaResolveError(ref);
-      if (ref.kind === 'upload') {
-        const got = await resolveUpload(ref.id, uid);
-        urls.push(got.url);
-        entries.push({ key, measured: got.measured });
-      } else {
-        const measured = await resolveFalUrl(ref.url);
-        urls.push(ref.url);
-        entries.push({ key, measured });
-      }
-    }
-    falArgs[key] = many ? urls : urls[0];
-  }
-  const built = validateAndBuildMedia(endpoint, entries, args);
-  if ('error' in built) throw new MediaResolveError(built.error);
-  return { falArgs, media: built.media };
+  return url;
 }
 
 const UPLOAD_REF = /^drama-upload:\/\/([0-9a-f-]{36})$/;
 
-/** Registry media runs: every drama-upload:// ref in a vendor body → owner-checked signed GET URL. */
+/** Every drama-upload:// ref in a vendor body → owner-checked signed GET URL. */
 export async function resolveUploadRefs<T>(value: T, uid: string): Promise<T> {
   if (typeof value === 'string') {
     const id = UPLOAD_REF.exec(value.trim())?.[1];
-    return (id ? (await resolveUpload(id, uid)).url : value) as T;
+    return (id ? await resolveUpload(id, uid) : value) as T;
   }
   if (Array.isArray(value)) {
     return (await Promise.all(value.map((v) => resolveUploadRefs(v, uid)))) as T;

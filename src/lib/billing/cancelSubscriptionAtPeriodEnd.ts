@@ -3,9 +3,7 @@
  * Never call inside a DB transaction. Bounded retries; HIGH ops_alerts on failure.
  * Does not roll back the wallet/parent change that already committed.
  */
-import Razorpay from 'razorpay'
-
-import { RAZORPAY_CONFIG } from '@/config/razorpay'
+import { isRazorpayBusy, razorpayClient } from '@/lib/billing/razorpayClient'
 import { sql } from '@/lib/db/client'
 import { getRazorpaySubscription, updateBillingById, upsertRazorpaySubscription } from '@/lib/db/wallet'
 
@@ -67,11 +65,7 @@ export async function cancelSubscriptionAtPeriodEndAfterCommit(opts: {
   let lastError = 'unknown'
   for (let i = 0; i < attempts; i++) {
     try {
-      const razorpay = new Razorpay({
-        key_id: RAZORPAY_CONFIG.keyId,
-        key_secret: RAZORPAY_CONFIG.keySecret,
-      })
-      await razorpay.subscriptions.cancel(subId, 1)
+      await razorpayClient().subscriptions.cancel(subId, 1)
       await upsertRazorpaySubscription(sql, subId, opts.billingAccountId, {
         cancelAtCycleEnd: true,
         cancelledAt: new Date(),
@@ -80,6 +74,7 @@ export async function cancelSubscriptionAtPeriodEndAfterCommit(opts: {
       return { cancelled: true, already: false, alerted: false }
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e)
+      if (isRazorpayBusy(e)) break // the client has waited and asked again already
     }
   }
 

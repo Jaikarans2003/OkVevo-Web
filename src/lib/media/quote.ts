@@ -1,39 +1,41 @@
-/**
- * Multi-route quote for canonical model ids (B5/B8, r6 Decisions 2–3).
- * Each route: live per-job estimate → manual cost (clip-priced video: × measured
- * seconds, unreadable clip → refuse) → hidden, priced by
- * resolve_media_price. Hold = highest candidate quote (Q3); one number.
- */
-import { sql } from '@/lib/db/client'
+/** The shape of a quote (made in priceQuote.ts), what a hold keeps of it, and its errors. */
 import type { PriceSnapshot } from '@/lib/fal/priceGate'
 
-import {
-  liveRouteCost,
-  REFERENCE_SECONDS,
-  referenceScale,
-  resolveMediaPrice,
-  tierKeyFor,
-  type LiveCost,
-  type RoutePrice,
-} from './mediaPrice'
-import { mapCanonicalArgs } from './canonical'
-import { orderRoutes, type PriceCertainty } from './router'
-import { listAvailableRoutes, resolveActiveModelId } from './routes'
-import { isClipPriced, sourceClipBilledSeconds, UNREADABLE_CLIP_ERROR } from './sourceClip'
-import { capTokenArgs } from './tokenHold'
+import { mediaErrorBody, mediaErrorStatus, type MediaErrorCode } from './errors'
+import type { PriceRecord } from './usage'
+import type { Vendor } from './vendors'
 
-/** A priced route plus the body that route receives (canonical args mapped per route). */
-export type QuoteCandidate = RoutePrice & { args: Record<string, unknown> }
+export type RoutePrice = {
+  vendor: Vendor
+  vendorModelId: string
+  vendorCostUsd: number
+  settingsRowId: string
+  priceCredits: number
+  /** Priced from media_prices: the lines and units, for the charge after the run. */
+  price?: PriceRecord
+}
+
+/** A priced route plus the body that route receives and the settings it uses, in OkVevo names. */
+export type QuoteCandidate = RoutePrice & { args: Record<string, unknown>; settings: Record<string, unknown>; upTo?: true }
 
 export type MediaQuoteResult = {
   modelId: string
   /** Approval number = hold = highest candidate-route quote. */
   holdCredits: number
+  creditsMin: number
+  creditsMax: number
+  /** Settings the first vendor uses, defaults included (OkVevo names). */
+  settings: Record<string, unknown>
+  message: string
   chosen: QuoteCandidate
-  /** Ordered by certainty, then cheapest (attempt order). */
+  /** Cheapest first (attempt order). */
   candidates: QuoteCandidate[]
   /** Body for the chosen route. */
   vendorArgs: Record<string, unknown>
+  /** The client's request after normalization: one hash for every spelling. */
+  request: Record<string, unknown>
+  /** The user is asked in every mode (a trained character). */
+  alwaysAsk?: boolean
 }
 
 export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen): PriceSnapshot {
@@ -47,102 +49,39 @@ export function mediaQuoteSnapshot(q: MediaQuoteResult, c: RoutePrice = q.chosen
     media: {
       modelId: q.modelId,
       vendor: c.vendor,
-      tierKey: c.tierKey,
       vendorCostUsd: c.vendorCostUsd,
-      costSource: c.costSource,
-      costRowId: c.costRowId,
       settingsRowId: c.settingsRowId,
-      promotionId: c.promotionId,
-      percentOffApplied: c.percentOffApplied,
       priceCredits: c.priceCredits,
       holdCredits: q.holdCredits,
+      ...(c.price ? { price: c.price } : {}),
     },
   }
 }
 
-function certaintyOf(p: RoutePrice): PriceCertainty {
-  if (p.costSource === 'live' || p.costSource === 'api') return 'live'
-  return p.costSource
-}
-
-export async function quoteMediaModel(opts: {
-  modelOrEndpoint: string
-  args: Record<string, unknown>
-  runId: string
-  /** B4: args are canonical params; map them onto each route's input schema. */
-  canonical?: boolean
-}): Promise<MediaQuoteResult | { error: string; status: number }> {
-  const modelId = await resolveActiveModelId(opts.modelOrEndpoint)
-  if (!modelId) {
-    return { error: `unknown or inactive model: ${opts.modelOrEndpoint}`, status: 400 }
-  }
-  const [model] = await sql<{ type: 'image' | 'video' }[]>`
-    select type from public.media_models where id = ${modelId}
-  `
-  const routes = await listAvailableRoutes(modelId)
-  if (!model || routes.length === 0) {
-    return { error: `no available routes for ${modelId}`, status: 400 }
-  }
-
-  const mapped = routes.map((route) =>
-    opts.canonical ? mapCanonicalArgs(opts.args, route.vendor_input_schema) : { body: opts.args }
-  )
-  const usable = routes.flatMap((route, i) => {
-    const m = mapped[i]
-    return 'body' in m ? [{ route, args: capTokenArgs(route.vendor_model_id, m.body) }] : []
-  })
-  if (usable.length === 0) {
-    const first = mapped.find((m): m is { error: string } => 'error' in m)
-    return { error: first?.error ?? 'invalid input', status: 400 }
-  }
-
-  const priced = await Promise.all(
-    usable.map(async ({ route, args }) => {
-      let live: LiveCost | null = null
-      let scale = referenceScale(model.type, args, route.vendor_input_schema?.fields)
-      // Output length follows the source clip and the live estimate ignores it: price the
-      // measured portal upload at the sheet rate, never as the 5 s reference.
-      if (model.type === 'video' && isClipPriced(route.vendor, route.vendor_input_schema)) {
-        const seconds = await sourceClipBilledSeconds(args.video_url, route.vendor_model_id)
-        if (seconds == null) return 'unreadable_clip' as const
-        scale = seconds / REFERENCE_SECONDS
-      } else {
-        live = await liveRouteCost(route.vendor, route.vendor_model_id, args)
-      }
-      const price = await resolveMediaPrice({
-        vendor: route.vendor,
-        vendorModelId: route.vendor_model_id,
-        tierKey: tierKeyFor(args),
-        live,
-        scale,
-      })
-      return price ? { ...price, args } : null
-    })
-  )
-  const prices = priced.filter((p): p is QuoteCandidate => p != null && p !== 'unreadable_clip')
-  if (prices.length === 0 && priced.includes('unreadable_clip')) {
-    return { error: UNREADABLE_CLIP_ERROR, status: 400 }
-  }
-  const ordered = orderRoutes(
-    prices.map((p) => ({
-      vendor: p.vendor,
-      vendorModelId: p.vendorModelId,
-      priceCredits: p.priceCredits,
-      certainty: certaintyOf(p),
-    })),
-    { runId: opts.runId, modelId }
-  )
-  const candidates = ordered.map(
-    (c) => prices.find((p) => p.vendor === c.vendor && p.vendorModelId === c.vendorModelId)!
-  )
+/** The routes that cost at most `credits`; the hold drops to the dearest of them. Null when none does. */
+export function quoteWithin(q: MediaQuoteResult, credits: number): MediaQuoteResult | null {
+  const candidates = q.candidates.filter((c) => c.priceCredits <= credits)
   const chosen = candidates[0]
-  if (!chosen) return { error: 'could not price any route', status: 502 }
-
+  if (!chosen) return null
+  const all = candidates.map((c) => c.priceCredits)
   return {
-    modelId,
-    holdCredits: Math.max(...candidates.map((c) => c.priceCredits)),
+    ...q,
+    holdCredits: Math.max(...all),
+    creditsMin: Math.min(...all),
+    creditsMax: Math.max(...all),
+    settings: chosen.settings,
     chosen,
     candidates,
     vendorArgs: chosen.args,
   }
+}
+
+export type MediaQuoteError = { error: string; status: number; body?: ReturnType<typeof mediaErrorBody> }
+
+export const UNPINNED_LINK_ERROR =
+  'Videos and audio must be files uploaded through OkVevo or earlier OkVevo results. Upload other files first.'
+
+export function coded(code: MediaErrorCode, extra?: Parameters<typeof mediaErrorBody>[1]): MediaQuoteError {
+  const body = mediaErrorBody(code, extra)
+  return { error: body.error.message, status: mediaErrorStatus(code), body }
 }

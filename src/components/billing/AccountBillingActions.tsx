@@ -35,6 +35,7 @@ import {
     isLivePlanStatus,
     isPlanChangeTier,
     nextUpgradeTier,
+    planChangeCopy,
     portalBillingActionFromSlug,
     toBillingPeriod,
 } from '@/lib/billing/planChange';
@@ -309,11 +310,7 @@ export default function AccountBillingActions() {
                                     {changeBusy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <ArrowUpRight size={16} aria-hidden />}
                                     Upgrade
                                 </button>
-                                <p className="pt-fine">
-                                    {billing?.paymentMethod === 'upi' || billing?.paymentMethod === 'emandate'
-                                        ? 'Full new-plan price via a new UPI payment. Existing credits stay until the new billing date.'
-                                        : 'Pay the prorated difference now. Billing date stays the same.'}
-                                </p>
+                                <p className="pt-fine">{planChangeCopy('now')}</p>
                             </article>
                         ) : (
                             <article className="prin" style={spot('slate')}>

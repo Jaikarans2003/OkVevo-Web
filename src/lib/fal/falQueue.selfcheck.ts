@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 
 import {
+  CHAT_SLOTS,
   admit,
   canRetrySubmit,
   dailySpendAlertUsd,
@@ -13,7 +14,6 @@ import {
   PLAN_SLOTS,
   QUEUE_CAP,
   releaseAndDispatch,
-  requeueAtHead,
   slotWaitMessage,
   slotsForPlan,
   spendAlertCrossed,
@@ -31,6 +31,7 @@ assert.deepEqual(slotsForPlan('pro', 'cancelled'), { admit: false, reason: 'plan
 assert.deepEqual(slotsForPlan('starter', 'active'), { admit: true, slots: 2 });
 assert.deepEqual(slotsForPlan('pro', 'active'), { admit: true, slots: 5 });
 assert.deepEqual(slotsForPlan('max', 'active'), { admit: true, slots: 10 });
+assert.deepEqual(['starter', 'pro', 'max', 'enterprise'].map((p) => slotsForPlan(p, 'active', CHAT_SLOTS)), [3, 6, 12, 3].map((slots) => ({ admit: true, slots })));
 assert.deepEqual(slotsForPlan('enterprise', 'active'), { admit: true, slots: 2 });
 assert.equal(PLAN_SLOTS.starter, 2);
 assert.equal(PLAN_SLOTS.pro, 5);
@@ -70,9 +71,6 @@ if (!jumping.ok) throw new Error('jump');
 assert.equal(jumping.placement, 'queued');
 assert.deepEqual(jumping.state.queued, ['c', 'd']);
 assert.deepEqual(jumping.state.running, ['a']);
-const headed = requeueAtHead({ running: ['a', 'b'], queued: ['c'] }, 'b');
-assert.deepEqual(headed.running, ['a']);
-assert.deepEqual(headed.queued, ['b', 'c']);
 
 const freed = releaseAndDispatch(state, 'a', PLAN_SLOTS.starter);
 assert.equal(freed.dispatch, 'c');

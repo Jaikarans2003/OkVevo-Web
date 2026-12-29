@@ -1,6 +1,6 @@
 /**
  * One chat, one search, one cheapest image, one shortest video on the child
- * org. A submitted Fal job that does not settle throws. A missing vendor key
+ * org. A submitted job that does not settle throws. A missing local chat key
  * is recorded and not retried.
  */
 import { randomUUID } from 'node:crypto'
@@ -33,22 +33,6 @@ export type VendorCost = {
 }
 
 type JobItem = { modelLabel: string; jobType: string; credits: number; status: string }
-
-const MISSING = ['OPENROUTER_API_KEY', 'TAVILY_API_KEY', 'FAL_KEY'] as const
-
-function missingKey(json: unknown): string | null {
-  const text = JSON.stringify(json ?? '')
-  for (const name of MISSING) {
-    if (text.includes(`${name} missing`)) return name
-  }
-  return null
-}
-
-function noteMissing(cost: VendorCost, json: unknown): string | null {
-  const key = missingKey(json)
-  if (key && !cost.missingKeys.includes(key)) cost.missingKeys.push(key)
-  return key
-}
 
 function short(json: unknown): string {
   const text = JSON.stringify(json ?? '')
@@ -94,67 +78,44 @@ async function cheapestChatModel(): Promise<{ id: string } | { missing: string }
   return { id: best.id }
 }
 
-async function pollFal(page: Page, endpoint: string, requestId: string, org: string): Promise<void> {
+async function pollJob(page: Page, model: string, requestId: string, org: string): Promise<void> {
   let last = ''
   for (let i = 0; i < 40; i++) {
     const res = await browserJson(
       page,
-      `/api/gateway/fal/queue/${endpoint}/requests/${requestId}/status`,
+      `/api/gateway/media/queue/${model}/requests/${requestId}/status`,
       { org }
     )
     const body = res.json as { status?: string; error?: { message?: string } }
     const message = body?.error?.message ?? ''
-    if (message.includes('FAL_KEY missing')) {
-      throw new Error('FAL_KEY missing')
-    }
     last = `${res.status} ${body?.status ?? ''} ${message}`.trim()
     if (res.status >= 200 && res.status < 300 && body?.status === 'COMPLETED') return
-    if (res.status === 499 || res.status === 403 || res.status === 500) {
-      throw new Error(`fal job did not settle (${endpoint}): ${last}`)
+    if (res.status === 499 || res.status === 403 || res.status >= 500) {
+      throw new Error(`job did not settle (${model}): ${last}`)
     }
     await page.waitForTimeout(5_000)
   }
-  throw new Error(`fal job did not settle (${endpoint}): ${last}`)
+  throw new Error(`job did not settle (${model}): ${last}`)
 }
 
+const VIDEO_ARGS = { prompt: 'a red square', duration: 4, resolution: '480p' }
 const VIDEO = [
-  {
-    endpoint: 'minimax/h3-max/text-to-video',
-    label: 'H3 Max',
-    args: {
-      prompt: 'a red square',
-      duration: 0.92,
-      resolution: '480P',
-      prompt_expansion_mode: 'disabled',
-    },
-  },
-  {
-    endpoint: 'alibaba/wan-3.0-prime/text-to-video',
-    label: 'Wan 3.0 Prime',
-    args: { prompt: 'a red square', duration: 2, resolution: '480p' },
-  },
-  {
-    endpoint: 'bytedance/seedance-2.0/text-to-video',
-    label: 'Seedance 2.0',
-    args: { prompt: 'a red square', duration: '4', resolution: '480p' },
-  },
-  {
-    endpoint: 'bytedance/seedance-2.5/text-to-video',
-    label: 'Seedance 2.5',
-    args: { prompt: 'a red square', duration: '4', resolution: '480p' },
-  },
+  { endpoint: 'minimax-h3-lite', label: 'MiniMax H3 Lite' },
+  { endpoint: 'wan-3-0-prime', label: 'Wan 3.0 Prime' },
+  { endpoint: 'seedance-2-0', label: 'Seedance 2.0' },
+  { endpoint: 'seedance-2-5', label: 'Seedance 2.5' },
 ] as const
 
 async function quote(
   page: Page,
   org: string,
-  endpoint: string,
+  model: string,
   args: Record<string, unknown>
 ): Promise<{ status: number; credits: number | null; json: unknown }> {
-  const res = await browserJson(page, '/api/fal/quote', {
+  const res = await browserJson(page, '/api/gateway/media/quote', {
     method: 'POST',
     org,
-    body: { endpoint, args },
+    body: { model, args },
   })
   const credits = (res.json as { credits?: unknown }).credits
   return {
@@ -164,14 +125,14 @@ async function quote(
   }
 }
 
-async function submitFal(
+async function submitJob(
   page: Page,
   org: string,
-  endpoint: string,
+  model: string,
   args: Record<string, unknown>,
   approved: number
 ): Promise<{ status: number; requestId: string | null; json: unknown }> {
-  const res = await browserJson(page, `/api/gateway/fal/queue/${endpoint}`, {
+  const res = await browserJson(page, `/api/gateway/media/queue/${model}`, {
     method: 'POST',
     org,
     body: { ...args, run_id: randomUUID(), approved_credits: approved },
@@ -204,13 +165,12 @@ export async function runChildJobs(page: Page, org: string): Promise<VendorCost>
           stream: false,
         },
       })
-      const key = noteMissing(cost, chat.json)
       const usd = (chat.json as { usage?: { cost?: unknown } }).usage?.cost
       cost.chat = {
         model: model.id,
         usd: typeof usd === 'number' ? usd : null,
-        settled: chat.status >= 200 && chat.status < 300 && !key,
-        reason: key ? `${key} missing` : chat.status >= 300 ? short(chat.json) : undefined,
+        settled: chat.status >= 200 && chat.status < 300,
+        reason: chat.status >= 300 ? short(chat.json) : undefined,
       }
     }
 
@@ -219,58 +179,47 @@ export async function runChildJobs(page: Page, org: string): Promise<VendorCost>
       org,
       body: { query: 'okvevo', search_depth: 'basic', max_results: 1 },
     })
-    const searchKey = noteMissing(cost, search.json)
     cost.search = {
-      settled: search.status >= 200 && search.status < 300 && !searchKey,
-      reason: searchKey ? `${searchKey} missing` : search.status >= 300 ? short(search.json) : undefined,
+      settled: search.status >= 200 && search.status < 300,
+      reason: search.status >= 300 ? short(search.json) : undefined,
     }
 
-    const imageArgs = { prompt: 'a red square', image_size: 'square_hd', quality: 'low', num_images: 1 }
-    const imageQuote = await quote(page, org, 'openai/gpt-image-2', imageArgs)
-    const imageKey = noteMissing(cost, imageQuote.json)
-    if (imageKey || imageQuote.credits == null) {
+    const imageArgs = { prompt: 'a red square', num_outputs: 1, extra: { image_size: 'square_hd', quality: 'low' } }
+    const imageQuote = await quote(page, org, 'gpt-image-2', imageArgs)
+    if (imageQuote.credits == null) {
       cost.image = {
-        endpoint: 'openai/gpt-image-2',
+        endpoint: 'gpt-image-2',
         settled: false,
         quoteCredits: imageQuote.credits,
-        reason: imageKey ? `${imageKey} missing` : `quote ${imageQuote.status} ${short(imageQuote.json)}`,
+        reason: `quote ${imageQuote.status} ${short(imageQuote.json)}`,
       }
     } else {
-      const submitted = await submitFal(page, org, 'openai/gpt-image-2', imageArgs, imageQuote.credits)
-      const submitKey = noteMissing(cost, submitted.json)
-      if (submitKey || !submitted.requestId || submitted.status >= 300) {
+      const submitted = await submitJob(page, org, 'gpt-image-2', imageArgs, imageQuote.credits)
+      if (!submitted.requestId || submitted.status >= 300) {
         cost.image = {
-          endpoint: 'openai/gpt-image-2',
+          endpoint: 'gpt-image-2',
           quoteCredits: imageQuote.credits,
           settled: false,
-          reason: submitKey ? `${submitKey} missing` : `submit ${submitted.status} ${short(submitted.json)}`,
+          reason: `submit ${submitted.status} ${short(submitted.json)}`,
         }
-        if (!submitKey) throw new Error(cost.image.reason)
+        throw new Error(cost.image.reason)
       } else {
-        await pollFal(page, 'openai/gpt-image-2', submitted.requestId, org)
+        await pollJob(page, 'gpt-image-2', submitted.requestId, org)
         cost.image = {
-          endpoint: 'openai/gpt-image-2',
+          endpoint: 'gpt-image-2',
           quoteCredits: imageQuote.credits,
           settled: true,
         }
       }
     }
 
-    const imageBlocked = cost.image?.reason?.includes('FAL_KEY missing')
     if (process.env.L2_SKIP_PAID_VIDEO === '1') {
       cost.video = { settled: false, skipped: 'L2_SKIP_PAID_VIDEO' }
-    } else if (imageBlocked) {
-      cost.video = { settled: false, reason: 'skipped after FAL_KEY missing' }
     } else {
       let winner: { endpoint: string; label: string; args: Record<string, unknown>; credits: number } | null = null
       const quoteNotes: string[] = []
       for (const candidate of VIDEO) {
-        const q = await quote(page, org, candidate.endpoint, { ...candidate.args })
-        const key = noteMissing(cost, q.json)
-        if (key) {
-          quoteNotes.push(`${candidate.label}: ${key} missing`)
-          continue
-        }
+        const q = await quote(page, org, candidate.endpoint, { ...VIDEO_ARGS })
         if (q.status >= 500 || q.credits == null) {
           quoteNotes.push(`${candidate.label}: ${q.status}`)
           continue
@@ -279,7 +228,7 @@ export async function runChildJobs(page: Page, org: string): Promise<VendorCost>
           winner = {
             endpoint: candidate.endpoint,
             label: candidate.label,
-            args: { ...candidate.args },
+            args: { ...VIDEO_ARGS },
             credits: q.credits,
           }
         }
@@ -287,19 +236,18 @@ export async function runChildJobs(page: Page, org: string): Promise<VendorCost>
       if (!winner) {
         cost.video = { settled: false, reason: `no video quote (${quoteNotes.join('; ')})` }
       } else {
-        const submitted = await submitFal(page, org, winner.endpoint, winner.args, winner.credits)
-        const submitKey = noteMissing(cost, submitted.json)
-        if (submitKey || !submitted.requestId || submitted.status >= 300) {
+        const submitted = await submitJob(page, org, winner.endpoint, winner.args, winner.credits)
+        if (!submitted.requestId || submitted.status >= 300) {
           cost.video = {
             endpoint: winner.endpoint,
             model: winner.label,
             quoteCredits: winner.credits,
             settled: false,
-            reason: submitKey ? `${submitKey} missing` : `submit ${submitted.status} ${short(submitted.json)}`,
+            reason: `submit ${submitted.status} ${short(submitted.json)}`,
           }
-          if (!submitKey) throw new Error(cost.video.reason)
+          throw new Error(cost.video.reason)
         } else {
-          await pollFal(page, winner.endpoint, submitted.requestId, org)
+          await pollJob(page, winner.endpoint, submitted.requestId, org)
           cost.video = {
             endpoint: winner.endpoint,
             model: winner.label,
@@ -338,9 +286,6 @@ export async function runChildJobs(page: Page, org: string): Promise<VendorCost>
   } catch (err) {
     const message = err instanceof Error ? err.message : 'stopped'
     cost.stopped = message
-    for (const name of MISSING) {
-      if (message.includes(`${name} missing`) && !cost.missingKeys.includes(name)) cost.missingKeys.push(name)
-    }
     throw err
   } finally {
     fs.mkdirSync(path.dirname(COST_PATH), { recursive: true })

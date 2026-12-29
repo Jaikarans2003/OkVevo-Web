@@ -91,8 +91,8 @@ jobs:
           chmod +x scripts/require-l2-green.sh
           ./scripts/require-l2-green.sh "${{ github.event.pull_request.head.sha }}"
 
-  drama-selfchecks:
-    name: Drama selfchecks
+  media-selfchecks:
+    name: Media selfchecks
     if: github.event_name == 'push' || needs.changes.outputs.all == 'true' || needs.changes.outputs.billing == 'true'
     needs: changes
     runs-on: ubuntu-latest
@@ -108,11 +108,10 @@ jobs:
       - run: npm ci
       - run: npm install --no-save tsx
 
-      - name: Run drama selfchecks
+      - name: Run media selfchecks
         run: |
           set -euo pipefail
           required=(
-            src/lib/fal/dramaGate.selfcheck.ts
             src/lib/fal/idempotency.selfcheck.ts
             src/lib/fal/capture.selfcheck.ts
             src/lib/fal/storageRules.selfcheck.ts
@@ -124,17 +123,15 @@ jobs:
           )
           for f in "${required[@]}"; do
             if [[ ! -f "$f" ]]; then
-              echo "missing required drama, billing, or rules check: $f" >&2
+              echo "missing required billing or rules check: $f" >&2
               exit 1
             fi
           done
           for f in src/lib/fal/*.selfcheck.ts \
-                   src/lib/admin/rollup.selfcheck.ts \
                    src/lib/ops/alert.selfcheck.ts \
                    src/lib/gateway/reserve.selfcheck.ts \
                    src/lib/billing/fxDrift.selfcheck.ts \
                    src/lib/billing/ledgerInvariant.selfcheck.ts \
-                   src/lib/media/seedCosts.selfcheck.ts \
                    src/lib/db/client.selfcheck.ts; do
             echo "==> $f"
             npx tsx "$f"
@@ -218,7 +215,7 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [changes, l2-promotion-gate, drama-selfchecks, db-tests, typecheck, check-all]
+    needs: [changes, l2-promotion-gate, media-selfchecks, db-tests, typecheck, check-all]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

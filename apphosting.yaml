@@ -173,9 +173,9 @@ env:
       - BUILD
       - RUNTIME
 
+  # Who may open /admin, comma separated. A secret, because this repo is public.
   - variable: ADMIN_EMAILS
-    # Human ops + CI-only Layer 2 approve (never a human login in CI).
-    value: prod.okvevo@gmail.com,l2-admin@okvevo.com
+    secret: ADMIN_EMAILS
     availability:
       - RUNTIME
 
