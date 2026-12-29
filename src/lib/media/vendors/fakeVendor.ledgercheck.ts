@@ -41,6 +41,7 @@ const submitted: string[] = []
 let result: 'pending' | 'success' = 'pending'
 const fake: MediaVendor = {
   name: NAME as MediaVendor['name'],
+  page: (model) => `https://vendor.test/${model}`,
   estimates: { perCall: 1, pauseMs: 0 },
   resendSafe: true,
   quoteIsFinal: true,

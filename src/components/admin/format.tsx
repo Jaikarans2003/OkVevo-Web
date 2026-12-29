@@ -39,22 +39,22 @@ export const settingsText = (s: Record<string, unknown>) =>
   Object.entries(s).map(([k, v]) => (v === true || v === 'yes' ? `with ${k.replaceAll('_', ' ')}` : v === false || v === 'no' ? `no ${k.replaceAll('_', ' ')}` : k === 'duration' ? `${v} s` : /resolution|aspect_ratio/.test(k) ? String(v) : `${k.replaceAll('_', ' ')} ${v}`)).join(' · ')
 
 /** "5 · 720p: 600 credits", and the loss in words when a job costs us more than it brings in. */
-export function ExampleText({ x }: { x: Example }) {
+export function ExampleText({ x, later }: { x: Example; /** The vendor's sale covers the loss for now. */ later?: boolean }) {
   return (
     <span className="block min-w-[150px]">
       <span className="text-muted-foreground">{x.unit ? 'One unit' : settingsText(x.settings) || 'One job'}: </span>{num(x.credits)} credits
       {x.credits !== x.normal ? <span className="text-muted-foreground"> instead of {num(x.normal)}</span> : null}
-      {x.loss > 0 ? <strong className={cn('block font-medium', RED)}>You lose {int(x.loss)} credits per job</strong> : null}
+      {x.loss > 0 ? <strong className={cn('block font-medium', RED)}>{later ? 'Without the sale you lose' : 'You lose'} {int(x.loss)} {x.loss === 1 ? 'credit' : 'credits'} per job</strong> : null}
     </span>
   )
 }
 export const lineName = (l: Pick<AdminLine, 'meter' | 'when'>, per?: number) => [unit(l.meter, per), settingsText(l.when)].filter(Boolean).join(' · ')
 
-export function CopyText({ text, className }: { text: string; className?: string }) {
+export function CopyText({ text, href, className }: { text: string; /** Opens in a new tab. */ href?: string; className?: string }) {
   const [done, setDone] = useState(false)
   return (
     <span className={cn('inline-flex max-w-[260px] items-center gap-1', className)}>
-      <span className="truncate" title={text}>{text}</span>
+      {href ? <a href={href} target="_blank" rel="noopener noreferrer" title={`${text}, opens in a new tab`} className="truncate underline underline-offset-2">{text}</a> : <span className="truncate" title={text}>{text}</span>}
       <button
         type="button" aria-label={`Copy ${text}`} className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
         onClick={(e) => {

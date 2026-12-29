@@ -15,7 +15,6 @@ import {
   PlanConcurrencyError,
   PlanNotActiveError,
   releaseCredits,
-  releaseResentReplies,
   reserveCredits,
   settleCompletedChat,
 } from '@/lib/gateway/debit';
@@ -310,7 +309,6 @@ export async function POST(request: NextRequest) {
     if (err instanceof InsufficientCreditsError) return insufficientCreditsResponse(err.shortfall?.message);
     throw err;
   }
-  if (requestHash) await releaseResentReplies(uid, requestId, requestHash);
 
   // The hold covers MAX_TOKENS_CLAMP tokens at most; a longer reply is paid from the balance when it ends.
   // So the reply may not get longer than hold and balance can pay, nor than the model allows.

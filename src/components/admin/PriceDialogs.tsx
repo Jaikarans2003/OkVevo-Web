@@ -152,7 +152,7 @@ export function TestPrice({ name, model, close }: { name: string; model: AdminVe
             {box('User pays normally', `${num(t.normal)} credits`)}
             {box('With the campaign', t.credits === t.normal ? 'No campaign' : `${num(t.credits)} credits`, t.loss > 0 ? <strong className={cn('font-medium', RED)}>You lose {num(t.loss)} credits per job</strong> : null)}
             {box("Vendor's own estimate", live.isFetching ? 'Asking…' : answer ? usd(answer.usd) : answer === null ? 'None' : 'Not asked',
-              answer ? <>{answer.sampleFiles ? `For our sample file. We count ${usd(answer.ours)} for it` : `We count ${usd(answer.ours)}`}{answer.percentOff ? `. Its sale now: ${num(answer.percentOff)}% off` : ''}</> : answer === null ? 'This vendor gives no free estimate for it.' : null)}
+              answer ? <>{answer.sampleFiles ? `For our sample file. We count ${usd(answer.ours)} for it` : `We count ${usd(answer.ours)}`}{answer.percentOff ? `. Its sale now: ${num(answer.percentOff)}% off` : answer.percentOff === null ? '. Its discount is unknown' : ''}</> : answer === null ? 'This vendor gives no free estimate for it.' : null)}
           </div>
         ) : null}
         {live.isError ? <ErrorNote error={live.error} /> : null}

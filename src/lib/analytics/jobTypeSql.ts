@@ -23,9 +23,13 @@ export function customerLabelSql(db: DbHandle, key = customerModelKeySql(db)) {
   return db`case ${whens} when ${key} = '' then 'Unknown' else ${human} end`
 }
 
+/** 'Image' or 'Video' from the product a media job made, null for every other job. The lists below are for jobs without one. */
+export const mediaTypeSql = (db: DbHandle, jobId: ReturnType<DbHandle>) =>
+  db`(select initcap(mm.type) from public.media_jobs mj join public.media_models mm on mm.id = mj.model_id where mj.id = ${jobId})`
+
 /**
  * Customer job-type classification in SQL — mirrors customerModel():
- * Search (tavily) → media prefix (per-prefix Image/Video/Audio) → fal fallback Video → else Chat.
+ * the product's own type → Search (tavily) → media prefix (per-prefix Image/Video/Audio) → fal fallback Video → else Chat.
  * Ledger rows fall back to the billed model column. Job rows have no model
  * column: requested model, else the Fal endpoint, so the filter matches the
  * jobType listOrgJobs shows.
@@ -39,5 +43,6 @@ export function jobTypeCaseSql(db: DbHandle, scope: 'ledger' | 'jobs') {
   for (const media of MEDIA_MODELS) {
     whens = db`${whens} when (${key} = ${media.prefix} or ${key} like ${media.prefix + '/%'}) then ${media.jobType}`
   }
-  return db`case ${whens} when provider = 'fal' then 'Video' else 'Chat' end`
+  const own = mediaTypeSql(db, scope === 'ledger' ? db`credit_transactions.request_id` : db`gateway_jobs.id`)
+  return db`coalesce(${own}, case ${whens} when provider = 'fal' then 'Video' else 'Chat' end)`
 }

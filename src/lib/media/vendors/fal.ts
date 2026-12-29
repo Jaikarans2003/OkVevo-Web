@@ -33,6 +33,7 @@ const keyRefused = (status: number) => status === 401 || status === 403
 
 export const fal: MediaVendor = {
   name: 'fal',
+  page: (model) => `https://fal.ai/models/${model}`,
   estimates: { perCall: 20, pauseMs: 4_000 },
   async basePrice(model) {
     const p = await getEndpointPricing(model, { budgetMs: UNIT_PRICE_BUDGET_MS })

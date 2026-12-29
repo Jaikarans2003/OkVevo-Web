@@ -12,6 +12,8 @@ export const PLACEHOLDER_CREDITS_PER_USD = 1000;
 
 const MODELS_URL = 'https://openrouter.ai/api/v1/models';
 const CACHE_TTL_MS = 60_000;
+/** Older than a minute and up to this: good enough to hold credits with, never to charge with. */
+const SAVED_MAX_MS = 24 * 60 * 60_000;
 
 /** OpenRouter router slugs — catalog price is $0; bill the routed model instead. */
 export const ROUTER_ALIAS_MODELS = new Set([
@@ -43,7 +45,8 @@ const HARD_RESERVE_RATES: Rates = {
   completionPerToken: 75e-6,
 };
 
-let cache: { at: number; byId: Map<string, Listed> } | null = null;
+const saved = new Map<string, { at: number; listed: Listed }>();
+const asking = new Map<string, Promise<Listed | null>>();
 
 export function isRouterAliasModel(model: string): boolean {
   return ROUTER_ALIAS_MODELS.has(model.trim());
@@ -194,33 +197,45 @@ async function fetchAllModels(): Promise<Map<string, Listed>> {
   return byId;
 }
 
-/** Catalog rates; with `promptTokens` the highest that a prompt of this length can have. */
-export async function lookupModelRates(model: string, promptTokens?: number): Promise<Rates | null> {
-  const listed = await lookupListed(model);
+/**
+ * Catalog rates; with `promptTokens` the highest that a prompt of this length can have.
+ * After a quiet time these are the saved ones and OpenRouter is asked in the background. That is for holds;
+ * a charge that has no bill to go by passes `fresh` and waits for today's price.
+ */
+export async function lookupModelRates(model: string, promptTokens?: number, fresh = false): Promise<Rates | null> {
+  const listed = await lookupListed(model, fresh);
   return listed && promptTokens !== undefined ? forPrompt(listed, promptTokens) : listed;
 }
 
-async function lookupListed(model: string): Promise<Listed | null> {
+async function lookupListed(model: string, fresh = false): Promise<Listed | null> {
   const id = model.trim();
   if (!id) return null;
-  const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) {
-    const hit = cache.byId.get(id);
-    if (hit) return hit;
+  const hit = saved.get(id);
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && age < CACHE_TTL_MS) return hit.listed;
+  if (hit && !fresh && age < SAVED_MAX_MS) {
+    void askModel(id); // for the next message
+    return hit.listed;
   }
+  return askModel(id);
+}
 
-  const one = await fetchOneModel(id);
-  if (one) {
-    if (!cache || now - cache.at >= CACHE_TTL_MS) {
-      cache = { at: now, byId: new Map() };
+/** Ask OpenRouter and save the answer; one question per model at a time. No answer: what is saved stays. */
+function askModel(id: string): Promise<Listed | null> {
+  const open = asking.get(id);
+  if (open) return open;
+  const answer = (async () => {
+    const one = await fetchOneModel(id);
+    if (one) {
+      saved.set(id, { at: Date.now(), listed: one });
+      return one;
     }
-    cache.byId.set(id, one);
-    return one;
-  }
-
-  const all = await fetchAllModels();
-  cache = { at: Date.now(), byId: all };
-  return all.get(id) ?? null;
+    const all = await fetchAllModels();
+    for (const [name, listed] of all) saved.set(name, { at: Date.now(), listed });
+    return all.get(id) ?? null;
+  })().finally(() => asking.delete(id));
+  asking.set(id, answer);
+  return answer;
 }
 
 /**
@@ -234,10 +249,9 @@ export async function lookupMaxRatesAmongModels(
   let maxPrompt = 0;
   let maxCompletion = 0;
   const lengths: Array<NonNullable<Rates['reply']>> = [];
-  for (const raw of modelIds) {
-    const id = raw.trim();
-    if (!id || isRouterAliasModel(id)) continue;
-    const rates = await lookupModelRates(id, promptTokens);
+  const ids = modelIds.map((raw) => raw.trim()).filter((id) => id && !isRouterAliasModel(id));
+  // All at once: a new server has none saved and would ask for them one after the other.
+  for (const rates of await Promise.all(ids.map((id) => lookupModelRates(id, promptTokens)))) {
     if (!hasPositiveRates(rates)) continue;
     maxPrompt = Math.max(maxPrompt, rates.promptPerToken);
     maxCompletion = Math.max(maxCompletion, rates.completionPerToken);

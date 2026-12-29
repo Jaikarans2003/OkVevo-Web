@@ -57,7 +57,7 @@ async function lockBillingForJob(
 }
 
 export async function captureCreditsOn(
-  opts: { requestId: string; falUsd: number; falCredits: number }
+  opts: { requestId: string; /** What we paid; null when no bill came. */ falUsd: number | null; falCredits: number }
 ): Promise<{ skipped: boolean; refund: number; overReserve: boolean }> {
   const { requestId, falUsd, falCredits } = opts;
   if (!requestId) return { skipped: true, refund: 0, overReserve: false };

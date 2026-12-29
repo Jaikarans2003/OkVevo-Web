@@ -258,6 +258,9 @@ export async function POST(request: NextRequest) {
         const event = JSON.parse(body);
         const { event: eventType, payload } = event;
 
+        // Razorpay reports a failed renewal as subscription.pending, and the last try as subscription.halted.
+        const failedAt = (unixToDate(event.created_at) ?? new Date()).toISOString();
+
         console.log(`📨 Razorpay webhook: ${eventType}`);
 
         const claimed = await claimWebhookEventId(eventId, typeof eventType === 'string' ? eventType : null);
@@ -708,6 +711,7 @@ export async function POST(request: NextRequest) {
                 await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'pending',
                     gracePeriodEndsAt: gracePeriodEnds,
+                    lastPaymentFailure: { failedAt },
                 });
 
                 console.log(`⏳ Subscription pending (grace period: ${GRACE_PERIOD_DAYS} days): ${subscription.id}`);
@@ -726,6 +730,7 @@ export async function POST(request: NextRequest) {
                 await upsertRazorpaySubscription(sql, subscription.id, ((subscription.notes || {}).billing_account_id as string) || null, {
                     status: 'halted',
                     haltedAt: new Date(),
+                    lastPaymentFailure: { failedAt },
                 });
 
                 const haltedUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);

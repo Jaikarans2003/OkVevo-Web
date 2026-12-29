@@ -33,7 +33,8 @@ export type SampleEvent = {
   id: string; who: Person; company: CompanyKey | null; model: string
   /** Credits charged when it ended, and given back later. */
   charged: number; refunded: number; hoursAgo: number; refundHoursAgo: number
-  costUsd: number; state: 'completed' | 'failed' | 'stopped' | 'running'; held: number; absorbed: number
+  /** Before the vendor's sale; `paidUsd`: its bill, when it differs or is known. */
+  costUsd: number; paidUsd?: number; state: 'completed' | 'failed' | 'stopped' | 'running'; held: number; absorbed: number
 }
 export type SampleCompany = { id: string; publicId: string; name: string; walletId: string }
 type MediaPick = { id: string; args: Record<string, unknown>; files: FileFacts[] }
@@ -151,7 +152,7 @@ export async function makeSampleData(o: { stamp: string; days?: number; films?: 
     await reconcileCredits({ requestId: id, actualCredits: Math.round(usd * 2000), provider: 'tavily', model: 'web-search', costUsd: usd * 2, priceUsd: usd })
     return add(who, id, { model: 'web-search', hoursAgo, charged: Math.round(usd * 2000), costUsd: usd })
   }
-  async function media(who: Person, m: MediaPick, hoursAgo: number, end: 'completed' | 'failed' | 'running' = 'completed', bill?: { usd: number; hoursAgo: number }) {
+  async function media(who: Person, m: MediaPick, hoursAgo: number, end: 'completed' | 'failed' | 'running' = 'completed', bill?: { usd: number; percentOff?: number; hoursAgo: number }) {
     const { POST } = await import('@/app/api/gateway/media/queue/[...path]/route')
     const org: Record<string, string> = home[who] ? { 'x-okvevo-org': companies[home[who]!].publicId } : {}
     const res = await POST(
@@ -175,9 +176,14 @@ export async function makeSampleData(o: { stamp: string; days?: number; films?: 
     const first = await read()
     const e = add(who, id, { model: m.id, hoursAgo, charged: first.credits, costUsd: first.usd, absorbed: first.absorbed })
     if (bill) {
-      await captureLateBill({ jobId: id, costUsd: bill.usd, events: [{ quantity: 1, unit: 'units', unit_price: bill.usd }] })
+      const percentDiscount = bill.percentOff ?? 0
+      const paidUsd = bill.usd * (1 - percentDiscount / 100)
+      await captureLateBill({
+        jobId: id, costUsd: paidUsd, events: [{ quantity: 1, unit: 'units', unit_price: paidUsd }],
+        estimate: async () => ({ listUsd: bill.usd, costUsd: paidUsd, percentDiscount, confidence: 'exact' }),
+      })
       const last = await read()
-      Object.assign(e, { refunded: first.credits - last.credits, refundHoursAgo: bill.hoursAgo, costUsd: bill.usd, absorbed: last.absorbed })
+      Object.assign(e, { refunded: first.credits - last.credits, refundHoursAgo: bill.hoursAgo, costUsd: bill.usd, paidUsd, absorbed: last.absorbed })
     }
     return e
   }
@@ -191,7 +197,7 @@ export async function makeSampleData(o: { stamp: string; days?: number; films?: 
   await chat('gopal', 0.3, 26) // The plan has 500 credits left, so this charge is split over two rows.
   await media('gopal', image, 5)
   await media('gopal', video, 4, 'failed')
-  await media('gopal', video, 50, 'completed', o.video ? undefined : { usd: 0.4, hoursAgo: 3 }) // The bill is lower: credits go back the next day.
+  await media('gopal', video, 50, 'completed', o.video ? undefined : { usd: 0.4, percentOff: 50, hoursAgo: 3 }) // The full price is lower than ours: credits go back the next day. The sale on top is ours.
   await chat('asha', 0.25, 6)
   await media('bharat', video, 20)
   await chat('bharat', 0.5, 5 * 24, 'openai/gpt-5.6')
@@ -236,7 +242,7 @@ export async function makeSampleData(o: { stamp: string; days?: number; films?: 
   }
   for (const [p, plan, status] of [['asha', 'max', 'active'], ['farah', 'starter', 'active'], ['gopal', 'pro', 'active'], ['hema', 'starter', 'halted']] as const) {
     const id = p === 'asha' ? companies.group.walletId : (await getBillingByUserId(sql, uid(p)))!.id
-    await upsertRazorpaySubscription(sql, sub(p), id, { status, planType: plan, chargeCount: p === 'hema' ? 0 : 2, lastPaymentDate: p === 'hema' ? null : ago(10 * 24), ...(p === 'hema' ? { lastPaymentFailure: { errorDescription: 'The card was declined.' } } : {}) })
+    await upsertRazorpaySubscription(sql, sub(p), id, { status, planType: plan, chargeCount: p === 'hema' ? 0 : 2, lastPaymentDate: p === 'hema' ? null : ago(10 * 24), ...(p === 'hema' ? { lastPaymentFailure: { failedAt: ago(24).toISOString(), errorDescription: 'The card was declined.' } } : {}) })
   }
   await pay('asha', 19_900, 40 * 24)
   await pay('asha', 19_900, 10 * 24)

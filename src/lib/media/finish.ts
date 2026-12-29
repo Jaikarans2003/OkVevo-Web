@@ -6,8 +6,9 @@
 import { sql } from '@/lib/db/client'
 import { withTx, type TxSql } from '@/lib/db/tx'
 import { updateJob } from '@/lib/db/wallet'
-import { billFor, type BillingEvent } from '@/lib/fal/capture'
+import { billFor, fullPriceUsd, type BillingEvent } from '@/lib/fal/capture'
 import { handoffSlotOn } from '@/lib/fal/dispatch'
+import type { FalItemEstimate } from '@/lib/fal/estimate'
 import { captureCreditsOn } from '@/lib/gateway/captureCredits'
 import { reconcileCredits, releaseCredits } from '@/lib/gateway/debit'
 import { sendOpsAlert } from '@/lib/ops/alert'
@@ -17,7 +18,7 @@ import { finalizeMediaCapture, legacyMediaCredits } from './jobs'
 import type { FileFacts } from './measure'
 import { copyVendorOutputToStorage, extractOutputUrls, unknownOutputUrls } from './outputStorage'
 import { priceJob, type Usage } from './priceJob'
-import { usageAfter, type PriceRecord } from './usage'
+import { costOfBilledUse, openMeters, usageAfter, type PriceRecord } from './usage'
 import type { Vendor } from './vendors'
 
 export type MediaOutput = { path: string; signedUrl: string; expiresAt: string; bytes: number; facts?: FileFacts | null }
@@ -75,6 +76,22 @@ function priceAfter(p: PriceRecord, outputs: MediaOutput[], reply: unknown): Fin
   } catch {
     return null
   }
+}
+
+/**
+ * What we pay a vendor that sends no bill: its full price less its sale, as it said when we last
+ * asked (every 6 hours). Null when it gives no estimate, or not one answer for all prices of this job.
+ */
+async function paidNow(vendor: Vendor, model: string, after: FinalPrice): Promise<number | null> {
+  const [r] = await sql<{ usd: number | null }[]>`
+    select (${after.costUsd}::numeric * avg(l.vendor_cost_now_usd / nullif(l.cost_usd, 0)) * (1 - max(l.vendor_discount_percent) / 100))::float8 as usd
+      from public.media_prices l
+      join public.media_vendor_models v on v.vendor = l.vendor and v.vendor_model_id = l.vendor_model_id
+     where l.vendor = ${vendor} and l.vendor_model_id = ${model} and l.valid_to is null and l.when_settings <@ ${sql.json(after.usage.settings)}
+       and (v.cost_check ->> 'estimated')::boolean and l.vendor_checked_at > now() - interval '1 day'
+    having count(distinct l.vendor_discount_percent) = 1 and count(*) = count(l.vendor_discount_percent)
+  `
+  return r?.usd ?? null
 }
 
 /** A finished draft, kept on its job so its owner can have the same vendor complete it. */
@@ -237,6 +254,7 @@ export async function finishJob(o: {
     outputs.length > 0 && o.payload && typeof o.payload === 'object' && !Array.isArray(o.payload)
       ? { ...(o.payload as Record<string, unknown>), okvevo_media_outputs: outputs.map(({ path, signedUrl, expiresAt }) => ({ path, signedUrl, expiresAt })) }
       : o.payload
+  const paid = final && o.price && after ? await paidNow(o.price.vendor, charge.model ?? '', after) : null
   await finishDeps.step('charge')
   await reconcileCredits({
     ...charge,
@@ -246,7 +264,7 @@ export async function finishJob(o: {
       await updateJob(tx, o.holdId, {
         settledAt: new Date(),
         settledCredits: debit,
-        ...(final ? { captured: true, capturedAt: new Date() } : {}),
+        ...(final ? { captured: true, capturedAt: new Date(), ...(paid != null ? { capturedFalUsd: paid } : {}) } : {}),
         ...gateway,
         ...(reply !== undefined ? { payload: reply } : {}),
       })
@@ -294,37 +312,67 @@ type LateBill = { skipped: boolean; kind: string; absorbedCredits: number }
 /** The two costs mean the same: within 1%, or a rounding step on a very small job. */
 const sameCost = (a: number, b: number) => Math.abs(a - b) <= Math.max(b * 0.01, 0.0001)
 
+type Bill = {
+  jobId: string
+  /** What we pay. */
+  costUsd: number
+  /** The price before a sale, when the bill itself names one. */
+  listUsd?: number
+  events?: BillingEvent[]
+  /** The vendor's free estimate for the request as it was sent. Throws when there is no answer now: nothing is settled, ask again later. */
+  estimate?: (model: string, args: Record<string, unknown>) => Promise<FalItemEstimate | null>
+}
+
 /**
- * The vendor's bill (before its discount) for a job priced from the price table. The same: done.
- * Lower: the difference goes back, in proportion when a campaign price applied. Higher: OkVevo
- * pays it, and the vendor model is marked, because its price or formula is wrong.
+ * The vendor's bill for a job priced from the price table. Its full price counts, before any sale.
+ * The same as ours: done. Lower: the difference goes back, in proportion when a campaign price
+ * applied. Higher: OkVevo pays it, and the vendor model is marked, because its price or formula is wrong.
+ * Full price unknown: a lower bill alone gives nothing back, the model is marked for /admin. Use that
+ * only the bill can count is charged at our saved price, never the most that was held.
  */
 async function settleTableBill(
-  o: { jobId: string; costUsd: number; events?: BillingEvent[] },
-  j: { charged: number; run_id: string; quoted: number; price: PriceRecord & { final?: FinalPrice } }
+  o: Bill,
+  j: { charged: number; run_id: string; quoted: number; model: string | null; args: Record<string, unknown> | null; price: PriceRecord & { final?: FinalPrice } }
 ): Promise<LateBill> {
+  const paid = o.costUsd
+  const final = j.price.final?.usage
   const ours = j.price.final?.costUsd ?? j.quoted
+  const asBilled = sameCost(paid, ours)
+  const estimate = asBilled || !o.estimate || !j.model || !j.args ? null : await o.estimate(j.model, j.args)
+  const known = o.listUsd && o.listUsd > paid ? o.listUsd : asBilled ? paid : fullPriceUsd({ paidUsd: paid, ours, estimate })
+  const full = known ?? (paid > ours ? paid : openMeters(j.price, final).length ? (costOfBilledUse(j.price, final, o.events ?? [], [paid, ours]) ?? paid) : ours)
+
   const perUsd = j.price.settings.creditsPerUsd * j.price.settings.markup
   const campaign = j.price.lines.some((l) => l.campaignCredits != null)
-  const same = sameCost(o.costUsd, ours)
-  const atBill = Math.ceil((campaign ? (j.charged * o.costUsd) / ours : o.costUsd * perUsd) - 1e-6)
-  const credits = same || o.costUsd > ours ? j.charged : Math.min(j.charged, atBill)
-  const over = same ? 0 : Math.max(0, o.costUsd - ours)
+  const same = sameCost(full, ours)
+  const atFull = Math.ceil((campaign ? (j.charged * full) / ours : full * perUsd) - 1e-6)
+  const credits = same || full > ours ? j.charged : Math.min(j.charged, atFull)
+  const over = same ? 0 : Math.max(0, full - ours)
   const kind = over > 0 ? 'price_too_low' : 'capture'
   const absorbedCredits = over > 0 ? Math.ceil(over * perUsd - 1e-6) : 0
-  const result = await captureCreditsOn({ requestId: o.jobId, falUsd: o.costUsd, falCredits: credits })
+  const result = await captureCreditsOn({ requestId: o.jobId, falUsd: paid, falCredits: credits })
   await finalizeMediaCapture({
-    jobId: o.jobId, runId: j.run_id, credits, costUsd: o.costUsd, kind,
+    jobId: o.jobId, runId: j.run_id, credits, costUsd: full, paidUsd: paid, kind,
     absorbed: over > 0 ? { credits: absorbedCredits, usd: over, reason: kind } : undefined,
   })
-  if (over > 0) {
+  const unclear = known === null && over === 0 && !sameCost(paid, full)
+  if (over > 0 || unclear) {
     const parts = (o.events ?? []).map(({ quantity, unit, unit_price }) => ({ quantity, unit, unit_price }))
     await sql`
       update public.media_vendor_models v
-         set price_problem = ${sql.json({ job: o.jobId, at: new Date().toISOString(), billed_usd: o.costUsd, our_usd: ours, parts } as never)}, updated_at = now()
+         set price_problem = ${sql.json({ job: o.jobId, at: new Date().toISOString(), billed_usd: unclear ? paid : full, our_usd: unclear ? full : ours, parts } as never)}, updated_at = now()
+        from public.media_jobs m
+       where m.id = ${o.jobId} and v.vendor = m.vendor and v.vendor_model_id = m.payload ->> 'endpoint' and (${over > 0} or v.price_problem is null)
+    `
+  } else if (asBilled) {
+    await sql`
+      update public.media_vendor_models v set price_problem = null, updated_at = now()
         from public.media_jobs m
        where m.id = ${o.jobId} and v.vendor = m.vendor and v.vendor_model_id = m.payload ->> 'endpoint'
+         and (v.price_problem ->> 'billed_usd')::numeric < (v.price_problem ->> 'our_usd')::numeric
     `
+  }
+  if (over > 0) {
     await sendOpsAlert(
       { severity: 'HIGH', condition: 'media-price-too-low', id: o.jobId, text: `vendor billed more than our price table says; price or formula is wrong, ${absorbedCredits} credits absorbed, user not charged` },
       { nowMs: Date.now(), store: alertStore(sql) }
@@ -334,13 +382,15 @@ async function settleTableBill(
 }
 
 /**
- * Fal's late bill for a media run: refund down to it (one row per bucket), or, when it is
- * above what was charged, the user keeps the price shown. Null when it is no media run.
+ * Fal's late bill for a media run: refund down to the full price (one row per bucket), or, when it
+ * is above what was charged, the user keeps the price shown. Null when it is no media run.
  */
-export async function captureLateBill(o: { jobId: string; costUsd: number; events?: BillingEvent[] }): Promise<LateBill | null> {
-  const [g] = await sql<{ charged: number; run_id: string; quoted: number; price: (PriceRecord & { final?: FinalPrice }) | null }[]>`
-    select coalesce(g.settled_credits, g.estimated_credits) as charged, m.run_id, m.quoted_cost_usd::float8 as quoted, m.price_lines as price
+export async function captureLateBill(o: Bill): Promise<LateBill | null> {
+  const [g] = await sql<{ charged: number; run_id: string; quoted: number; model: string | null; args: Record<string, unknown> | null; price: (PriceRecord & { final?: FinalPrice }) | null }[]>`
+    select coalesce(g.settled_credits, g.estimated_credits) as charged, m.run_id, m.quoted_cost_usd::float8 as quoted, m.price_lines as price,
+           a.vendor_model_id as model, a.args
       from public.gateway_jobs g join public.media_jobs m on m.id = g.id
+      left join public.media_job_attempts a on a.hold_id = g.id and a.vendor_request_id = g.fal_request_id
      where g.id = ${o.jobId}
   `
   if (!g) return null

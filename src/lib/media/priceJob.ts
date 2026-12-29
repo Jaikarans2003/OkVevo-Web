@@ -8,7 +8,12 @@ export type PriceLine = {
   min?: number                     // smallest number of units billed
   campaignCredits?: number | null  // Karan's price per unit; null = normal price
 }
-export type Usage = { settings: Record<string, string>; amounts: Record<string, number> }
+export type Usage = {
+  settings: Record<string, string>
+  amounts: Record<string, number>
+  /** After the run: amounts that are still the most it could be, because only the vendor's bill counts them. */
+  open?: string[]
+}
 export type Settings = { creditsPerUsd: number; markup: number; roundUsdUpTo?: number }
 
 /** One job: Σ units × price. Throws when anything has no price. Never guess. */

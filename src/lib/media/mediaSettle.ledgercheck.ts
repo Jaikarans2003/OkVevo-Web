@@ -74,6 +74,9 @@ async function seedSubmitted(tag: string) {
     quote: mediaQuoteSnapshot(quoted).media,
     payload: { endpoint: quoted.chosen.vendorModelId },
   })
+  await sql`
+    insert into public.media_job_attempts (hold_id, attempt_n, run_id, idempotency_key, vendor, vendor_model_id, args, price_snapshot, vendor_request_id, status)
+    values (${holdId}, 1, ${`run-${holdId}`}, ${`run-${holdId}:1`}, 'fal', ${quoted.chosen.vendorModelId}, '{"prompt":"x"}', '{}', ${`fal-${holdId}`}, 'submitted')`
   await settleFalJob({ requestId: holdId, ok: true, payload: { images: [{ url: 'https://vendor.test/made.png' }] } })
   assert.equal((await mediaRow(holdId)).state, 'completed', 'the settle saves the file and closes the media job itself')
   return { uid, holdId, runId: `run-${holdId}` }
@@ -100,14 +103,15 @@ async function mediaRow(id: string) {
   assert.equal(m.settlements, 0, 'no settlement row until capture')
   assert.equal((await getBillingByUserId(sql, uid))?.allocationBalance, 800)
 
-  assert.deepEqual(await captureLateBill({ jobId: holdId, costUsd: 0.07 }), { skipped: false, kind: 'capture', absorbedCredits: 0 })
+  const estimate = async () => ({ listUsd: 0.07, costUsd: 0.07, percentDiscount: 0, confidence: 'exact' as const })
+  assert.deepEqual(await captureLateBill({ jobId: holdId, costUsd: 0.07, estimate }), { skipped: false, kind: 'capture', absorbedCredits: 0 })
   assert.equal((await getBillingByUserId(sql, uid))?.allocationBalance, 860, 'exactly 140 charged, 60 back')
   m = await mediaRow(holdId)
   assert.equal(m.settle_state, 'final')
   assert.equal(Number(m.settled_price_credits), 140)
   assert.equal(m.settlements, 1)
 
-  await captureLateBill({ jobId: holdId, costUsd: 0.07 })
+  await captureLateBill({ jobId: holdId, costUsd: 0.07, estimate })
   assert.equal((await getBillingByUserId(sql, uid))?.allocationBalance, 860, 'the same bill twice gives nothing back twice')
 }
 

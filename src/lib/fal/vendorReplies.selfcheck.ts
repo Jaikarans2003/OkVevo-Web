@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 
-import { parseFalItemEstimate } from './client'
+import { parseFalItemEstimate } from './estimate'
 import { parseFalQueuePath } from './queuePath'
 import { vendors } from '@/lib/media/vendors'
 
@@ -24,6 +24,11 @@ assert.equal(
   parseFalItemEstimate({ status: 'complete', confidence: 'approximate', cost_total: 0.1 })?.listUsd,
   0.1,
   'approximate accepted; list falls back to cost'
+)
+assert.deepEqual(
+  parseFalItemEstimate({ status: 'complete', confidence: 'exact', cost_subtotal: '0.32', percent_discount: null, cost_total: null }),
+  { costUsd: null, listUsd: 0.32, percentDiscount: null, confidence: 'exact' },
+  'discount_unavailable: the full price still counts'
 )
 assert.equal(parseFalItemEstimate({ status: 'partial', confidence: 'exact', cost_total: 1 }), null)
 assert.equal(parseFalItemEstimate({ status: 'complete', confidence: 'unavailable', cost_total: 1 }), null)

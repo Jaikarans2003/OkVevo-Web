@@ -12,10 +12,12 @@ import {
   getBillingByUserId,
   getJob,
   insertCreditTransaction,
+  insertHold,
   insertJob,
   lockBillingById,
   lockBillingByUserId,
   lockJob,
+  lockOwnWallet,
   updateBillingById,
   updateBillingByUserId,
   updateJob,
@@ -229,33 +231,40 @@ async function lockBillingForJob(
 /**
  * Open holds for this user, read inside the reserve transaction after the
  * billing_accounts lock so parallel chats cannot both pass a slot/budget check.
- * Null when the query cannot run: callers then keep today's 402.
+ * It must stay its own question: read together with the lock, it would not see what was
+ * written while waiting for that lock.
+ * `taken`: a job with this id exists already. `resent`: an open reply to the same message.
  */
 async function listOpenHolds(
   tx: TxSql,
-  uid: string
-): Promise<{ held: number; openChat: number } | null> {
-  try {
-    const rows = await tx`
-      select provider, status, held_allocation, held_top_up, estimated_credits,
-             (reply_ended_at is not null or hold_expires_at < now()) as reply_ended
-      from gateway_jobs
-      where user_id = ${uid} and status in ${tx(Array.from(RELEASABLE))}
-    `;
-    return summarizeOpenHolds(
-      rows.map((r) => ({
-        provider: r.provider,
-        status: r.status,
-        heldAllocation: r.held_allocation,
-        heldTopUp: r.held_top_up,
-        estimatedCredits: r.estimated_credits,
-        replyEnded: r.reply_ended,
-      }))
-    );
-  } catch (err) {
-    console.error('gateway: open hold query failed', err);
-    return null;
-  }
+  uid: string,
+  requestId: string,
+  requestHash: string | null
+): Promise<{ openChat: number; taken: boolean; resent: boolean }> {
+  const rows = await tx`
+    select id, user_id, provider, status, held_allocation, held_top_up, estimated_credits, request_hash,
+           (reply_ended_at is not null or hold_expires_at < now()) as reply_ended
+    from gateway_jobs
+    where (user_id = ${uid} and status in ${tx(Array.from(RELEASABLE))}) or id = ${requestId}
+  `;
+  const mine = rows.filter((r) => r.user_id === uid);
+  const { openChat } = summarizeOpenHolds(
+    mine.map((r) => ({
+      provider: r.provider,
+      status: r.status,
+      heldAllocation: r.held_allocation,
+      heldTopUp: r.held_top_up,
+      estimatedCredits: r.estimated_credits,
+      replyEnded: r.reply_ended,
+    }))
+  );
+  return {
+    openChat,
+    taken: rows.some((r) => r.id === requestId),
+    resent:
+      requestHash !== null &&
+      mine.some((r) => r.id !== requestId && r.provider === 'openrouter' && r.status === 'reserved' && r.request_hash === requestHash),
+  };
 }
 
 type SpendHold = {
@@ -396,7 +405,7 @@ export const RESEND_FREE_WINDOW_MS = 15 * 60 * 1000;
  * A released hold never settles; the chat route stops streaming it within a few
  * seconds, so nobody gets a full answer for free.
  */
-export async function releaseResentReplies(uid: string, requestId: string, requestHash: string): Promise<void> {
+async function releaseResentReplies(uid: string, requestId: string, requestHash: string): Promise<void> {
   const freed = await sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext(${`resend:${uid}`}))`;
     const [row] = await tx<{ id: string }[]>`
@@ -475,6 +484,7 @@ export async function creditShortfallFor(opts: {
 /**
  * Decrement buckets (FIFO) and write gateway_jobs/{requestId} as reserved.
  * Spend gate: entitled (active + before currentPeriodEnd). No grace.
+ * A resend of a message whose reply is still open frees that reply (releaseResentReplies).
  * Returns what the paying wallet can still spend after this hold.
  */
 export async function reserveCredits(opts: {
@@ -491,42 +501,29 @@ export async function reserveCredits(opts: {
   const { uid, requestId, provider, estimatedCredits, extra } = opts;
   if (!uid || !requestId) throw new Error('uid and requestId required');
 
-  return withTx(async (tx) => {
+  const requestHash = typeof extra?.requestHash === 'string' ? extra.requestHash : null;
+  let resent = false;
+  // Every question here is a trip to the database that a chat message waits for (chatStart.ledgercheck).
+  const left = await withTx(async (tx) => {
     const spend = readSpendForHold(extra);
-    const paying = await resolvePayingWallet(tx, {
-      userId: uid,
-      orgPublicId: opts.orgPublicId,
-      endCustomerRef: opts.endCustomerRef,
-      email: opts.email,
-      emailVerified: opts.emailVerified,
-    });
-    if (!paying.ok) throw new OrgAccessDeniedError(paying.code);
-    const billing = await lockBillingById(tx, paying.billingAccountId);
-    if (!billing) throw new OrgAccessDeniedError('org_access_denied');
-    const holds = await listOpenHolds(tx, uid);
-    const jobRow = await lockJob(tx, requestId);
+    const { billing, ...paying } = await lockPayingWallet(tx, opts);
+    const holds = await listOpenHolds(tx, uid, requestId, requestHash);
+    resent = holds.resent;
     // ponytail: creditLimit recompute per reserve; cache on wallet if hot.
-    const creditLimit = await computeCreditLimit(tx, billing.id);
+    const creditLimit = billing.accessMode === 'prepaid' ? await computeCreditLimit(tx, billing.id) : 0;
     if (billing.accessMode !== 'prepaid' && !isEntitled(billing)) {
       throw new PlanNotActiveError();
     }
-    if (provider === 'openrouter' && holds) {
+    if (provider === 'openrouter') {
       const plan = await slotsForPayingWallet(tx, billing, CHAT_SLOTS);
       if (plan.admit && chatConcurrencyBlocked(holds.openChat, plan.slots)) {
         throw new PlanConcurrencyError();
       }
     }
     const balances = readBalances(billing);
-    const result = applyReserve(
-      balances,
-      jobFromSnap(jobRow),
-      estimatedCredits,
-      uid,
-      provider,
-      creditLimit
-    );
+    if (holds.taken) return spendable(balances, creditLimit);
+    const result = applyReserve(balances, undefined, estimatedCredits, uid, provider, creditLimit);
     if (!result.ok) {
-      if (result.reason === 'duplicate') return spendable(balances, creditLimit);
       const shortfall = await walletShortfall(tx, billing.id, balances, creditLimit, estimatedCredits);
       if (shortfall.kind === 'refund_pending' || shortfall.kind === 'credits_held') {
         throw new InFlightBudgetError(shortfall);
@@ -534,12 +531,11 @@ export async function reserveCredits(opts: {
       throw new InsufficientCreditsError(shortfall);
     }
     await applySpendHold(tx, spend);
-    await updateBillingById(tx, billing.id, billingBalancePatch(result.balances));
     const holdExpiresAt =
       provider === 'openrouter' || provider === 'tavily'
         ? new Date(Date.now() + CHAT_HOLD_TTL_MS)
         : undefined;
-    await insertJob(tx, requestId, uid, billing.id, {
+    await insertHold(tx, requestId, uid, billing.id, billingBalancePatch(result.balances), {
       uid,
       orgId: paying.orgId,
       superOrgId: paying.superOrgId,
@@ -555,6 +551,24 @@ export async function reserveCredits(opts: {
     });
     return spendable(result.balances, creditLimit);
   });
+  if (resent && requestHash) await releaseResentReplies(uid, requestId, requestHash);
+  return left;
+}
+
+/** Choose the wallet that pays for this request and lock it. */
+async function lockPayingWallet(
+  tx: TxSql,
+  opts: Pick<Parameters<typeof reserveCredits>[0], 'uid' | 'orgPublicId' | 'endCustomerRef' | 'email' | 'emailVerified'>
+): Promise<{ billing: BillingAccountData; orgId: string | null; superOrgId: string | null; endCustomerRef: string | null }> {
+  if (!opts.orgPublicId?.trim()) {
+    const own = await lockOwnWallet(tx, opts.uid);
+    if (own) return { billing: own.billing, orgId: own.org?.id ?? null, superOrgId: own.org?.superOrgId ?? null, endCustomerRef: null };
+  }
+  const paying = await resolvePayingWallet(tx, { ...opts, userId: opts.uid });
+  if (!paying.ok) throw new OrgAccessDeniedError(paying.code);
+  const billing = await lockBillingById(tx, paying.billingAccountId);
+  if (!billing) throw new OrgAccessDeniedError('org_access_denied');
+  return { billing, orgId: paying.orgId, superOrgId: paying.superOrgId, endCustomerRef: paying.endCustomerRef };
 }
 
 export class IdempotencyConflictError extends Error {
@@ -1497,7 +1511,7 @@ export async function settleCompletedChat(opts: {
       });
       return;
     }
-    const rates = billModel ? await lookupModelRates(billModel) : null;
+    const rates = billModel ? await lookupModelRates(billModel, undefined, true) : null;
     if (billModel && hasPositiveRates(rates)) {
       const billed = creditsFromTokens({
         promptTokens,

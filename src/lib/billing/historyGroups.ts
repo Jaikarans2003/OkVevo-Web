@@ -5,6 +5,7 @@
  * with no request stay their own line. Pages by line, newest first, so a
  * generation is never split across pages.
  */
+import { mediaTypeSql } from '@/lib/analytics/jobTypeSql'
 import type { DbHandle } from '@/lib/db/wallet'
 
 export type HistoryLine = {
@@ -19,6 +20,7 @@ export type HistoryLine = {
   requestedModel: string | null
   provider: string | null
   model: string | null
+  mediaType: string | null
   counterpartyName: string | null
   createdAt: Date
 }
@@ -60,6 +62,7 @@ export async function listHistoryLines(
     )
     select g.gid, g.first_at, g.created_at, g.charge, g.net, g.bucket, g.absorbed,
            f.type, f.amount, f.reason, f.request_id, f.user_id, f.requested_model, f.provider, f.model,
+           ${mediaTypeSql(db, db`f.request_id`)} as media_type,
            o.name as counterparty_name
       from g
       join public.credit_transactions f on f.id = g.first_id
@@ -85,6 +88,7 @@ export async function listHistoryLines(
       requestedModel: (r.requested_model as string | null) ?? null,
       provider: (r.provider as string | null) ?? null,
       model: (r.model as string | null) ?? null,
+      mediaType: (r.media_type as string | null) ?? null,
       counterpartyName: (r.counterparty_name as string | null)?.trim() || null,
       createdAt: r.created_at as Date,
     }
