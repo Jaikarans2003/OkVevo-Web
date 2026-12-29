@@ -14,6 +14,8 @@ const MODELS_URL = 'https://openrouter.ai/api/v1/models';
 const CACHE_TTL_MS = 60_000;
 /** Older than a minute and up to this: good enough to hold credits with, never to charge with. */
 const SAVED_MAX_MS = 24 * 60 * 60_000;
+/** A model that is not on OpenRouter's list is not looked for again before this. */
+const GONE_MS = 60 * 60_000;
 
 /** OpenRouter router slugs — catalog price is $0; bill the routed model instead. */
 export const ROUTER_ALIAS_MODELS = new Set([
@@ -45,7 +47,8 @@ const HARD_RESERVE_RATES: Rates = {
   completionPerToken: 75e-6,
 };
 
-const saved = new Map<string, { at: number; listed: Listed }>();
+/** `listed` null: OpenRouter's list came and this model was not on it. */
+const saved = new Map<string, { at: number; listed: Listed | null }>();
 const asking = new Map<string, Promise<Listed | null>>();
 
 export function isRouterAliasModel(model: string): boolean {
@@ -212,7 +215,7 @@ async function lookupListed(model: string, fresh = false): Promise<Listed | null
   if (!id) return null;
   const hit = saved.get(id);
   const age = hit ? Date.now() - hit.at : Infinity;
-  if (hit && age < CACHE_TTL_MS) return hit.listed;
+  if (hit && age < (hit.listed || fresh ? CACHE_TTL_MS : GONE_MS)) return hit.listed;
   if (hit && !fresh && age < SAVED_MAX_MS) {
     void askModel(id); // for the next message
     return hit.listed;
@@ -232,6 +235,7 @@ function askModel(id: string): Promise<Listed | null> {
     }
     const all = await fetchAllModels();
     for (const [name, listed] of all) saved.set(name, { at: Date.now(), listed });
+    if (all.size && !all.has(id)) saved.set(id, { at: Date.now(), listed: null });
     return all.get(id) ?? null;
   })().finally(() => asking.delete(id));
   asking.set(id, answer);

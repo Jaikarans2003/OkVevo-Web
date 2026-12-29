@@ -13,6 +13,8 @@ import {
   creditsFromUsd,
   hasPositiveRates,
   isRouterAliasModel,
+  lookupMaxRatesAmongModels,
+  lookupModelRates,
   MARGIN,
   PLACEHOLDER_CREDITS_PER_USD,
   ROUTER_ALIAS_MODELS,
@@ -160,5 +162,58 @@ const debitSrc = fs.readFileSync(path.join(dir, 'debit.ts'), 'utf8');
 assert.match(debitSrc, /settleBillModel/);
 assert.match(debitSrc, /isRouterAliasModel\(model\)/);
 assert.match(debitSrc, /debit reserve for router settle/);
+
+// A model OpenRouter no longer offers is not searched for on every message.
+{
+  process.env.NEXT_PUBLIC_SITE_URL ??= 'http://localhost:3000';
+  const [realFetch, realNow] = [globalThis.fetch, Date.now];
+  let at = realNow();
+  Date.now = () => at;
+  let asked = 0;
+  let list: string[] | 'down' = ['here/one'];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    asked += 1;
+    if (list === 'down') return new Response('down', { status: 503 });
+    if (!String(input).endsWith('/models')) return new Response('not found', { status: 404 });
+    return Response.json({ data: list.map((id) => ({ id, pricing: { prompt: '0.000001', completion: '0.000002' } })) });
+  }) as typeof fetch;
+  const askedBy = async (work: () => Promise<unknown>) => {
+    const start = asked;
+    await work();
+    return asked - start;
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+
+  // No answer is not "gone": ask again.
+  list = 'down';
+  assert.equal(await lookupModelRates('gone/one'), null);
+  assert.ok((await askedBy(() => lookupModelRates('gone/one'))) > 0, 'the list was down, so ask again');
+
+  list = ['here/one'];
+  assert.equal(await lookupModelRates('gone/one'), null);
+  at += 10 * 60_000;
+  await lookupModelRates('here/one'); // its own refresh, not the missing model's
+  await settle();
+  assert.equal(await askedBy(() => lookupMaxRatesAmongModels(['here/one', 'gone/one'])), 0, 'ten minutes later: not searched for again');
+
+  // A charge needs today's answer, so it still asks.
+  assert.ok((await askedBy(() => lookupModelRates('gone/one', undefined, true))) > 0);
+
+  // Back on the list: found again within the hour, without a message that waits.
+  list = ['here/one', 'gone/one'];
+  at += 61 * 60_000;
+  assert.equal(await lookupModelRates('gone/one'), null);
+  await settle();
+  assert.equal((await lookupModelRates('gone/one'))?.promptPerToken, 1e-6);
+
+  // Taken off the list while a price is saved: that price is not used any more.
+  list = ['here/one'];
+  at += 2 * 60_000;
+  await lookupModelRates('gone/one');
+  await settle();
+  assert.equal(await lookupModelRates('gone/one'), null);
+  globalThis.fetch = realFetch;
+  Date.now = realNow;
+}
 
 console.log('pricing.selfcheck: ok');
