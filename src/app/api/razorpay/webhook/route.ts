@@ -39,7 +39,7 @@ import {
     type SubscriptionEventKind,
 } from '@/lib/billing/userSoT';
 import { isEntitled } from '@/lib/billing/entitlement';
-import { recordPaymentEvent } from '@/lib/billing/payments';
+import { lastPaymentRefunded, recordPaymentEvent } from '@/lib/billing/payments';
 import { cancelReplacedPlan } from '@/lib/billing/replacedPlan';
 import { grantCredits } from '@/lib/gateway/debit';
 
@@ -167,6 +167,26 @@ function pointerDecision(
         });
     }
     return decision;
+}
+
+/**
+ * Razorpay will not charge this plan again, also when the customer cancelled it in the UPI app. What is
+ * paid stays usable until its end, unless that payment was refunded; the daily comparison closes it then.
+ */
+async function endCancelledPlan(
+    userId: string,
+    subscriptionId: string,
+    notes?: { billing_account_id?: string; upgrade_flow?: string; replacing_subscription_id?: string }
+): Promise<void> {
+    const user = await loadWebhookUser(userId, notes?.billing_account_id, subscriptionId);
+    if (!pointerDecision(userId, subscriptionId, 'cancelled', user.billing, notes).apply) return;
+    const stays = isEntitled(user.data) && !(await lastPaymentRefunded(subscriptionId));
+    await patchUserBilling(
+        userId,
+        stays ? { cancelAtPeriodEnd: true } : { planStatus: 'cancelled', cancelAtPeriodEnd: false },
+        user.billingAccountId,
+        stays ? undefined : { action: 'plan.ended', reason: 'subscription.cancelled' }
+    );
 }
 
 function unixToDate(unix: number | undefined | null): Date | null {
@@ -759,16 +779,7 @@ export async function POST(request: NextRequest) {
                     cancelledAt: new Date(),
                 });
 
-                const cancelledUser = await loadWebhookUser(userId, (subscription.notes || {}).billing_account_id, subscription.id);
-                if (pointerDecision(userId, subscription.id, 'cancelled', cancelledUser.billing, subscription.notes).apply) {
-                    await patchUserBilling(userId, {
-                        planStatus: 'cancelled',
-                        cancelAtPeriodEnd: false,
-                    }, cancelledUser.billingAccountId, {
-                        action: 'plan.ended',
-                        reason: 'subscription.cancelled',
-                    });
-                }
+                await endCancelledPlan(userId, subscription.id, subscription.notes);
 
                 console.log(`✅ Subscription cancelled: ${subscription.id}`);
                 break;
@@ -1003,6 +1014,19 @@ export async function POST(request: NextRequest) {
                 if (subscriptionId) {
                     console.log(`⏰ Invoice expired: ${subscriptionId}`);
                 }
+                break;
+            }
+
+            // ========== REFUNDS ==========
+
+            // The payment was recorded above. A cancelled plan stays only as long as it is paid.
+            case 'refund.created':
+            case 'refund.processed': {
+                const [paid] = await sql`
+                    select p.subscription_id, p.user_id from payments p join razorpay_subscriptions s on s.id = p.subscription_id
+                     where p.id = ${payload.payment?.entity?.id ?? null} and s.status = 'cancelled' and p.user_id is not null
+                `;
+                if (paid) await endCancelledPlan(String(paid.user_id), String(paid.subscription_id));
                 break;
             }
 

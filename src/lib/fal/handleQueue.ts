@@ -81,6 +81,7 @@ import {
   orgPublicIdFromRequest,
 } from '@/lib/orgs/orgContext';
 import { MAX_JOB_CREDITS, type PriceSnapshot } from '@/lib/fal/priceGate';
+import { billingDisplayStatus } from '@/lib/api/billingSummary';
 import { alertStore } from '@/lib/ops/alertStore';
 import { sendOpsAlert, utcDay } from '@/lib/ops/alert';
 /** The same run_id again while the first one is being started, or when its answer was lost. */
@@ -217,7 +218,7 @@ async function slotView(uid: string, holdId: string) {
     getBillingByUserId(sql, uid),
     getQueue(sql, uid),
   ]);
-  const decision = slotsForPlan(billing?.plan, billing?.planStatus);
+  const decision = slotsForPlan(billing?.plan, billing && billingDisplayStatus(billing));
   const parsed = parseQueue(queue);
   const queuedAt = parsed.queued.indexOf(holdId);
   const running = parsed.running.includes(holdId) || queuedAt < 0;
