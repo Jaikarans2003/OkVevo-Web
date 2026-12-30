@@ -38,6 +38,7 @@ type Responder = (call: RazorpayCall) => unknown
 
 function defaultRazorpayResponse(call: RazorpayCall): unknown {
   if (call.url.endsWith('/cancel')) return { status: 'cancelled' }
+  if (call.method === 'get' && call.url === '/subscriptions') return { items: [] }
   if (call.url.endsWith('/cancel_scheduled_changes')) return { status: 'active' }
   if (call.method === 'patch') return { id: 'rzp_mock_sub', change_scheduled_at: undefined }
   if (call.method === 'post' && call.url === '/subscriptions') {

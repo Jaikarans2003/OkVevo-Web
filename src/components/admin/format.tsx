@@ -74,7 +74,7 @@ export function CopyText({ text, href, className }: { text: string; /** Opens in
 /** Bad news in red that can be read on light and dark. */
 export const RED = 'text-destructive [.dark_&]:text-red-400'
 const BAD = new Set(['failed', 'halted', 'HIGH', 'No price', 'Retired'])
-const QUIET = new Set(['stopped', 'cancelled', 'Off', 'INFO', 'refunded', 'paused', 'completed', 'paid', 'active', 'approved'])
+const QUIET = new Set(['stopped', 'cancelled', 'ended', 'Off', 'INFO', 'refunded', 'paused', 'completed', 'paid', 'active', 'approved'])
 /** Always a word, never only a colour. */
 export function State({ value }: { value: string }) {
   return (

@@ -137,7 +137,8 @@ export async function listPayments(
         date,
         type: 'Subscription',
         plan,
-        status: sub?.status ?? billing.planStatus ?? 'active',
+        // A payment of the plan in use shows the plan's real state, also when its time is over.
+        status: (ref.subscriptionId === billing.razorpaySubscriptionId ? billingDisplayStatus(billing, opts.now ?? new Date()) : sub?.status) ?? 'active',
         razorpayId,
         subscriptionId: ref.subscriptionId,
         ...(cycle != null ? { cycle } : {}),
